@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/engine", "crates/dsp", "crates/analyze"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+# Audio DSP wants aggressive optimization; keep debug symbols for profiling on the Pi.
+opt-level = 3
+lto = "thin"
+debug = 1

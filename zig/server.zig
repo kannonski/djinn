@@ -1,0 +1,518 @@
+//! Control plane for the phone on std.http, same protocol as the Rust engine
+//! (crates/engine/src/control.rs) so web/ works unchanged:
+//!
+//!   GET  /ws            WebSocket: commands in, state out at 10 Hz
+//!   POST /upload/:deck  multipart file → decode, analyse, load
+//!   GET  /track/:deck   the loaded track's analysis, waveform included
+//!   GET  /api/status    one state message
+//!   GET  /api/devices   output devices and the open one
+//!   POST /api/device    {"device": name} → switch output
+//!   GET  /*             the web app, embedded at build time
+
+const std = @import("std");
+const djinn = @import("djinn");
+const output = @import("output.zig");
+const web_files = @import("web").files;
+const Io = std.Io;
+const http = std.http;
+const Allocator = std.mem.Allocator;
+const Engine = djinn.engine.Engine;
+const Request = http.Server.Request;
+const log = std.log.scoped(.server);
+
+pub const version = "0.1.0";
+const max_upload = 2 << 30; // a long WAV is ~1 GB
+
+pub const Server = struct {
+    gpa: Allocator,
+    io: Io,
+    engine: *Engine,
+    out: *output.Output,
+    /// Changes whenever the served page does; the page reloads itself when
+    /// the state stream reports another one.
+    build: [16]u8,
+    index_html: []u8,
+    tasks: Io.Group = .init,
+
+    pub fn init(gpa: Allocator, io: Io, engine: *Engine, out: *output.Output) !Server {
+        var h = std.hash.Wyhash.init(0);
+        for (assets) |a| h.update(a.data);
+        var build: [16]u8 = undefined;
+        _ = std.fmt.bufPrint(&build, "{x:0>16}", .{h.final()}) catch unreachable;
+        return .{
+            .gpa = gpa,
+            .io = io,
+            .engine = engine,
+            .out = out,
+            .build = build,
+            .index_html = try std.mem.replaceOwned(u8, gpa, asset("index.html").?.data, "__BUILD__", &build),
+        };
+    }
+
+    pub fn deinit(s: *Server) void {
+        s.tasks.cancel(s.io);
+        s.gpa.free(s.index_html);
+    }
+
+    /// Accepts connections until canceled; each runs as its own task.
+    pub fn serve(s: *Server, address: Io.net.IpAddress) !void {
+        var listener = try address.listen(s.io, .{ .reuse_address = true });
+        defer listener.deinit(s.io);
+        while (true) {
+            const stream = listener.accept(s.io) catch |err| switch (err) {
+                error.ConnectionAborted, error.ProtocolFailure => continue,
+                else => return err,
+            };
+            s.tasks.concurrent(s.io, connection, .{ s, stream }) catch {
+                log.warn("no thread for a new connection", .{});
+                stream.close(s.io);
+            };
+        }
+    }
+
+    fn connection(s: *Server, stream: Io.net.Stream) void {
+        defer stream.close(s.io);
+        var in_buf: [16 * 1024]u8 = undefined;
+        var out_buf: [16 * 1024]u8 = undefined;
+        var in = stream.reader(s.io, &in_buf);
+        var out = stream.writer(s.io, &out_buf);
+        var hs = http.Server.init(&in.interface, &out.interface);
+        while (true) {
+            var req = hs.receiveHead() catch return;
+            // Ends the connection after a WebSocket closes, too.
+            s.route(&req) catch |err| return log.debug("connection: {t}", .{err});
+        }
+    }
+
+    fn route(s: *Server, req: *Request) !void {
+        const target = req.head.target;
+        const path = target[0 .. std.mem.findScalar(u8, target, '?') orelse target.len];
+        const get = req.head.method == .GET;
+        const post = req.head.method == .POST;
+        if (eql(path, "/ws")) return switch (req.upgradeRequested()) {
+            .websocket => |key| s.webSocket(req, key orelse return text(req, .bad_request, "missing sec-websocket-key")),
+            else => text(req, .bad_request, "websocket only"),
+        };
+        if (get and eql(path, "/api/status")) return s.status(req);
+        if (get and eql(path, "/api/devices")) return s.devices(req);
+        if (post and eql(path, "/api/device")) return s.setDevice(req);
+        if (get and std.mem.startsWith(u8, path, "/track/")) return s.track(req, deckOf(path["/track/".len..]) orelse return badDeck(req));
+        if (post and std.mem.startsWith(u8, path, "/upload/")) return s.upload(req, deckOf(path["/upload/".len..]) orelse return badDeck(req));
+        if (get or req.head.method == .HEAD) return s.file(req, if (path.len <= 1) "index.html" else path[1..]);
+        return text(req, .method_not_allowed, "method not allowed");
+    }
+
+    // WebSocket
+
+    fn webSocket(s: *Server, req: *Request, key: []const u8) !void {
+        var ws = try req.respondWebSocket(.{ .key = key });
+        try ws.flush();
+        // The push task is the only writer while this one reads.
+        var push = try s.io.concurrent(pushState, .{ s, &ws });
+        const err = while (true) {
+            const msg = ws.readSmallMessage() catch |err| break err;
+            if (msg.opcode == .text) s.command(msg.data);
+        };
+        push.cancel(s.io) catch {};
+        if (err == error.ConnectionClose) ws.writeMessage("", .connection_close) catch {};
+        return error.WebSocketClosed;
+    }
+
+    fn pushState(s: *Server, ws: *http.Server.WebSocket) Io.Cancelable!void {
+        var buf: [4096]u8 = undefined;
+        while (true) {
+            var w: Io.Writer = .fixed(&buf);
+            s.writeState(&w) catch |err| {
+                log.err("state: {t}", .{err});
+                return;
+            };
+            ws.writeMessage(w.buffered(), .text) catch return;
+            try s.io.sleep(.fromMilliseconds(100), .awake);
+        }
+    }
+
+    const Command = struct {
+        type: enum { play, pause, gain, trim, pitch, keylock, seek, eq, xfade, master, load },
+        deck: ?enum { a, b } = null,
+        value: ?f32 = null,
+        on: ?bool = null,
+        secs: ?f32 = null,
+        band: ?enum { low, mid, high } = null,
+        /// A file on the host, for testing without uploads.
+        path: ?[]const u8 = null,
+    };
+
+    fn command(s: *Server, json: []const u8) void {
+        var buf: [4096]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&buf);
+        const c = std.json.parseFromSliceLeaky(Command, fba.allocator(), json, .{ .ignore_unknown_fields = true }) catch |err| {
+            log.warn("bad command {s}: {t}", .{ json, err });
+            return;
+        };
+        s.apply(c) catch |err| log.warn("bad command {s}: {t}", .{ json, err });
+    }
+
+    fn apply(s: *Server, c: Command) !void {
+        const e = s.engine;
+        switch (c.type) {
+            .xfade => return e.setXfade(c.value orelse return error.MissingValue),
+            .master => return e.setMaster(c.value orelse return error.MissingValue),
+            else => {},
+        }
+        const d: u1 = @intFromEnum(c.deck orelse return error.MissingDeck);
+        const deck = &e.decks[d];
+        switch (c.type) {
+            .play => e.play(d, true),
+            .pause => e.play(d, false),
+            .gain => deck.setGain(c.value orelse return error.MissingValue),
+            .trim => deck.setTrim(c.value orelse return error.MissingValue),
+            .pitch => deck.setPitch(c.value orelse return error.MissingValue),
+            .keylock => deck.keylock.store(c.on orelse return error.MissingValue, .monotonic),
+            .seek => e.seekSecs(d, c.secs orelse return error.MissingValue),
+            .eq => deck.setEq(@intFromEnum(c.band orelse return error.MissingValue), c.value orelse return error.MissingValue),
+            .load => {
+                const path = try s.gpa.dupe(u8, c.path orelse return error.MissingValue);
+                s.tasks.concurrent(s.io, loadPath, .{ s, d, path }) catch {
+                    s.gpa.free(path);
+                    return error.NoThread;
+                };
+            },
+            .xfade, .master => unreachable,
+        }
+    }
+
+    fn loadPath(s: *Server, d: u1, path: []u8) void {
+        defer s.gpa.free(path);
+        var decoded = djinn.decode.file(s.gpa, s.io, path) catch |err| return log.err("{s}: {t}", .{ path, err });
+        defer decoded.deinit(s.gpa);
+        _ = s.load(d, decoded, std.fs.path.basename(path)) catch |err| return log.err("{s}: {t}", .{ path, err });
+    }
+
+    /// Builds the track at the engine's rate and loads it, rebuilding if the
+    /// output switched rate meanwhile. The track may be freed as soon as
+    /// another load replaces it, so read it under `engine.lock` only.
+    fn load(s: *Server, d: u1, decoded: djinn.track.Decoded, name: []const u8) !*djinn.engine.Track {
+        while (true) {
+            const t = try djinn.track.build(s.gpa, s.io, decoded, name, s.engine.sample_rate.load(.monotonic));
+            s.engine.load(d, t) catch {
+                t.destroy(s.gpa);
+                continue;
+            };
+            log.info("deck {c}: {s}", .{ @as(u8, 'a') + d, name });
+            return t;
+        }
+    }
+
+    // State
+
+    const DeckMsg = struct {
+        playing: bool,
+        gain: f32,
+        trim: f32,
+        pitch: f32,
+        keylock: bool,
+        eq: [3]f32,
+        loaded: bool,
+        name: []const u8,
+        position_secs: f32,
+        duration_secs: f32,
+        bpm: f32,
+        key: []const u8,
+        camelot: []const u8,
+    };
+
+    fn writeState(s: *Server, w: *Io.Writer) !void {
+        const e = s.engine;
+        var device_buf: [256]u8 = undefined;
+        const device = s.out.deviceName(&device_buf);
+        var key_bufs: [2][32]u8 = undefined;
+        e.lock.lockUncancelable(s.io);
+        defer e.lock.unlock(s.io);
+        var decks: [2]DeckMsg = undefined;
+        for (&decks, &key_bufs, 0..) |*m, *key_buf, i| {
+            const d: u1 = @intCast(i);
+            const k = &e.decks[d];
+            const t = e.loaded[d];
+            m.* = .{
+                .playing = k.playing.load(.monotonic),
+                .gain = k.gain.load(.monotonic),
+                .trim = k.trim.load(.monotonic),
+                .pitch = k.pitch.load(.monotonic),
+                .keylock = k.keylock.load(.monotonic),
+                .eq = .{ k.eq[0].load(.monotonic), k.eq[1].load(.monotonic), k.eq[2].load(.monotonic) },
+                .loaded = t != null,
+                .name = if (t) |x| x.name else "",
+                .position_secs = e.positionSecs(d),
+                .duration_secs = if (t) |x| x.durationSecs() else 0,
+                .bpm = if (t) |x| x.analysis.bpm else 0,
+                .key = if (t) |x| try std.fmt.bufPrint(key_buf, "{s} {s}", .{ x.analysis.key.tonic, x.analysis.key.mode }) else "",
+                .camelot = if (t) |x| x.analysis.key.camelot else "",
+            };
+        }
+        try writeJson(w, .{
+            .version = @as([]const u8, version),
+            .build = @as([]const u8, &s.build),
+            .sample_rate = e.sample_rate.load(.monotonic),
+            .device = device,
+            .xfade = e.xfade.load(.monotonic),
+            .master = e.master.load(.monotonic),
+            .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
+            .decks = .{ .a = decks[0], .b = decks[1] },
+        });
+    }
+
+    fn status(s: *Server, req: *Request) !void {
+        var buf: [4096]u8 = undefined;
+        var w: Io.Writer = .fixed(&buf);
+        try s.writeState(&w);
+        try respondJson(req, w.buffered());
+    }
+
+    // Tracks
+
+    fn writeTrack(w: *Io.Writer, t: *const djinn.engine.Track) !void {
+        const a = &t.analysis;
+        var key_buf: [32]u8 = undefined;
+        try writeJson(w, .{
+            .name = t.name,
+            .duration_secs = t.durationSecs(),
+            .bpm = a.bpm,
+            .key = try std.fmt.bufPrint(&key_buf, "{s} {s}", .{ a.key.tonic, a.key.mode }),
+            .camelot = a.key.camelot,
+            .analysis = a.*,
+        });
+    }
+
+    fn track(s: *Server, req: *Request, d: u1) !void {
+        var body: Io.Writer.Allocating = .init(s.gpa);
+        defer body.deinit();
+        {
+            s.engine.lock.lockUncancelable(s.io);
+            defer s.engine.lock.unlock(s.io);
+            const t = s.engine.loaded[d] orelse return text(req, .not_found, "no track loaded");
+            try writeTrack(&body.writer, t);
+        }
+        try respondJson(req, body.written());
+    }
+
+    fn upload(s: *Server, req: *Request, d: u1) !void {
+        var boundary_buf: [80]u8 = undefined;
+        // Copied: the head's strings die once the body is read.
+        const boundary = try std.fmt.bufPrint(&boundary_buf, "\r\n--{s}", .{
+            multipartBoundary(req.head.content_type orelse "") orelse return text(req, .bad_request, "expected multipart/form-data"),
+        });
+        var buf: [4096]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        const body = r.allocRemaining(s.gpa, .limited(max_upload)) catch |err| switch (err) {
+            error.StreamTooLong => return text(req, .payload_too_large, "file too large"),
+            else => return err,
+        };
+        defer s.gpa.free(body);
+        const part = multipartFile(body, boundary) orelse return text(req, .bad_request, "no file field");
+
+        var decoded = djinn.decode.memory(s.gpa, s.io, part.data, part.name) catch |err|
+            return text(req, .unsupported_media_type, @errorName(err));
+        defer decoded.deinit(s.gpa);
+        var json: Io.Writer.Allocating = .init(s.gpa);
+        defer json.deinit();
+        {
+            const t = try s.load(d, decoded, part.name);
+            s.engine.lock.lockUncancelable(s.io);
+            defer s.engine.lock.unlock(s.io);
+            // Another upload may have replaced it already.
+            if (s.engine.loaded[d] == t) try writeTrack(&json.writer, t);
+        }
+        if (json.written().len == 0) return text(req, .conflict, "replaced by another load");
+        try respondJson(req, json.written());
+    }
+
+    // Devices
+
+    fn devices(s: *Server, req: *Request) !void {
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const List = struct {
+            arena: Allocator,
+            names: std.ArrayList([]const u8) = .empty,
+            fn add(l: *@This(), dev: output.Device) void {
+                l.names.append(l.arena, l.arena.dupe(u8, dev.name) catch return) catch {};
+            }
+        };
+        var l: List = .{ .arena = arena.allocator() };
+        const r = output.list(&l, List.add);
+        if (r != 0) return text(req, .internal_server_error, output.errorText(r));
+        var name_buf: [256]u8 = undefined;
+        var body: Io.Writer.Allocating = .init(s.gpa);
+        defer body.deinit();
+        try writeJson(&body.writer, .{ .devices = l.names.items, .current = s.out.deviceName(&name_buf) });
+        try respondJson(req, body.written());
+    }
+
+    fn setDevice(s: *Server, req: *Request) !void {
+        var buf: [1024]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        var body_buf: [1024]u8 = undefined;
+        var body: Io.Writer = .fixed(&body_buf);
+        _ = r.streamRemaining(&body) catch return text(req, .payload_too_large, "body too large");
+        var fba_buf: [2048]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
+        const json = std.json.parseFromSliceLeaky(struct { device: ?[]const u8 = null }, fba.allocator(), body.buffered(), .{ .ignore_unknown_fields = true }) catch
+            return text(req, .bad_request, "expected {\"device\": name}");
+        const name = if (json.device) |n| if (n.len > 0) n else null else null;
+        log.info("switching output to {s}", .{name orelse "the default device"});
+        s.out.switchDevice(name) catch |err| return text(req, .internal_server_error, @errorName(err));
+        try req.respond("", .{ .status = .accepted });
+    }
+
+    // Web app
+
+    fn file(s: *Server, req: *Request, path: []const u8) !void {
+        const a = asset(path) orelse return text(req, .not_found, "not found");
+        // Always revalidate the app; the WASM bundle is big and changes rarely.
+        const cache = if (std.mem.startsWith(u8, path, "pkg/")) "public, max-age=3600, must-revalidate" else "no-cache";
+        try req.respond(if (eql(path, "index.html")) s.index_html else a.data, .{ .extra_headers = &.{
+            .{ .name = "content-type", .value = a.mime },
+            .{ .name = "cache-control", .value = cache },
+        } });
+    }
+};
+
+const Asset = struct { path: []const u8, data: []const u8, mime: []const u8 };
+
+const assets = blk: {
+    @setEvalBranchQuota(10_000);
+    var list: [web_files.len]Asset = undefined;
+    for (web_files, &list) |path, *a| a.* = .{ .path = path, .data = @embedFile("web/" ++ path), .mime = mimeOf(path) };
+    break :blk list;
+};
+
+fn asset(path: []const u8) ?Asset {
+    for (assets) |a| if (eql(a.path, path)) return a;
+    return null;
+}
+
+fn mimeOf(path: []const u8) []const u8 {
+    const types = [_][2][]const u8{
+        .{ ".html", "text/html; charset=utf-8" },
+        .{ ".js", "text/javascript" },
+        .{ ".wasm", "application/wasm" },
+        .{ ".svg", "image/svg+xml" },
+        .{ ".webmanifest", "application/manifest+json" },
+    };
+    for (types) |t| if (eql(std.fs.path.extension(path), t[0])) return t[1];
+    return "application/octet-stream";
+}
+
+fn deckOf(name: []const u8) ?u1 {
+    if (name.len != 1) return null;
+    return switch (name[0]) {
+        'a', 'A' => 0,
+        'b', 'B' => 1,
+        else => null,
+    };
+}
+
+fn badDeck(req: *Request) !void {
+    return text(req, .bad_request, "deck must be 'a' or 'b'");
+}
+
+fn text(req: *Request, status: http.Status, body: []const u8) !void {
+    try req.respond(body, .{ .status = status, .extra_headers = &.{.{ .name = "content-type", .value = "text/plain" }} });
+}
+
+fn respondJson(req: *Request, body: []const u8) !void {
+    try req.respond(body, .{ .extra_headers = &.{
+        .{ .name = "content-type", .value = "application/json" },
+        .{ .name = "cache-control", .value = "no-cache" },
+    } });
+}
+
+/// JSON with f32s in their shortest form and non-finite numbers as null,
+/// like serde_json (std.json widens f32 to f64 digits and has no rule for NaN).
+pub fn writeJson(w: *Io.Writer, v: anytype) !void {
+    var js: std.json.Stringify = .{ .writer = w };
+    try jsonValue(&js, v);
+}
+
+fn jsonValue(js: *std.json.Stringify, v: anytype) std.json.Stringify.Error!void {
+    switch (@typeInfo(@TypeOf(v))) {
+        .float => if (std.math.isFinite(v)) try js.print("{}", .{v}) else try js.write(null),
+        .@"struct" => |info| {
+            try js.beginObject();
+            inline for (info.field_names) |name| {
+                try js.objectField(name);
+                try jsonValue(js, @field(v, name));
+            }
+            try js.endObject();
+        },
+        .array => try jsonArray(js, &v),
+        .pointer => |p| if (p.size == .slice and p.child != u8) try jsonArray(js, v) else try js.write(v),
+        else => try js.write(v),
+    }
+}
+
+fn jsonArray(js: *std.json.Stringify, items: anytype) std.json.Stringify.Error!void {
+    try js.beginArray();
+    for (items) |x| try jsonValue(js, x);
+    try js.endArray();
+}
+
+fn multipartBoundary(content_type: []const u8) ?[]const u8 {
+    if (!std.ascii.startsWithIgnoreCase(content_type, "multipart/form-data")) return null;
+    var b = content_type[(std.ascii.findIgnoreCase(content_type, "boundary=") orelse return null) + "boundary=".len ..];
+    if (b.len > 0 and b[0] == '"') {
+        b = b[1..];
+        b = b[0 .. std.mem.findScalar(u8, b, '"') orelse return null];
+    } else {
+        b = std.mem.trim(u8, b[0 .. std.mem.findScalar(u8, b, ';') orelse b.len], " ");
+    }
+    return if (b.len == 0 or b.len > 70) null else b;
+}
+
+const Part = struct { name: []const u8, data: []const u8 };
+
+/// The `file` field of a multipart/form-data body; `delimiter` is
+/// "\r\n--" ++ boundary.
+fn multipartFile(body: []const u8, delimiter: []const u8) ?Part {
+    // The first boundary has no leading CRLF.
+    var pos = (std.mem.find(u8, body, delimiter[2..]) orelse return null) + delimiter.len - 2;
+    while (true) {
+        if (std.mem.startsWith(u8, body[pos..], "--")) return null;
+        const head_end = std.mem.findPos(u8, body, pos, "\r\n\r\n") orelse return null;
+        const head = body[pos..head_end];
+        const data_start = head_end + 4;
+        const data_end = std.mem.findPos(u8, body, data_start, delimiter) orelse return null;
+        if (std.ascii.findIgnoreCase(head, "name=\"file\"") != null)
+            return .{ .name = headerParam(head, "filename=\"") orelse "track", .data = body[data_start..data_end] };
+        pos = data_end + delimiter.len;
+    }
+}
+
+fn headerParam(head: []const u8, key: []const u8) ?[]const u8 {
+    const i = (std.mem.find(u8, head, key) orelse return null) + key.len;
+    const end = std.mem.findScalarPos(u8, head, i, '"') orelse return null;
+    return head[i..end];
+}
+
+fn eql(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+test multipartFile {
+    const body = "--XyZ\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\nx\r\n" ++
+        "--XyZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a b.flac\"\r\nContent-Type: audio/flac\r\n\r\n" ++
+        "fLaC\r\n--Xy\r\n\x00" ++ "\r\n--XyZ--\r\n";
+    const p = multipartFile(body, "\r\n--XyZ").?;
+    try std.testing.expectEqualStrings("a b.flac", p.name);
+    try std.testing.expectEqualStrings("fLaC\r\n--Xy\r\n\x00", p.data);
+    try std.testing.expectEqualStrings("XyZ", multipartBoundary("multipart/form-data; boundary=XyZ").?);
+    try std.testing.expectEqualStrings("a;b", multipartBoundary("multipart/form-data; boundary=\"a;b\"").?);
+}
+
+test writeJson {
+    var buf: [256]u8 = undefined;
+    var w: Io.Writer = .fixed(&buf);
+    const v: struct { a: f32, b: f32, c: []const f32, s: []const u8 } = .{ .a = 0.1, .b = -std.math.inf(f32), .c = &.{ 1.5, std.math.nan(f32) }, .s = "x\"" };
+    try writeJson(&w, v);
+    try std.testing.expectEqualStrings("{\"a\":0.1,\"b\":null,\"c\":[1.5,null],\"s\":\"x\\\"\"}", w.buffered());
+}

@@ -1,0 +1,17 @@
+.{
+    .name = .djinn,
+    .version = "0.1.0",
+    .dependencies = .{
+        .pffft = .{
+            .url = "git+https://github.com/marton78/pffft.git#391ba81d937c8ba77e566244e7ad31a03fccd871",
+            .hash = "N-V-__8AAFgDMQB3Sjp4vD5LfLNSffDnJrjDphP_86jk4sJC",
+        },
+        .miniaudio = .{
+            .url = "git+https://github.com/mackron/miniaudio.git#877ea4a7c2601c7b0f2a44e83dfac42e6470fea6",
+            .hash = "N-V-__8AAOYywgAhjsrAElPOjbuG-0yZyujq-XyG4tf353h2",
+        },
+    },
+    .fingerprint = 0xe879cb2e8d2b3816,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "zig", "web" },
+}

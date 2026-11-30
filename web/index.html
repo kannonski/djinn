@@ -1,0 +1,779 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#07070d" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <title>djinn</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --a: #8b5cf6; --a-soft: #8b5cf655;
+      --b: #fb923c; --b-soft: #fb923c55;
+      --cue: #34d399;
+      --bg: #07070d; --panel: #111119; --well: #0a0a11;
+      --ink: #ececf4; --dim: #6f6f80; --line: #ffffff0e;
+      --radius: 18px;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+    html, body { overscroll-behavior: none; }
+    body {
+      margin: 0; min-height: 100dvh; color: var(--ink);
+      font: 13px/1.45 -apple-system, "SF Pro Text", system-ui, sans-serif;
+      background:
+        radial-gradient(90% 40% at 15% -5%, #171628 0%, transparent 60%),
+        radial-gradient(90% 40% at 85% -5%, #1d1420 0%, transparent 60%),
+        var(--bg);
+      padding: .9rem;
+      padding-bottom: max(.9rem, env(safe-area-inset-bottom));
+      display: flex; flex-direction: column; gap: .9rem;
+      max-width: 1280px; margin-inline: auto;
+    }
+
+    /* ── header ─────────────────────────────────────── */
+    header { display: flex; align-items: center; gap: .8rem; padding: 0 .3rem; }
+    h1 { margin: 0; font-weight: 800; letter-spacing: .05em; font-size: 1.45rem; }
+    h1 .dot { color: var(--a); }
+    .conn { display: flex; align-items: center; gap: .45rem;
+      font-size: .68rem; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+    .devbtn { margin-left: auto; }
+    .led { width: 8px; height: 8px; border-radius: 50%; background: #f87171; box-shadow: 0 0 8px #f8717188; }
+    .conn.on .led { background: var(--cue); box-shadow: 0 0 8px #34d39988; }
+    .devbtn {
+      appearance: none; cursor: pointer; border: 1px solid var(--line); background: var(--panel);
+      color: var(--dim); font-size: .68rem; padding: .35rem .6rem; border-radius: 8px;
+      max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .devbtn::before { content: "🔊 "; }
+    .devmenu {
+      position: absolute; top: 3.2rem; right: .9rem; z-index: 50; min-width: 240px;
+      background: #191926; border: 1px solid #ffffff20; border-radius: 12px; padding: .3rem;
+      box-shadow: 0 18px 44px -12px #000;
+    }
+    .devmenu button {
+      display: block; width: 100%; text-align: left; appearance: none; border: none; cursor: pointer;
+      background: transparent; color: var(--ink); font-size: .78rem; padding: .55rem .7rem; border-radius: 8px;
+    }
+    .devmenu button:hover { background: #ffffff10; }
+    .devmenu button.cur { color: var(--cue); font-weight: 700; }
+
+    /* ── board layout ───────────────────────────────── */
+    .board { display: grid; gap: .9rem; grid-template-areas: "a" "mix" "b" "cue"; align-items: start; }
+    @media (min-width: 940px) {
+      .board { grid-template-columns: 1fr 340px 1fr; grid-template-areas: "a mix b" "cue cue cue"; }
+    }
+    .panel {
+      background: linear-gradient(180deg, #14141f 0%, var(--panel) 100%);
+      border: 1px solid var(--line); border-radius: var(--radius);
+      box-shadow: 0 1px 0 #ffffff08 inset, 0 14px 34px -18px #000000cc;
+      padding: 1rem; display: flex; flex-direction: column; gap: .7rem; min-width: 0;
+    }
+
+    /* ── decks ──────────────────────────────────────── */
+    .deck-head { display: flex; align-items: center; gap: .6rem; }
+    .deck-tag {
+      font-size: .68rem; font-weight: 800; letter-spacing: .18em; padding: .28rem .6rem;
+      border-radius: 7px; color: #fff;
+    }
+    .deck-a .deck-tag { background: linear-gradient(135deg, var(--a), #6d3ff0); box-shadow: 0 0 16px -4px var(--a); }
+    .deck-b .deck-tag { background: linear-gradient(135deg, var(--b), #f0653f); box-shadow: 0 0 16px -4px var(--b); color: #2a1203; }
+    .tname { font-weight: 650; font-size: .86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; color: var(--ink); }
+    .tname.empty { color: var(--dim); font-weight: 450; }
+
+    .readout { display: flex; gap: .45rem; align-items: center; }
+    .chip {
+      font-size: .72rem; font-variant-numeric: tabular-nums; padding: .22rem .55rem;
+      border-radius: 8px; background: var(--well); border: 1px solid var(--line); color: var(--dim);
+      display: flex; gap: .35rem; align-items: baseline; white-space: nowrap;
+    }
+    .chip b { color: var(--ink); font-weight: 700; font-size: .82rem; }
+    .chip.key b { font-size: .78rem; }
+    .chip .u { font-size: .58rem; letter-spacing: .1em; }
+
+    canvas { display: block; width: 100%; touch-action: none; }
+    .zoom { height: 92px; border-radius: 10px; background: var(--well); border: 1px solid var(--line); }
+    .ovr { height: 30px; border-radius: 7px; background: var(--well); border: 1px solid var(--line); cursor: pointer; margin-top: .4rem; }
+    .times { display: flex; justify-content: space-between; font-size: .7rem; color: var(--dim); font-variant-numeric: tabular-nums; padding: .1rem .15rem 0; }
+
+    .transport { display: flex; align-items: center; gap: .8rem; margin-top: .15rem; }
+    button.play {
+      appearance: none; border: none; cursor: pointer;
+      width: 62px; height: 62px; border-radius: 50%; flex-shrink: 0;
+      display: grid; place-items: center; color: #fff;
+      transition: transform .08s ease, filter .2s ease, box-shadow .2s ease;
+      position: relative;
+    }
+    .deck-a button.play { background: radial-gradient(120% 120% at 30% 25%, #a487ff 0%, var(--a) 45%, #5a2fe0 100%); box-shadow: 0 6px 22px -6px var(--a); }
+    .deck-b button.play { background: radial-gradient(120% 120% at 30% 25%, #ffb87a 0%, var(--b) 45%, #e0602f 100%); box-shadow: 0 6px 22px -6px var(--b); }
+    button.play:active { transform: scale(.93); }
+    button.play:disabled { filter: grayscale(.9) brightness(.55); cursor: default; box-shadow: none; }
+    button.play svg { width: 22px; height: 22px; fill: #fff; }
+    .deck-b button.play svg { fill: #2a1203; }
+    button.play.on::after {
+      content: ""; position: absolute; inset: -5px; border-radius: 50%;
+      border: 2px solid currentColor; opacity: .5; animation: pulse 1.6s ease-out infinite;
+    }
+    .deck-a button.play.on { color: var(--a); } .deck-b button.play.on { color: var(--b); }
+    @keyframes pulse { 0% { transform: scale(.92); opacity: .55; } 100% { transform: scale(1.12); opacity: 0; } }
+
+    label.load {
+      flex: 1; display: flex; align-items: center; justify-content: center; gap: .5rem;
+      padding: .8rem; border-radius: 12px; cursor: pointer;
+      border: 1px dashed #ffffff22; color: var(--dim);
+      font-size: .74rem; letter-spacing: .08em; text-transform: uppercase; font-weight: 600;
+      transition: border-color .2s, color .2s, background .2s;
+    }
+    label.load:hover, label.load.drag { border-color: #ffffff55; color: var(--ink); background: #ffffff06; }
+    label.load input { display: none; }
+
+    /* ── mixer ──────────────────────────────────────── */
+    .mix h2, .cue h2 { margin: 0; font-size: .68rem; letter-spacing: .22em; text-transform: uppercase; color: var(--dim); text-align: center; }
+    .eq-grid { display: grid; grid-template-columns: 1fr auto 1fr; gap: .4rem; align-items: start; }
+    .knob-col { display: flex; flex-direction: column; align-items: center; gap: .45rem; }
+    .knob { width: 62px; text-align: center; cursor: ns-resize; touch-action: none; }
+    .knob svg { width: 54px; height: 54px; display: block; margin-inline: auto; }
+    .knob .klabel { font-size: .6rem; letter-spacing: .16em; color: var(--dim); text-transform: uppercase; margin-top: .1rem; font-variant-numeric: tabular-nums; padding: .15rem .3rem; border-radius: 5px; }
+    .knob.active .klabel { color: var(--ink); }
+    .knob .klabel.killed { color: #ef4444; font-weight: 800; background: #ef444418; }
+    .mixtop { display: flex; justify-content: center; padding-bottom: .2rem; border-bottom: 1px solid var(--line); }
+
+    .meterbank { display: flex; gap: .55rem; align-items: flex-end; justify-content: center; padding: .3rem .5rem 0; }
+    .mwrap { display: flex; flex-direction: column; align-items: center; gap: .3rem; }
+    .meter { width: 12px; height: 148px; background: var(--well); border-radius: 6px; position: relative; overflow: hidden; border: 1px solid var(--line); }
+    .meter .fill { position: absolute; left: 1px; right: 1px; bottom: 1px; height: 0%; border-radius: 5px;
+      background: linear-gradient(to top, #22c55e 0%, #22c55e 55%, #eab308 78%, #ef4444 94%); }
+    .meter .hold { position: absolute; left: 0; right: 0; height: 2px; background: #ffffffcc; bottom: 0%; }
+    .mlabel { font-size: .58rem; letter-spacing: .14em; color: var(--dim); }
+
+    .faders { display: grid; grid-template-columns: 1fr 1fr; justify-items: center; gap: .3rem; margin-top: .5rem; }
+    .vfader { width: 56px; height: 138px; position: relative; touch-action: none; cursor: ns-resize; }
+    .vfader .vnotch { position: absolute; left: 50%; top: 50%; width: 20px; height: 2px; transform: translate(-50%, -50%); background: #ffffff26; }
+    .vfader .rail { position: absolute; left: 50%; top: 6px; bottom: 6px; width: 5px; transform: translateX(-50%);
+      background: var(--well); border-radius: 3px; border: 1px solid var(--line); }
+    .vfader .cap {
+      position: absolute; left: 50%; width: 44px; height: 22px; transform: translate(-50%, 50%);
+      background: linear-gradient(180deg, #3a3a4c 0%, #23232f 45%, #17171f 55%, #23232f 100%);
+      border: 1px solid #ffffff1c; border-radius: 6px; bottom: 30%;
+      box-shadow: 0 5px 14px -4px #000;
+    }
+    .vfader .cap::after { content: ""; position: absolute; left: 5px; right: 5px; top: 50%; height: 2px; transform: translateY(-50%); border-radius: 1px; }
+    .vfader[data-accent="a"] .cap::after { background: var(--a); box-shadow: 0 0 6px var(--a-soft); }
+    .vfader[data-accent="b"] .cap::after { background: var(--b); box-shadow: 0 0 6px var(--b-soft); }
+    .vfader[data-accent="p"] .cap::after { background: #fff; box-shadow: 0 0 6px #ffffff66; }
+
+    /* pitch column beside each deck's waveforms */
+    .deck-body { display: grid; grid-template-columns: 1fr 58px; gap: .7rem; align-items: stretch; }
+    .deck-main { min-width: 0; display: flex; flex-direction: column; gap: .7rem; }
+    .pitch-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: .3rem; }
+    /* fader takes the space LEFT OVER after the label + KEY button (height:100%
+       here would push them out of the panel and make them unclickable) */
+    .pitch-col .vfader { flex: 1 1 auto; height: auto; min-height: 110px; }
+    .pitch-col .flabel, .pitch-col .keybtn { flex-shrink: 0; }
+    .keybtn {
+      appearance: none; cursor: pointer; border: 1px solid #ffffff22; background: transparent;
+      color: var(--dim); font-size: .62rem; font-weight: 800; letter-spacing: .14em;
+      align-self: stretch; padding: .6rem .2rem; border-radius: 8px; transition: all .15s ease;
+      touch-action: manipulation; min-height: 40px;
+    }
+    .deck-a .keybtn.on { color: var(--a); border-color: var(--a); background: #8b5cf61c; box-shadow: 0 0 12px -4px var(--a); }
+    .deck-b .keybtn.on { color: var(--b); border-color: var(--b); background: #fb923c1c; box-shadow: 0 0 12px -4px var(--b); }
+    .flabel { font-size: .6rem; letter-spacing: .16em; color: var(--dim); text-transform: uppercase; text-align: center; margin-top: .25rem; font-variant-numeric: tabular-nums; }
+
+    .xf { margin-top: .8rem; padding: 0 .3rem; }
+    .xfader { height: 52px; position: relative; touch-action: none; cursor: ew-resize; }
+    .xfader .rail { position: absolute; top: 50%; left: 4px; right: 4px; height: 6px; transform: translateY(-50%);
+      background: var(--well); border-radius: 3px; border: 1px solid var(--line); }
+    .xfader .notch { position: absolute; top: 50%; left: 50%; width: 2px; height: 16px; transform: translate(-50%, -50%); background: #ffffff2a; }
+    .xfader .cap {
+      position: absolute; top: 50%; width: 30px; height: 44px; transform: translate(-50%, -50%); left: 50%;
+      background: linear-gradient(90deg, #3a3a4c 0%, #23232f 45%, #17171f 55%, #23232f 100%);
+      border: 1px solid #ffffff1c; border-radius: 7px; box-shadow: 0 6px 16px -5px #000;
+    }
+    .xfader .cap::after { content: ""; position: absolute; top: 6px; bottom: 6px; left: 50%; width: 2px; transform: translateX(-50%); background: #fff; border-radius: 1px; box-shadow: 0 0 6px #ffffff66; }
+    .xf-ends { display: flex; justify-content: space-between; font-size: .72rem; font-weight: 800; padding: .15rem .4rem 0; }
+    .xf-ends .ea { color: var(--a); } .xf-ends .eb { color: var(--b); }
+
+    /* ── cue ────────────────────────────────────────── */
+    .cue { border-color: #34d39922; }
+    .cue-head { display: flex; align-items: center; gap: .6rem; }
+    .cue-tag { font-size: .68rem; font-weight: 800; letter-spacing: .18em; padding: .28rem .6rem; border-radius: 7px;
+      background: linear-gradient(135deg, var(--cue), #0fa36b); color: #03170e; }
+    .cue button.play { width: 54px; height: 54px; background: radial-gradient(120% 120% at 30% 25%, #7ff0c4 0%, var(--cue) 45%, #0c9a64 100%); box-shadow: 0 6px 22px -6px var(--cue); }
+    .cue button.play svg { fill: #03170e; }
+    .cue button.play.on { color: var(--cue); }
+    .cue .ovr { height: 56px; }
+    .hint { font-size: .66rem; color: var(--dim); line-height: 1.5; }
+    .hint b { color: #9fe8cd; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>djinn<span class="dot">.</span></h1>
+    <button class="devbtn" id="devBtn" title="Output device — click to switch">…</button>
+    <div class="conn" id="conn"><span class="led"></span><span id="connTxt">connecting</span></div>
+  </header>
+
+  <div class="board">
+    <section class="panel deck-a" style="grid-area:a" id="panelA"></section>
+
+    <section class="panel mix" style="grid-area:mix">
+      <h2>Mixer</h2>
+      <div class="mixtop" id="masterTop"></div>
+      <div class="eq-grid">
+        <div class="knob-col" id="eqColA"></div>
+        <div class="meterbank">
+          <div class="mwrap"><div class="meter" id="meterA"><div class="fill"></div><div class="hold"></div></div><span class="mlabel">A</span></div>
+          <div class="mwrap"><div class="meter" id="meterM"><div class="fill"></div><div class="hold"></div></div><span class="mlabel">MST</span></div>
+          <div class="mwrap"><div class="meter" id="meterB"><div class="fill"></div><div class="hold"></div></div><span class="mlabel">B</span></div>
+        </div>
+        <div class="knob-col" id="eqColB"></div>
+      </div>
+      <div class="faders">
+        <div><div class="vfader" data-accent="a" id="faderA"><div class="rail"></div><div class="cap"></div></div><div class="flabel" id="faderAL">A · 80</div></div>
+        <div><div class="vfader" data-accent="b" id="faderB"><div class="rail"></div><div class="cap"></div></div><div class="flabel" id="faderBL">B · 80</div></div>
+      </div>
+      <div class="xf">
+        <div class="xfader" id="xfader"><div class="rail"></div><div class="notch"></div><div class="cap"></div></div>
+        <div class="xf-ends"><span class="ea">A</span><span class="eb">B</span></div>
+      </div>
+    </section>
+
+    <section class="panel deck-b" style="grid-area:b" id="panelB"></section>
+
+    <section class="panel cue" style="grid-area:cue">
+      <div class="cue-head">
+        <span class="cue-tag">CUE</span>
+        <div class="tname empty" id="cName">pick a local track — plays in <b>your headphones</b>, never the room</div>
+        <div class="readout">
+          <span class="chip"><b id="cBpm">–</b><span class="u">BPM</span></span>
+          <span class="chip key" id="cKeyChip"><b id="cKey">–</b></span>
+        </div>
+      </div>
+      <canvas class="ovr" id="cWave"></canvas>
+      <div class="times"><span id="cPos">0:00</span><span id="cAnalyzed"></span><span id="cDur">0:00</span></div>
+      <div class="transport">
+        <button class="play" id="cPlay" disabled></button>
+        <label class="load">📂 local file<input id="cFile" type="file" accept="audio/*" /></label>
+      </div>
+      <div class="hint">Decoded &amp; analyzed <b>on this phone</b> by the same Rust DSP the engine runs, compiled to WASM — the waveform and BPM you see here are bit-identical to what the engine will compute.</div>
+    </section>
+  </div>
+
+  <script type="module">
+    import init, { analyze_mono_js } from './pkg/djinn_dsp.js';
+    const wasmReady = init().catch(e => console.warn('wasm init failed', e));
+
+    const BUILD = '__BUILD__';
+    const $ = (id) => document.getElementById(id);
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const mmss = (s) => { s = Math.max(0, s | 0); return `${(s / 60) | 0}:${String(s % 60).padStart(2, '0')}`; };
+    const DECKS = ['a', 'b'];
+    const ACCENT = { a: '#8b5cf6', b: '#fb923c', cue: '#34d399' };
+    const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>';
+    const ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>';
+
+    // Camelot wheel → hue, so key chips get meaningful colors.
+    function keyColor(camelot) {
+      const n = parseInt(camelot, 10);
+      return Number.isFinite(n) ? `hsl(${(n - 1) * 30} 75% 65%)` : 'var(--ink)';
+    }
+
+    // ═══ deck panels ═══════════════════════════════════
+    function deckPanel(d) {
+      const D = d.toUpperCase();
+      return `
+        <div class="deck-head">
+          <span class="deck-tag">DECK ${D}</span>
+          <div class="tname empty" id="${d}Name">load a track</div>
+          <div class="readout">
+            <span class="chip"><b id="${d}Bpm">–</b><span class="u">BPM</span></span>
+            <span class="chip key" id="${d}KeyChip"><b id="${d}Key">–</b></span>
+          </div>
+        </div>
+        <div class="deck-body">
+          <div class="deck-main">
+            <div>
+              <canvas class="zoom" id="${d}Zoom"></canvas>
+              <canvas class="ovr" id="${d}Ovr"></canvas>
+              <div class="times"><span id="${d}Pos">0:00</span><span id="${d}Dur">0:00</span></div>
+            </div>
+            <div class="transport">
+              <button class="play" id="${d}Play" disabled>${ICON_PLAY}</button>
+              <label class="load" id="${d}Drop">⬆ load track<input id="${d}File" type="file" accept="audio/*" /></label>
+            </div>
+          </div>
+          <div class="pitch-col">
+            <div class="vfader" data-accent="p" id="${d}Pitch"><div class="rail"></div><div class="vnotch"></div><div class="cap"></div></div>
+            <div class="flabel" id="${d}PitchL">+0.0%</div>
+            <button class="keybtn" id="${d}KeyBtn" title="Key lock (master tempo)">KEY</button>
+          </div>
+        </div>`;
+    }
+    $('panelA').innerHTML = deckPanel('a');
+    $('panelB').innerHTML = deckPanel('b');
+    $('cPlay').innerHTML = ICON_PLAY;
+
+    // ═══ live model ════════════════════════════════════
+    // Server state arrives at 10 Hz; the UI renders at 60 fps and interpolates
+    // playheads between messages so motion is silky.
+    let S = null;                 // last server state
+    let sAt = 0;                  // performance.now() when S arrived
+    const wave = { a: { name: null, data: null, beats: null }, b: { name: null, data: null, beats: null } };
+    const touching = new Set();   // controls the user is holding (don't overwrite)
+    let dirty = true;
+
+    const pos = (d) => {
+      if (!S) return 0;
+      const k = S.decks[d];
+      if (!k.loaded) return 0;
+      const extra = k.playing ? (performance.now() - sAt) / 1000 : 0;
+      return clamp(k.position_secs + extra, 0, k.duration_secs);
+    };
+
+    // ═══ websocket ═════════════════════════════════════
+    let ws;
+    function connect() {
+      ws = new WebSocket(`ws://${location.host}/ws`);
+      ws.onopen = () => { $('conn').classList.add('on'); $('connTxt').textContent = 'live'; };
+      ws.onclose = () => { $('conn').classList.remove('on'); $('connTxt').textContent = 'reconnecting'; setTimeout(connect, 1000); };
+      ws.onmessage = (e) => { S = JSON.parse(e.data); sAt = performance.now(); onState(); dirty = true; };
+    }
+    const send = (o) => ws?.readyState === 1 && ws.send(JSON.stringify(o));
+
+    function onState() {
+      for (const d of DECKS) {
+        const k = S.decks[d];
+        const btn = $(`${d}Play`);
+        btn.disabled = !k.loaded;
+        btn.innerHTML = k.playing ? ICON_PAUSE : ICON_PLAY;
+        btn.classList.toggle('on', k.playing);
+        const nameEl = $(`${d}Name`);
+        if (!nameEl.dataset.busy) {
+          nameEl.textContent = k.loaded ? k.name : 'load a track';
+          nameEl.classList.toggle('empty', !k.loaded);
+        }
+        // effective tempo = analyzed BPM × varispeed rate
+        $(`${d}Bpm`).textContent = k.bpm ? (k.bpm * (1 + k.pitch)).toFixed(1) : '–';
+        $(`${d}Key`).textContent = k.camelot || '–';
+        $(`${d}Key`).style.color = keyColor(k.camelot);
+        $(`${d}Dur`).textContent = mmss(k.duration_secs);
+
+        if (k.loaded && k.name !== wave[d].name) {
+          wave[d].name = k.name;
+          fetch(`/track/${d}`).then(r => r.ok ? r.json() : null).then(j => {
+            if (j) { wave[d].data = j.analysis.waveform; wave[d].beats = j.analysis.beats; dirty = true; }
+          });
+        }
+        if (!k.loaded) { wave[d].name = null; wave[d].data = null; wave[d].beats = null; }
+
+        if (!touching.has(`gain${d}`)) faders[d].set(k.gain);
+        if (!touching.has(`pitch${d}`)) pitchFaders[d].set(pitch01(k.pitch));
+        $(`${d}KeyBtn`).classList.toggle('on', k.keylock);
+        if (!touching.has(`trim${d}`)) knobs[d].trim.set(k.trim);
+        for (const band of ['low', 'mid', 'high'])
+          if (!touching.has(`eq${d}${band}`)) knobs[d][band].set(k.eq[{ low: 0, mid: 1, high: 2 }[band]]);
+      }
+      if (!touching.has('masterK')) masterKnob.set(S.master);
+      if (!touching.has('xf')) xfSet(S.xfade);
+      if (S.device) $('devBtn').textContent = S.device;
+      $('connTxt').textContent = `live · v${S.version}`;
+      // Stale page against a newer engine? Reload once per engine build.
+      if (S.build && !BUILD.startsWith('__') && S.build !== BUILD
+          && sessionStorage.getItem('djinn-build') !== S.build) {
+        sessionStorage.setItem('djinn-build', S.build);
+        location.reload();
+      }
+      meterTarget.a = S.levels.a; meterTarget.b = S.levels.b; meterTarget.m = S.levels.master;
+    }
+
+    // ═══ canvas helpers ════════════════════════════════
+    function ctx2d(canvas) {
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return [ctx, w, h];
+    }
+
+    const ZOOM_SPAN = 10; // seconds visible in the scrolling view
+
+    function drawZoom(d) {
+      const [ctx, w, h] = ctx2d($(`${d}Zoom`));
+      ctx.clearRect(0, 0, w, h);
+      const wv = wave[d].data, k = S?.decks[d];
+      if (!wv || !k?.loaded) { drawIdle(ctx, w, h); return; }
+      const dur = k.duration_secs, p = pos(d);
+      const t0 = p - ZOOM_SPAN / 2, pps = w / ZOOM_SPAN, n = wv.length, mid = h / 2;
+      const color = ACCENT[d];
+
+      // beat grid
+      if (wave[d].beats) {
+        ctx.fillStyle = '#ffffff14';
+        for (const bt of wave[d].beats) {
+          if (bt < t0 || bt > t0 + ZOOM_SPAN) continue;
+          ctx.fillRect((bt - t0) * pps, 0, 1, h);
+        }
+      }
+      // waveform: rms core (solid) + peak spikes (translucent)
+      for (let px = 0; px < w; px++) {
+        const t = t0 + px / pps;
+        if (t < 0 || t >= dur) continue;
+        const b = wv[clamp((t / dur * n) | 0, 0, n - 1)];
+        const peak = Math.max(Math.abs(b.min), Math.abs(b.max));
+        const played = t <= p;
+        ctx.globalAlpha = played ? 0.34 : 0.16;
+        ctx.fillStyle = color;
+        ctx.fillRect(px, mid - peak * mid * 0.94, 1, Math.max(1, peak * h * 0.94));
+        ctx.globalAlpha = played ? 1 : 0.45;
+        ctx.fillRect(px, mid - b.rms * mid * 0.94, 1, Math.max(1, b.rms * h * 0.94));
+      }
+      ctx.globalAlpha = 1;
+      // center playhead
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(w / 2 - 0.75, 0, 1.5, h);
+      ctx.fillStyle = '#ffffff33';
+      ctx.fillRect(w / 2 - 4, 0, 8, 2); ctx.fillRect(w / 2 - 4, h - 2, 8, 2);
+    }
+
+    function drawOverview(canvas, wv, color, frac) {
+      const [ctx, w, h] = ctx2d(canvas);
+      ctx.clearRect(0, 0, w, h);
+      if (!wv) { drawIdle(ctx, w, h); return; }
+      const n = wv.length, mid = h / 2;
+      for (let px = 0; px < w; px++) {
+        const b = wv[clamp((px / w * n) | 0, 0, n - 1)];
+        const peak = Math.max(Math.abs(b.min), Math.abs(b.max));
+        ctx.globalAlpha = frac !== undefined && px / w <= frac ? 0.95 : 0.3;
+        ctx.fillStyle = color;
+        ctx.fillRect(px, mid - peak * mid * 0.9, 1, Math.max(1, peak * h * 0.9));
+      }
+      ctx.globalAlpha = 1;
+      if (frac !== undefined) { ctx.fillStyle = '#fff'; ctx.fillRect(frac * w - 0.5, 0, 1, h); }
+    }
+
+    function drawIdle(ctx, w, h) {
+      ctx.strokeStyle = '#ffffff10'; ctx.setLineDash([3, 5]);
+      ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke(); ctx.setLineDash([]);
+    }
+
+    // ═══ knobs (rotary) ════════════════════════════════
+    // Generic rotary: drag ↑↓, double-tap → default, tap the label → kill
+    // toggle (killable knobs). A detent tick marks the default position.
+    const knobs = { a: {}, b: {} };
+    const fmtDb = (v) => v === 0 ? 'KILL' : (v >= 1 ? '+' : '') + (20 * Math.log10(v)).toFixed(1) + ' dB';
+    const fmtPct = (v) => Math.round(v * 100) + '%';
+
+    function makeKnob(parent, id, label, color, opts, onInput) {
+      const { min = 0, max = 2, def = 1, arcFrom = 'def', fmt = fmtDb, killable = false } = opts;
+      const el = document.createElement('div');
+      el.className = 'knob'; el.id = id;
+      el.innerHTML = `<svg viewBox="0 0 54 54"></svg><div class="klabel">${label}</div>`;
+      parent.appendChild(el);
+      const svg = el.querySelector('svg');
+      const lab = el.querySelector('.klabel');
+      let value = def, preKill = def;
+
+      const degOf = (v) => -135 + (v - min) / (max - min) * 270;
+      const polar = (deg, r) => {
+        const a = (deg - 90) * Math.PI / 180;
+        return [27 + r * Math.cos(a), 27 + r * Math.sin(a)];
+      };
+      const arc = (from, to, r) => {
+        if (Math.abs(to - from) < 0.5) return '';
+        const [x1, y1] = polar(from, r), [x2, y2] = polar(to, r);
+        return `M ${x1} ${y1} A ${r} ${r} 0 ${to - from > 180 ? 1 : 0} 1 ${x2} ${y2}`;
+      };
+      function draw() {
+        const deg = degOf(value), defDeg = degOf(def);
+        const a0 = arcFrom === 'min' ? -135 : Math.min(defDeg, deg);
+        const a1 = arcFrom === 'min' ? deg : Math.max(defDeg, deg);
+        const [px, py] = polar(deg, 14);
+        const [d1x, d1y] = polar(defDeg, 19), [d2x, d2y] = polar(defDeg, 24);
+        svg.innerHTML = `
+          <path d="${arc(-135, 135, 21)}" stroke="#ffffff14" stroke-width="4" fill="none" stroke-linecap="round"/>
+          <line x1="${d1x}" y1="${d1y}" x2="${d2x}" y2="${d2y}" stroke="#ffffff55" stroke-width="1.5"/>
+          <path d="${arc(a0, a1, 21)}" stroke="${color}" stroke-width="4" fill="none" stroke-linecap="round"/>
+          <circle cx="27" cy="27" r="16" fill="#1b1b26" stroke="#ffffff1f"/>
+          <line x1="27" y1="27" x2="${px}" y2="${py}" stroke="${killable && value === 0 ? '#ef4444' : '#fff'}" stroke-width="2.5" stroke-linecap="round"/>`;
+        lab.textContent = el.classList.contains('active') ? fmt(value) : (killable && value === 0 ? 'KILL' : label);
+        lab.classList.toggle('killed', killable && value === 0);
+      }
+      function setShown(v) { value = clamp(v, min, max); draw(); }
+
+      let startY = 0, startV = def;
+      el.addEventListener('pointerdown', (e) => {
+        if (killable && e.target === lab) {   // tap label = kill toggle
+          if (value > 0) { preKill = value; setShown(0); } else setShown(preKill || def);
+          onInput(value);
+          return;
+        }
+        el.setPointerCapture(e.pointerId);
+        touching.add(id); el.classList.add('active');
+        startY = e.clientY; startV = value; draw();
+      });
+      el.addEventListener('pointermove', (e) => {
+        if (!touching.has(id)) return;
+        setShown(startV + (startY - e.clientY) * ((max - min) / 160));
+        onInput(value);
+      });
+      const end = () => { touching.delete(id); el.classList.remove('active'); draw(); };
+      el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+      el.addEventListener('dblclick', () => { setShown(def); onInput(def); });
+
+      draw();
+      return { set: setShown };
+    }
+
+    for (const d of DECKS) {
+      const col = $(`eqCol${d.toUpperCase()}`);
+      knobs[d].trim = makeKnob(col, `trim${d}`, 'trim', ACCENT[d], {},
+        (v) => send({ type: 'trim', deck: d, value: v }));
+      for (const band of ['high', 'mid', 'low'])
+        knobs[d][band] = makeKnob(col, `eq${d}${band}`, band, ACCENT[d], { killable: true },
+          (v) => send({ type: 'eq', deck: d, band, value: v }));
+    }
+    const masterKnob = makeKnob($('masterTop'), 'masterK', 'master', ACCENT.cue,
+      { min: 0, max: 1, def: 0.9, arcFrom: 'min', fmt: fmtPct },
+      (v) => send({ type: 'master', value: v }));
+
+    // ═══ vertical faders ═══════════════════════════════
+    // Generic: value is 0..1 of physical travel; callers map + format.
+    const faders = {};
+    function makeFader(id, key, labelEl, fmt, onInput) {
+      const el = $(id), cap = el.querySelector('.cap');
+      let value = 0.8;
+      const TOP = 12, BOT = 12; // travel padding (px)
+      function setShown(v) {
+        value = clamp(v, 0, 1);
+        const travel = el.clientHeight - TOP - BOT;
+        cap.style.bottom = `${BOT + value * travel - 11}px`;
+        $(labelEl).textContent = fmt(value);
+      }
+      function fromY(clientY) {
+        const r = el.getBoundingClientRect();
+        return clamp((r.bottom - BOT - clientY) / (r.height - TOP - BOT), 0, 1);
+      }
+      el.addEventListener('pointerdown', (e) => { el.setPointerCapture(e.pointerId); touching.add(key); setShown(fromY(e.clientY)); onInput(value); });
+      el.addEventListener('pointermove', (e) => { if (touching.has(key)) { setShown(fromY(e.clientY)); onInput(value); } });
+      const end = () => touching.delete(key);
+      el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+      el.addEventListener('dblclick', () => { setShown(0.5); onInput(0.5); });
+      requestAnimationFrame(() => setShown(value));
+      return { set: setShown };
+    }
+    faders.a = makeFader('faderA', 'gaina', 'faderAL', (v) => `A · ${Math.round(v * 100)}`, (v) => send({ type: 'gain', deck: 'a', value: v }));
+    faders.b = makeFader('faderB', 'gainb', 'faderBL', (v) => `B · ${Math.round(v * 100)}`, (v) => send({ type: 'gain', deck: 'b', value: v }));
+
+    // pitch faders: ±8% varispeed, center detent, double-tap to zero
+    const PITCH_RANGE = 0.08;
+    const pitch01 = (p) => clamp(p / (2 * PITCH_RANGE) + 0.5, 0, 1);
+    const pitchOf = (v) => (v - 0.5) * 2 * PITCH_RANGE;
+    const fmtPitch = (v) => { const p = pitchOf(v) * 100; return `${p >= 0 ? '+' : ''}${p.toFixed(1)}%`; };
+    const pitchFaders = {};
+    for (const d of DECKS) {
+      pitchFaders[d] = makeFader(`${d}Pitch`, `pitch${d}`, `${d}PitchL`, fmtPitch,
+        (v) => send({ type: 'pitch', deck: d, value: pitchOf(v) }));
+      pitchFaders[d].set(0.5);
+      $(`${d}KeyBtn`).onclick = () => send({ type: 'keylock', deck: d, on: !S?.decks[d].keylock });
+    }
+
+    // ═══ crossfader ════════════════════════════════════
+    const xfEl = $('xfader'), xfCap = xfEl.querySelector('.cap');
+    function xfSet(v) { xfCap.style.left = `${4 + clamp(v, 0, 1) * (xfEl.clientWidth - 8 - 30) + 15}px`; }
+    function xfFrom(clientX) {
+      const r = xfEl.getBoundingClientRect();
+      return clamp((clientX - r.left - 19) / (r.width - 38), 0, 1);
+    }
+    xfEl.addEventListener('pointerdown', (e) => { xfEl.setPointerCapture(e.pointerId); touching.add('xf'); const v = xfFrom(e.clientX); xfSet(v); send({ type: 'xfade', value: v }); });
+    xfEl.addEventListener('pointermove', (e) => { if (touching.has('xf')) { const v = xfFrom(e.clientX); xfSet(v); send({ type: 'xfade', value: v }); } });
+    const xfEnd = () => touching.delete('xf');
+    xfEl.addEventListener('pointerup', xfEnd); xfEl.addEventListener('pointercancel', xfEnd);
+    requestAnimationFrame(() => xfSet(0.5));
+
+    // ═══ meters (60 fps decay + peak hold) ═════════════
+    const meterTarget = { a: 0, b: 0, m: 0 };
+    const meterShown = { a: 0, b: 0, m: 0 };
+    const meterHold = { a: { v: 0, at: 0 }, b: { v: 0, at: 0 }, m: { v: 0, at: 0 } };
+    function meterStep(now) {
+      for (const k of ['a', 'b', 'm']) {
+        const db = meterTarget[k] > 0 ? 20 * Math.log10(meterTarget[k]) : -96;
+        const pct = clamp((db + 48) / 48 * 100, 0, 100);
+        meterShown[k] = pct > meterShown[k] ? pct : Math.max(pct, meterShown[k] - 1.6);
+        const h = meterHold[k];
+        if (meterShown[k] >= h.v) { h.v = meterShown[k]; h.at = now; }
+        else if (now - h.at > 1200) h.v = Math.max(meterShown[k], h.v - 0.8);
+        const el = $(`meter${k.toUpperCase()}`);
+        el.querySelector('.fill').style.height = meterShown[k] + '%';
+        el.querySelector('.hold').style.bottom = h.v + '%';
+      }
+    }
+
+    // ═══ render loop ═══════════════════════════════════
+    function frame(now) {
+      meterStep(now);
+      const anyMotion = S && (S.decks.a.playing || S.decks.b.playing);
+      if (S && (dirty || anyMotion)) {
+        for (const d of DECKS) {
+          const k = S.decks[d];
+          drawZoom(d);
+          drawOverview($(`${d}Ovr`), wave[d].data, ACCENT[d], k.loaded && k.duration_secs > 0 ? pos(d) / k.duration_secs : undefined);
+          $(`${d}Pos`).textContent = mmss(pos(d));
+        }
+        dirty = false;
+      }
+      if (cuePlaying) drawCue();
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+
+    // ═══ deck controls ═════════════════════════════════
+    for (const d of DECKS) {
+      $(`${d}Play`).onclick = () => send({ type: S?.decks[d].playing ? 'pause' : 'play', deck: d });
+      const seekFrom = (e, el) => {
+        const k = S?.decks[d]; if (!k?.loaded) return;
+        const r = el.getBoundingClientRect();
+        send({ type: 'seek', deck: d, secs: clamp((e.clientX - r.left) / r.width, 0, 1) * k.duration_secs });
+      };
+      $(`${d}Ovr`).addEventListener('pointerdown', (e) => seekFrom(e, e.currentTarget));
+      // drag the zoom view = jog through the track
+      let jogT0 = null;
+      const zoom = $(`${d}Zoom`);
+      zoom.addEventListener('pointerdown', (e) => { zoom.setPointerCapture(e.pointerId); jogT0 = { x: e.clientX, p: pos(d) }; });
+      zoom.addEventListener('pointermove', (e) => {
+        if (!jogT0) return;
+        const k = S?.decks[d]; if (!k?.loaded) return;
+        const dp = (jogT0.x - e.clientX) / zoom.clientWidth * ZOOM_SPAN;
+        send({ type: 'seek', deck: d, secs: clamp(jogT0.p + dp, 0, k.duration_secs) });
+      });
+      const jogEnd = () => jogT0 = null;
+      zoom.addEventListener('pointerup', jogEnd); zoom.addEventListener('pointercancel', jogEnd);
+
+      // upload: file picker + drag-drop, with progress
+      const drop = $(`${d}Drop`);
+      $(`${d}File`).onchange = (e) => { if (e.target.files[0]) uploadTo(d, e.target.files[0]); e.target.value = ''; };
+      drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
+      drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+      drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('drag'); if (e.dataTransfer.files[0]) uploadTo(d, e.dataTransfer.files[0]); });
+    }
+
+    function uploadTo(d, file) {
+      const nameEl = $(`${d}Name`);
+      nameEl.dataset.busy = '1'; nameEl.classList.remove('empty');
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/upload/${d}`);
+      xhr.upload.onprogress = (e) => {
+        nameEl.textContent = e.lengthComputable && e.loaded < e.total
+          ? `uploading ${file.name} · ${Math.round(e.loaded / e.total * 100)}%`
+          : `analyzing ${file.name}…`;
+      };
+      xhr.onload = () => {
+        delete nameEl.dataset.busy;
+        if (xhr.status === 200) {
+          const j = JSON.parse(xhr.responseText);
+          wave[d] = { name: j.name, data: j.analysis.waveform, beats: j.analysis.beats };
+          dirty = true;
+        } else nameEl.textContent = `upload failed (${xhr.status})`;
+      };
+      xhr.onerror = () => { delete nameEl.dataset.busy; nameEl.textContent = 'upload failed'; };
+      const fd = new FormData(); fd.append('file', file);
+      xhr.send(fd);
+    }
+
+    // ═══ cue (phone-local via WASM) ════════════════════
+    let audioCtx, cueBuf = null, cueWaveData = null, cueSrc = null, cuePlaying = false,
+        cueStart = 0, cueOffset = 0, cueDur = 0;
+
+    $('cFile').onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      $('cName').textContent = f.name; $('cName').classList.remove('empty');
+      $('cAnalyzed').textContent = 'analyzing…';
+      stopCueSource(); cuePlaying = false; cueOffset = 0; cueButton();
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const buf = await audioCtx.decodeAudioData(await f.arrayBuffer());
+      cueBuf = buf; cueDur = buf.duration; $('cDur').textContent = mmss(cueDur);
+      const n = buf.length, mono = new Float32Array(n);
+      for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+        const dch = buf.getChannelData(ch);
+        for (let i = 0; i < n; i++) mono[i] += dch[i] / buf.numberOfChannels;
+      }
+      await wasmReady;
+      const t0 = performance.now();
+      const a = analyze_mono_js(mono, buf.sampleRate);
+      $('cBpm').textContent = a.bpm.toFixed(1);
+      $('cKey').textContent = a.key.camelot;
+      $('cKey').style.color = keyColor(a.key.camelot);
+      $('cAnalyzed').textContent = `analyzed in ${(performance.now() - t0) | 0} ms`;
+      cueWaveData = a.waveform;
+      $('cPlay').disabled = false;
+      drawCue();
+      e.target.value = '';
+    };
+
+    const cuePos = () => cuePlaying ? cueOffset + (audioCtx.currentTime - cueStart) : cueOffset;
+    function drawCue() {
+      drawOverview($('cWave'), cueWaveData, ACCENT.cue, cueDur > 0 ? clamp(cuePos() / cueDur, 0, 1) : undefined);
+      $('cPos').textContent = mmss(cuePos());
+      if (cuePlaying && cuePos() >= cueDur) { cuePlaying = false; cueOffset = 0; stopCueSource(); cueButton(); }
+    }
+    function stopCueSource() { if (cueSrc) { try { cueSrc.stop(); } catch {} cueSrc.disconnect(); cueSrc = null; } }
+    function cueButton() { $('cPlay').innerHTML = cuePlaying ? ICON_PAUSE : ICON_PLAY; $('cPlay').classList.toggle('on', cuePlaying); }
+    function startCue(at) {
+      cueSrc = audioCtx.createBufferSource();
+      cueSrc.buffer = cueBuf; cueSrc.connect(audioCtx.destination);
+      cueSrc.start(0, at); cueStart = audioCtx.currentTime; cueOffset = at;
+      cuePlaying = true; cueButton();
+    }
+    $('cPlay').onclick = async () => {
+      if (!cueBuf) return;
+      await audioCtx.resume();
+      if (cuePlaying) { cueOffset = cuePos(); cuePlaying = false; stopCueSource(); cueButton(); drawCue(); }
+      else startCue(cueOffset % cueDur);
+    };
+    $('cWave').addEventListener('pointerdown', (e) => {
+      if (!cueBuf) return;
+      const r = e.currentTarget.getBoundingClientRect();
+      const at = clamp((e.clientX - r.left) / r.width, 0, 1) * cueDur;
+      if (cuePlaying) { stopCueSource(); startCue(at); } else { cueOffset = at; drawCue(); }
+    });
+
+    // ═══ output device picker ══════════════════════════
+    let devMenu = null;
+    function closeDevMenu() { devMenu?.remove(); devMenu = null; }
+    $('devBtn').onclick = async (e) => {
+      e.stopPropagation();
+      if (devMenu) { closeDevMenu(); return; }
+      const r = await fetch('/api/devices');
+      if (!r.ok) return;
+      const { devices, current } = await r.json();
+      devMenu = document.createElement('div');
+      devMenu.className = 'devmenu';
+      for (const name of devices.length ? devices : ['(no output devices)']) {
+        const b = document.createElement('button');
+        b.textContent = name;
+        b.classList.toggle('cur', name === current);
+        b.onclick = async () => {
+          closeDevMenu();
+          await fetch('/api/device', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ device: name }),
+          });
+        };
+        devMenu.appendChild(b);
+      }
+      document.body.appendChild(devMenu);
+    };
+    document.addEventListener('pointerdown', (e) => { if (devMenu && !devMenu.contains(e.target)) closeDevMenu(); });
+
+    // ═══ pwa shell ═════════════════════════════════════
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+    window.addEventListener('resize', () => dirty = true);
+    connect();
+  </script>
+</body>
+</html>

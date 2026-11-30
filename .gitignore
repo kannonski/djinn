@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+.DS_Store
+# Generated WASM bindings (build with scripts/build-wasm.sh)
+/web/pkg
+# UI smoke-test workdir (bootstrapped by `just smoke`)
+/scripts/.uitest
+
+# Zig port
+/zig-out
+/.zig-cache
+/zig-pkg

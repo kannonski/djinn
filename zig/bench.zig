@@ -1,0 +1,201 @@
+//! zig build bench: load-time and mix-time figures for the engine, on
+//! synthesized fixtures, next to the Rust engine's.
+
+const std = @import("std");
+const djinn = @import("djinn");
+const engine = djinn.engine;
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+
+const sr = 44_100;
+const block = 512;
+const runs = 7;
+
+/// Rust djinn (release), best of 3, measured 27/11/2026 on the same Mac.
+const rust_build_ms = [_]f64{ 15, 4, 21, 12, 10 };
+const rust_mix_ns = 47;
+
+pub fn main(init: std.process.Init) !void {
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len != 2) return error.Usage;
+    var dir = try Io.Dir.cwd().createDirPathOpen(init.io, args[1], .{});
+    defer dir.close(init.io);
+    var buf: [4096]u8 = undefined;
+    var out = Io.File.stdout().writer(init.io, &buf);
+    const c: Ctx = .{ .gpa = init.gpa, .io = init.io, .dir = dir, .out = &out.interface };
+    try gen(c);
+    try c.out.print("{s:<5} {s:<14} {s:>7} {s:>7} {s:>6}   {s:<16} {s}\n", .{ "track", "audio", "rust ms", "zig ms", "×", "bpm (true)", "key (true)" });
+    for (tracks, rust_build_ms) |t, rust_ms| {
+        var best: i96 = std.math.maxInt(i96);
+        for (0..runs) |_| {
+            const t0 = Io.Timestamp.now(c.io, .awake);
+            const tr = try loadWav(c, t.name, t.out_rate);
+            best = @min(best, t0.untilNow(c.io, .awake).toNanoseconds());
+            tr.destroy(c.gpa);
+        }
+        const tr = try loadWav(c, t.name, t.out_rate);
+        defer tr.destroy(c.gpa);
+        const a = tr.analysis;
+        const ms = @as(f64, @floatFromInt(best)) / 1e6;
+        var audio: [32]u8 = undefined;
+        var bpm: [32]u8 = undefined;
+        var key: [32]u8 = undefined;
+        try c.out.print("{s:<5} {s:<14} {d:>7.1} {d:>7.1} {d:>6.1}   {s:<16} {s}\n", .{
+            t.name,
+            try std.fmt.bufPrint(&audio, "{d}s {d}k→{d}k", .{ t.secs, @as(f64, @floatFromInt(t.rate)) / 1000, @as(f64, @floatFromInt(t.out_rate)) / 1000 }),
+            rust_ms,
+            ms,
+            rust_ms / ms,
+            try std.fmt.bufPrint(&bpm, "{d:.2} ({d})", .{ a.bpm, t.bpm }),
+            try std.fmt.bufPrint(&key, "{s} {s} ({s})", .{ a.key.tonic, a.key.mode, t.key }),
+        });
+    }
+    var best_mix: f64 = std.math.inf(f64);
+    for (0..3) |_| best_mix = @min(best_mix, try mix(c));
+    try c.out.print("mix   {d:.1} ns/frame (rust {d}), {d:.0}× realtime\n", .{ best_mix, rust_mix_ns, 1e9 / @as(f64, sr) / best_mix });
+    try out.interface.flush();
+}
+
+const Ctx = struct { gpa: Allocator, io: Io, dir: Io.Dir, out: *Io.Writer };
+
+const tracks = [_]struct { name: []const u8, rate: u32, channels: u16, secs: f32, bpm: f32, root: f32, out_rate: u32, key: []const u8 }{
+    .{ .name = "a", .key = "C major", .rate = 44100, .channels = 2, .secs = 20, .bpm = 124, .root = 261.63, .out_rate = 44100 },
+    .{ .name = "b", .key = "A major", .rate = 44100, .channels = 2, .secs = 6, .bpm = 128, .root = 220.0, .out_rate = 44100 },
+    .{ .name = "c48", .key = "D major", .rate = 48000, .channels = 2, .secs = 10, .bpm = 100, .root = 293.66, .out_rate = 44100 },
+    .{ .name = "d22", .key = "G major", .rate = 22050, .channels = 1, .secs = 8, .bpm = 90, .root = 196.0, .out_rate = 44100 },
+    .{ .name = "e44", .key = "E major", .rate = 44100, .channels = 2, .secs = 5, .bpm = 140, .root = 329.63, .out_rate = 48000 },
+};
+
+const scenario =
+    \\0 play a
+    \\40 pitch a 0.06
+    \\80 play b
+    \\80 xfade 0.3
+    \\120 keylock a 1
+    \\160 eq b 0 0
+    \\160 eq a 2 1.5
+    \\200 seek a 3.25
+    \\240 trim a 1.6
+    \\240 master 1.0
+    \\240 gain a 1.0
+    \\240 gain b 1.0
+    \\300 pitch b -0.08
+    \\300 keylock b 1
+    \\360 xfade 0.9
+    \\420 keylock a 0
+    \\480 pause a
+    \\520 play a
+    \\520 seek b 5.5
+    \\700 play b
+    \\720 seek b 1.0
+    \\720 play b
+    \\900 pitch a -0.5
+    \\1000 pitch a 0.7
+    \\1100 eq a 1 0
+    \\1100 xfade 0.5
+    \\1200 master 0.2
+    \\1300 pause b
+    \\
+;
+
+fn gen(c: Ctx) !void {
+    for (tracks) |t| {
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "{s}.wav", .{t.name});
+        if (c.dir.access(c.io, name, .{})) |_| continue else |_| {}
+        const samples = try synth(c.gpa, t.rate, t.channels, t.secs, t.bpm, t.root);
+        defer c.gpa.free(samples);
+        const bytes = try djinn.wav.encodeF32(c.gpa, samples, t.channels, t.rate);
+        defer c.gpa.free(bytes);
+        try c.dir.writeFile(c.io, .{ .sub_path = name, .data = bytes });
+    }
+}
+
+/// Chord pad, kick, noise hat and a bass line; left and right differ.
+fn synth(gpa: Allocator, rate: u32, channels: u16, secs: f32, bpm: f32, root: f32) ![]f32 {
+    const frames: usize = @intFromFloat(@as(f32, @floatFromInt(rate)) * secs);
+    const out = try gpa.alloc(f32, frames * channels);
+    const r: f64 = @floatFromInt(rate);
+    const beat = r * 60.0 / bpm;
+    var lcg: u32 = 0x1234567;
+    for (0..frames) |i| {
+        const t = @as(f64, @floatFromInt(i)) / r;
+        const ph = @mod(@as(f64, @floatFromInt(i)), beat) / r;
+        const tau = 2 * std.math.pi;
+        var pad: f64 = 0;
+        for ([_]f64{ 1.0, 1.2599, 1.4983 }) |k| pad += @sin(tau * root * k * t);
+        pad *= 0.12;
+        const kick = 0.7 * @exp(-ph * 18) * @sin(tau * (50 + 90 * @exp(-ph * 30)) * ph);
+        lcg = lcg *% 1664525 +% 1013904223;
+        const noise = (@as(f64, @floatFromInt(lcg >> 8)) / 8388608.0 - 1.0);
+        const off = @mod(ph * r + beat / 2, beat) / r;
+        const hat = 0.15 * @exp(-off * 60) * noise;
+        const bass = 0.25 * @sin(tau * root / 4 * t) * (0.6 + 0.4 * @sin(tau * t * bpm / 60));
+        const l = pad + kick + hat + bass;
+        const rr = pad * 0.8 + kick + hat * 0.5 + bass * 1.1;
+        if (channels == 1) {
+            out[i] = @floatCast((l + rr) * 0.5);
+        } else {
+            out[i * channels] = @floatCast(l);
+            out[i * channels + 1] = @floatCast(rr);
+        }
+    }
+    return out;
+}
+
+fn loadWav(c: Ctx, name: []const u8, rate: u32) !*engine.Track {
+    var path_buf: [64]u8 = undefined;
+    const bytes = try c.dir.readFileAlloc(c.io, try std.fmt.bufPrint(&path_buf, "{s}.wav", .{name}), c.gpa, .unlimited);
+    defer c.gpa.free(bytes);
+    var decoded = try djinn.wav.decode(c.gpa, bytes);
+    defer decoded.deinit(c.gpa);
+    return djinn.track.build(c.gpa, c.io, decoded, name, rate);
+}
+
+/// Plays the scenario; returns render ns per frame.
+fn mix(c: Ctx) !f64 {
+    var e: engine.Engine = .init(c.gpa, c.io);
+    const proc = try engine.Proc.create(c.gpa, sr);
+    defer c.gpa.destroy(proc);
+    defer e.deinit(proc);
+    e.sample_rate.store(sr, .monotonic);
+    try e.load(0, try loadWav(c, "a", sr));
+    try e.load(1, try loadWav(c, "b", sr));
+
+    var events: std.ArrayList([]const u8) = .empty;
+    defer events.deinit(c.gpa);
+    var lines = std.mem.tokenizeScalar(u8, scenario, '\n');
+    while (lines.next()) |l| try events.append(c.gpa, l);
+    const blocks = blockOf(events.items[events.items.len - 1]) + 200;
+
+    var buf: [block * 2]f32 = undefined;
+    var next: usize = 0;
+    var render_ns: i96 = 0;
+    for (0..blocks) |b| {
+        while (next < events.items.len and blockOf(events.items[next]) == b) : (next += 1) try apply(&e, events.items[next]);
+        const t0 = Io.Timestamp.now(c.io, .awake);
+        proc.render(&e, &buf, 2);
+        render_ns += t0.untilNow(c.io, .awake).toNanoseconds();
+        std.mem.doNotOptimizeAway(&buf);
+    }
+    return @as(f64, @floatFromInt(render_ns)) / @as(f64, @floatFromInt(blocks * block));
+}
+
+fn blockOf(line: []const u8) usize {
+    var it = std.mem.tokenizeScalar(u8, line, ' ');
+    return std.fmt.parseInt(usize, it.next().?, 10) catch unreachable;
+}
+
+fn apply(e: *engine.Engine, line: []const u8) !void {
+    var it = std.mem.tokenizeScalar(u8, line, ' ');
+    _ = it.next();
+    const cmd = it.next().?;
+    var a: [3][]const u8 = .{ "", "", "" };
+    var n: usize = 0;
+    while (it.next()) |w| : (n += 1) a[n] = w;
+    const d: u1 = if (std.mem.eql(u8, a[0], "a")) 0 else 1;
+    const deck = &e.decks[d];
+    const f = std.fmt.parseFloat;
+    if (std.mem.eql(u8, cmd, "play")) e.play(d, true) else if (std.mem.eql(u8, cmd, "pause")) e.play(d, false) else if (std.mem.eql(u8, cmd, "pitch")) deck.setPitch(try f(f32, a[1])) else if (std.mem.eql(u8, cmd, "gain")) deck.setGain(try f(f32, a[1])) else if (std.mem.eql(u8, cmd, "trim")) deck.setTrim(try f(f32, a[1])) else if (std.mem.eql(u8, cmd, "keylock")) deck.keylock.store(std.mem.eql(u8, a[1], "1"), .monotonic) else if (std.mem.eql(u8, cmd, "eq")) deck.setEq(try std.fmt.parseInt(usize, a[1], 10), try f(f32, a[2])) else if (std.mem.eql(u8, cmd, "seek")) e.seekSecs(d, try f(f32, a[1])) else if (std.mem.eql(u8, cmd, "xfade")) e.setXfade(try f(f32, a[0])) else if (std.mem.eql(u8, cmd, "master")) e.setMaster(try f(f32, a[0])) else return error.UnknownEvent;
+}
+

@@ -1,0 +1,204 @@
+// Playback through miniaudio, behind a small C API that zig/output.zig
+// declares with `extern`: miniaudio's config structs are too large to mirror.
+
+#include "miniaudio.h"
+
+#include <ctype.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#if defined(__linux__)
+#include <pthread.h>
+#include <sched.h>
+#endif
+
+typedef void (*djinn_render_fn)(void* user, float* out, ma_uint32 frames, ma_uint32 channels);
+typedef void (*djinn_list_fn)(void* user, const char* name, int is_default);
+
+typedef struct {
+    const char* device; // case-insensitive substring, NULL for the default
+    ma_uint32 sample_rate; // 0: the device's
+    ma_uint32 channels; // 0: the device's
+    ma_uint32 period_frames; // 0: miniaudio's (10 ms)
+    ma_uint32 periods; // 0: miniaudio's (3)
+    int exclusive;
+    int verbose;
+} djinn_out_config;
+
+typedef struct {
+    const char* name;
+    const char* backend;
+    const char* format; // what the device runs at, after miniaudio's conversion
+    ma_uint32 sample_rate;
+    ma_uint32 channels;
+    ma_uint32 device_sample_rate;
+    ma_uint32 device_channels;
+    ma_uint32 period_frames;
+    ma_uint32 periods;
+} djinn_out_info;
+
+typedef struct {
+    ma_context ctx;
+    ma_device dev;
+    djinn_render_fn render;
+    void* user;
+    int verbose;
+    atomic_uint_fast64_t underruns;
+    atomic_int sched_known;
+    int sched_policy;
+    int sched_priority;
+} djinn_out;
+
+static void on_log(void* user, ma_uint32 level, const char* msg) {
+    djinn_out* o = user;
+    // miniaudio's ALSA backend recovers from an underrun silently and only
+    // leaves this debug message behind.
+    if (level == MA_LOG_LEVEL_DEBUG && strncmp(msg, "EPIPE (write)", 13) == 0) {
+        atomic_fetch_add_explicit(&o->underruns, 1, memory_order_relaxed);
+        return;
+    }
+    if (level <= MA_LOG_LEVEL_WARNING || (o->verbose && level == MA_LOG_LEVEL_INFO))
+        fprintf(stderr, "miniaudio %s: %s%s", ma_log_level_to_string(level), msg,
+                msg[0] && msg[strlen(msg) - 1] == '\n' ? "" : "\n");
+}
+
+static void on_data(ma_device* dev, void* output, const void* input, ma_uint32 frames) {
+    (void)input;
+    djinn_out* o = dev->pUserData;
+#if defined(__linux__)
+    if (!atomic_load_explicit(&o->sched_known, memory_order_relaxed)) {
+        struct sched_param sp;
+        if (pthread_getschedparam(pthread_self(), &o->sched_policy, &sp) == 0) o->sched_priority = sp.sched_priority;
+        atomic_store_explicit(&o->sched_known, 1, memory_order_release);
+    }
+#endif
+    o->render(o->user, output, frames, dev->playback.channels);
+}
+
+static ma_result context_init(djinn_out* o) {
+    ma_context_config cc = ma_context_config_init();
+    // Falls back to normal priority without telling when rtprio is not allowed;
+    // djinn_out_sched reports what the thread got.
+    cc.threadPriority = ma_thread_priority_realtime;
+#if defined(__linux__)
+    ma_backend backends[] = {ma_backend_alsa}; // PulseAudio comes first otherwise
+    ma_result r = ma_context_init(backends, 1, &cc, &o->ctx);
+#else
+    ma_result r = ma_context_init(NULL, 0, &cc, &o->ctx);
+#endif
+    if (r == MA_SUCCESS) ma_log_register_callback(ma_context_get_log(&o->ctx), ma_log_callback_init(on_log, o));
+    return r;
+}
+
+static int contains_ci(const char* hay, const char* needle) {
+    size_t n = strlen(needle);
+    for (; *hay; hay++) {
+        size_t i = 0;
+        while (i < n && hay[i] && tolower((unsigned char)hay[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == n) return 1;
+    }
+    return n == 0;
+}
+
+int djinn_out_list(djinn_list_fn cb, void* user) {
+    djinn_out* o = calloc(1, sizeof *o);
+    if (!o) return MA_OUT_OF_MEMORY;
+    ma_result r = context_init(o);
+    if (r == MA_SUCCESS) {
+        ma_device_info* infos;
+        ma_uint32 count;
+        r = ma_context_get_devices(&o->ctx, &infos, &count, NULL, NULL);
+        if (r == MA_SUCCESS)
+            for (ma_uint32 i = 0; i < count; i++) cb(user, infos[i].name, infos[i].isDefault);
+        ma_context_uninit(&o->ctx);
+    }
+    free(o);
+    return r;
+}
+
+int djinn_out_open(const djinn_out_config* cfg, djinn_render_fn render, void* user, djinn_out** out) {
+    djinn_out* o = calloc(1, sizeof *o);
+    if (!o) return MA_OUT_OF_MEMORY;
+    o->render = render;
+    o->user = user;
+    o->verbose = cfg->verbose;
+    ma_result r = context_init(o);
+    if (r != MA_SUCCESS) {
+        free(o);
+        return r;
+    }
+
+    ma_device_config dc = ma_device_config_init(ma_device_type_playback);
+    if (cfg->device) {
+        ma_device_info* infos;
+        ma_uint32 count;
+        r = ma_context_get_devices(&o->ctx, &infos, &count, NULL, NULL);
+        if (r == MA_SUCCESS) {
+            r = MA_NO_DEVICE;
+            // An exact name wins over a longer name that contains it.
+            for (int exact = 1; exact >= 0 && r != MA_SUCCESS; exact--)
+                for (ma_uint32 i = 0; i < count; i++)
+                    if (exact ? strcasecmp(infos[i].name, cfg->device) == 0 : contains_ci(infos[i].name, cfg->device)) {
+                        dc.playback.pDeviceID = &infos[i].id;
+                        r = MA_SUCCESS;
+                        break;
+                    }
+        }
+        if (r != MA_SUCCESS) goto fail;
+    }
+    dc.playback.format = ma_format_f32;
+    dc.playback.channels = cfg->channels;
+    dc.playback.shareMode = cfg->exclusive ? ma_share_mode_exclusive : ma_share_mode_shared;
+    dc.sampleRate = cfg->sample_rate;
+    dc.periodSizeInFrames = cfg->period_frames;
+    dc.periods = cfg->periods;
+    dc.performanceProfile = ma_performance_profile_low_latency;
+    dc.noPreSilencedOutputBuffer = MA_TRUE; // the engine writes every sample
+    dc.noClip = MA_TRUE; // the engine soft-clips
+    dc.noFixedSizedCallback = MA_TRUE; // no extra buffer: render takes any block size
+    dc.dataCallback = on_data;
+    dc.pUserData = o;
+    r = ma_device_init(&o->ctx, &dc, &o->dev);
+    if (r != MA_SUCCESS) goto fail;
+    *out = o;
+    return MA_SUCCESS;
+
+fail:
+    ma_context_uninit(&o->ctx);
+    free(o);
+    return r;
+}
+
+void djinn_out_info_get(djinn_out* o, djinn_out_info* info) {
+    info->name = o->dev.playback.name;
+    info->backend = ma_get_backend_name(o->ctx.backend);
+    info->format = ma_get_format_name(o->dev.playback.internalFormat);
+    info->sample_rate = o->dev.sampleRate;
+    info->channels = o->dev.playback.channels;
+    info->device_sample_rate = o->dev.playback.internalSampleRate;
+    info->device_channels = o->dev.playback.internalChannels;
+    info->period_frames = o->dev.playback.internalPeriodSizeInFrames;
+    info->periods = o->dev.playback.internalPeriods;
+}
+
+int djinn_out_start(djinn_out* o) { return ma_device_start(&o->dev); }
+
+void djinn_out_close(djinn_out* o) {
+    ma_device_uninit(&o->dev);
+    ma_context_uninit(&o->ctx);
+    free(o);
+}
+
+ma_uint64 djinn_out_underruns(djinn_out* o) { return atomic_load_explicit(&o->underruns, memory_order_relaxed); }
+
+// 1 with the audio thread's policy and priority once known (Linux only).
+int djinn_out_sched(djinn_out* o, int* policy, int* priority) {
+    if (!atomic_load_explicit(&o->sched_known, memory_order_acquire)) return 0;
+    *policy = o->sched_policy;
+    *priority = o->sched_priority;
+    return 1;
+}
+
+const char* djinn_out_error(int r) { return ma_result_description(r); }

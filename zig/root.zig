@@ -1,0 +1,13 @@
+pub const analysis = @import("analysis.zig");
+pub const decode = @import("decode.zig");
+pub const engine = @import("engine.zig");
+pub const fft = @import("fft.zig");
+pub const mixer = @import("mixer.zig");
+pub const resample = @import("resample.zig");
+pub const ring = @import("ring.zig");
+pub const track = @import("track.zig");
+pub const wav = @import("wav.zig");
+
+test {
+    @import("std").testing.refAllDecls(@This());
+}

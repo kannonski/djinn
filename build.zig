@@ -1,0 +1,122 @@
+// Zig port of the djinn engine, beside the Rust crates. See zig/README.md.
+
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const djinn = b.addModule("djinn", .{
+        .root_source_file = b.path("zig/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    addPffft(b, djinn);
+    addMiniaudio(b, djinn);
+
+    const test_step = b.step("test", "Run the unit tests");
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = djinn })).step);
+    // The checkpoint reader is plain Zig; the rest of zig/stems needs MLX.
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/torch.zig"), .target = target }) })).step);
+
+    // Always ReleaseFast, whatever -Doptimize says.
+    const fast = b.createModule(.{
+        .root_source_file = b.path("zig/root.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+    });
+    addPffft(b, fast);
+    addMiniaudio(b, fast);
+    const bench = b.addExecutable(.{
+        .name = "djinn-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/bench.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{ .name = "djinn", .module = fast }},
+        }),
+    });
+    const run = b.addRunArtifact(bench);
+    run.setCwd(b.path("."));
+    run.addArg(".zig-cache/bench");
+    run.has_side_effects = true;
+    b.step("bench", "Time track loading and mixing against the Rust engine's numbers").dependOn(&run.step);
+
+    const play = b.addExecutable(.{ .name = "djinn-play", .root_module = appModule(b, "zig/play.zig", target, fast) });
+    b.installArtifact(play);
+    const run_play = b.addRunArtifact(play);
+    run_play.addPassthruArgs();
+    b.step("play", "Play a file: zig build play -- [options] FILE").dependOn(&run_play.step);
+
+    const eval = b.addExecutable(.{ .name = "djinn-eval", .root_module = appModule(b, "zig/eval.zig", target, fast) });
+    b.step("eval", "Build djinn-eval (analysis of files as TSV)").dependOn(&b.addInstallArtifact(eval, .{}).step);
+
+    const host_mod = appModule(b, "zig/main.zig", target, fast);
+    const web = b.addOptions();
+    web.addOption([]const []const u8, "files", &web_files);
+    host_mod.addOptions("web", web);
+    for (web_files) |f| host_mod.addAnonymousImport(b.fmt("web/{s}", .{f}), .{ .root_source_file = b.path(b.fmt("web/{s}", .{f})) });
+    const host = b.addExecutable(.{ .name = "djinn", .root_module = host_mod });
+    b.installArtifact(host);
+    const run_host = b.addRunArtifact(host);
+    run_host.addPassthruArgs();
+    b.step("run", "Run the engine host: zig build run -- [options]").dependOn(&run_host.step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_mod })).step);
+
+    // Stem separation on Apple GPUs through mlx-c; built only by `zig build stems`.
+    if (target.result.os.tag == .macos) {
+        const prefix = b.option([]const u8, "mlx", "mlx-c install prefix (default /opt/homebrew)") orelse "/opt/homebrew";
+        const mod = b.createModule(.{
+            .root_source_file = b.path("zig/stems/main.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{ .name = "djinn", .module = fast }},
+            .link_libc = true,
+        });
+        mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
+        mod.linkSystemLibrary("mlxc", .{});
+        const stems = b.addExecutable(.{ .name = "djinn-stems", .root_module = mod });
+        b.step("stems", "Build djinn-stems (needs mlx-c: brew install mlx-c)").dependOn(&b.addInstallArtifact(stems, .{}).step);
+    }
+}
+
+/// Served by the host, embedded in its binary.
+const web_files = [_][]const u8{ "index.html", "sw.js", "manifest.webmanifest", "icon.svg", "pkg/djinn_dsp.js", "pkg/djinn_dsp_bg.wasm" };
+
+/// An executable's module, ReleaseFast like the engine it links, with the
+/// audio output.
+fn appModule(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, djinn: *std.Build.Module) *std.Build.Module {
+    const mod = b.createModule(.{
+        .root_source_file = b.path(root),
+        .target = target,
+        .optimize = .ReleaseFast,
+        .imports = &.{.{ .name = "djinn", .module = djinn }},
+        .link_libc = true,
+    });
+    mod.addIncludePath(b.dependency("miniaudio", .{}).path(""));
+    mod.addCSourceFile(.{ .file = b.path("zig/ma_out.c"), .flags = &ma_flags });
+    return mod;
+}
+
+fn addPffft(b: *std.Build, mod: *std.Build.Module) void {
+    const dep = b.dependency("pffft", .{});
+    mod.link_libc = true;
+    mod.addIncludePath(dep.path("include/pffft"));
+    mod.addCSourceFiles(.{
+        .root = dep.path("src"),
+        .files = &.{ "pffft.c", "pffft_common.c" },
+        .flags = &.{"-D_USE_MATH_DEFINES"},
+    });
+}
+
+const ma_flags = [_][]const u8{ "-DMA_NO_ENCODING", "-DMA_NO_GENERATION", "-DMA_NO_RESOURCE_MANAGER", "-DMA_NO_NODE_GRAPH", "-DMA_NO_ENGINE" };
+
+fn addMiniaudio(b: *std.Build, mod: *std.Build.Module) void {
+    mod.link_libc = true;
+    mod.addIncludePath(b.dependency("miniaudio", .{}).path(""));
+    mod.addCSourceFiles(.{ .root = b.path("zig"), .files = &.{ "miniaudio.c", "ma_decode.c" }, .flags = &ma_flags });
+    if (mod.resolved_target.?.result.os.tag == .linux) {
+        // miniaudio loads libasound with dlopen: no ALSA headers or library needed to build.
+        for ([_][]const u8{ "dl", "pthread", "m" }) |lib| mod.linkSystemLibrary(lib, .{});
+    }
+}
