@@ -20,6 +20,8 @@ const usage =
     \\  --verbose        backend messages
     \\  --marks DIR      where tracks' cue points and loops are kept
     \\                   (default ~/.local/share/djinn/marks)
+    \\  --stems DIR      where tracks' stems are kept, split by djinn-stems
+    \\                   (zig build stems) when missing (default ~/.cache/djinn/stems)
     \\
 ;
 
@@ -34,6 +36,12 @@ pub fn main(init: std.process.Init) !void {
         marks_path = try std.fs.path.join(init.arena.allocator(), &.{ x, "djinn/marks" });
     } else if (init.environ_map.get("HOME")) |h| {
         marks_path = try std.fs.path.join(init.arena.allocator(), &.{ h, ".local/share/djinn/marks" });
+    }
+    var stems_path: ?[]const u8 = null;
+    if (init.environ_map.get("XDG_CACHE_HOME")) |x| {
+        stems_path = try std.fs.path.join(init.arena.allocator(), &.{ x, "djinn/stems" });
+    } else if (init.environ_map.get("HOME")) |h| {
+        stems_path = try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn/stems" });
     }
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -53,6 +61,8 @@ pub fn main(init: std.process.Init) !void {
             cfg.device = (try value(args, &i)).ptr;
         } else if (eql(a, "--marks")) {
             marks_path = try value(args, &i);
+        } else if (eql(a, "--stems")) {
+            stems_path = try value(args, &i);
         } else if (eql(a, "--port")) {
             port = try std.fmt.parseInt(u16, try value(args, &i), 10);
         } else if (eql(a, "--rate")) {
@@ -73,7 +83,15 @@ pub fn main(init: std.process.Init) !void {
     const info = out.info;
     std.log.info("output: {s} ({s}), {d} Hz, {d}ch, period {d} × {d}", .{ info.name, info.backend, info.sample_rate, info.channels, info.period_frames, info.periods });
 
-    var server = try Server.init(gpa, io, &engine, out, marks_path);
+    // djinn-stems next to this binary, else on PATH.
+    var tool: []const u8 = "djinn-stems";
+    if (std.process.executableDirPathAlloc(io, init.arena.allocator())) |dir| {
+        const p = try std.fs.path.join(init.arena.allocator(), &.{ dir, "djinn-stems" });
+        if (std.Io.Dir.cwd().access(io, p, .{})) |_| tool = p else |_| {}
+    } else |_| {}
+    const stems: ?Server.StemsConfig = if (stems_path) |p| .{ .path = p, .tool = tool } else null;
+
+    var server = try Server.init(gpa, io, &engine, out, marks_path, stems);
     defer server.deinit();
     var host_buf: [std.posix.HOST_NAME_MAX]u8 = undefined;
     const host = std.posix.gethostname(&host_buf) catch "localhost";

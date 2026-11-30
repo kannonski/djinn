@@ -48,28 +48,54 @@ pub const Kernel = struct {
         const idx: usize = @intCast(fp >> 32);
         const frac: u32 = @truncate(fp);
         if (frac == 0) return if (idx < frames) .{ s[2 * idx], s[2 * idx + 1] } else .{ 0, 0 };
+        return channels(window(s, idx) * k.coeffs(frac));
+    }
+
+    /// The same read of `s[0] * g[0] + s[1] * g[1] + ...`, all as long.
+    pub inline fn readMix(k: *const Kernel, s: [4][]const f32, g: [4]f32, fp: u64) [2]f32 {
+        const frames = s[0].len / 2;
+        const idx: usize = @intCast(fp >> 32);
+        const frac: u32 = @truncate(fp);
+        if (frac == 0) {
+            if (idx >= frames) return .{ 0, 0 };
+            var y: [2]f32 = .{ 0, 0 };
+            inline for (s, g) |x, w| {
+                y[0] += x[2 * idx] * w;
+                y[1] += x[2 * idx + 1] * w;
+            }
+            return y;
+        }
+        var w: V = @splat(0);
+        inline for (s, g) |x, v| w += window(x, idx) * @as(V, @splat(v));
+        return channels(w * k.coeffs(frac));
+    }
+
+    inline fn coeffs(k: *const Kernel, frac: u32) V {
         const p = frac >> 24;
         const mu: V = @splat(@as(f32, @floatFromInt(frac & 0xFFFFFF)) * (1.0 / 16777216.0));
-        const c = k.rows[p] + (k.rows[p + 1] - k.rows[p]) * mu;
-        var w: V = undefined;
-        if (idx >= taps / 2 - 1 and idx + taps / 2 < frames) {
-            w = s[2 * (idx + 1 - taps / 2) ..][0..lanes].*;
-        } else {
-            var a: [lanes]f32 = undefined;
-            for (0..taps) |j| {
-                const f = @as(isize, @intCast(idx + j)) - (taps / 2 - 1);
-                const inside = f >= 0 and f < frames;
-                a[2 * j] = if (inside) s[2 * @as(usize, @intCast(f))] else 0;
-                a[2 * j + 1] = if (inside) s[2 * @as(usize, @intCast(f)) + 1] else 0;
-            }
-            w = a;
-        }
-        const y = w * c;
-        const even = comptime evens(0);
-        const odd = comptime evens(1);
-        return .{ @reduce(.Add, @shuffle(f32, y, undefined, even)), @reduce(.Add, @shuffle(f32, y, undefined, odd)) };
+        return k.rows[p] + (k.rows[p + 1] - k.rows[p]) * mu;
     }
 };
+
+/// The taps around frame `idx` of `s`, silence beyond its ends.
+inline fn window(s: []const f32, idx: usize) V {
+    const frames = s.len / 2;
+    if (idx >= taps / 2 - 1 and idx + taps / 2 < frames) return s[2 * (idx + 1 - taps / 2) ..][0..lanes].*;
+    var a: [lanes]f32 = undefined;
+    for (0..taps) |j| {
+        const f = @as(isize, @intCast(idx + j)) - (taps / 2 - 1);
+        const inside = f >= 0 and f < frames;
+        a[2 * j] = if (inside) s[2 * @as(usize, @intCast(f))] else 0;
+        a[2 * j + 1] = if (inside) s[2 * @as(usize, @intCast(f)) + 1] else 0;
+    }
+    return a;
+}
+
+inline fn channels(y: V) [2]f32 {
+    const even = comptime evens(0);
+    const odd = comptime evens(1);
+    return .{ @reduce(.Add, @shuffle(f32, y, undefined, even)), @reduce(.Add, @shuffle(f32, y, undefined, odd)) };
+}
 
 fn evens(first: i32) @Vector(taps, i32) {
     var m: [taps]i32 = undefined;

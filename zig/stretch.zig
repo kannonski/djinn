@@ -41,12 +41,37 @@ const zero: C = .{ .re = 0, .im = 0 };
 pub const Source = struct {
     samples: []const f32,
     /// The frame of `samples` that input index 0 is.
-    start: i64,
+    start: i64 = 0,
+    mix: ?*const Mix = null,
 
     inline fn at(s: Source, i: usize, c: usize) f32 {
         const f = s.start + @as(i64, @intCast(i));
         if (f < 0 or f >= @as(i64, @intCast(s.samples.len / 2))) return 0;
-        return s.samples[2 * @as(usize, @intCast(f)) + c];
+        const k = 2 * @as(usize, @intCast(f)) + c;
+        const m = s.mix orelse return s.samples[k];
+        const g = m.gains(f);
+        return s.samples[k] * g[0] + m.stems[0][k] * g[1] + m.stems[1][k] * g[2] + m.stems[2][k] * g[3];
+    }
+};
+
+/// Stems mixed into a source as it is read: the source times g[0], plus each
+/// stem times its g. Each frame gets the gains it will be heard with: `now`
+/// up to frame `head`, which plays now, then on toward `target` by
+/// `log_decay` a frame, as long as the target holds.
+pub const Mix = struct {
+    stems: [3][]const f32,
+    now: [4]f32,
+    target: [4]f32,
+    head: f64,
+    log_decay: f64,
+
+    inline fn gains(m: *const Mix, f: i64) [4]f32 {
+        const ahead = @as(f64, @floatFromInt(f)) - m.head;
+        if (ahead <= 0 or std.mem.eql(f32, &m.now, &m.target)) return m.now;
+        const k: f32 = @floatCast(@exp(ahead * m.log_decay));
+        var g: [4]f32 = undefined;
+        for (&g, m.now, m.target) |*x, a, b| x.* = b + (a - b) * k;
+        return g;
     }
 };
 
@@ -240,15 +265,15 @@ pub const Stretch = struct {
     /// Starts over so that the next output frame is source frame `at` played
     /// at `rate`, with the grains before it already overlapped. The pre-roll
     /// costs about four blocks. Returns the source frame to feed from next.
-    pub fn restart(s: *Stretch, samples: []const f32, at: f64, rate: f64) i64 {
+    pub fn restart(s: *Stretch, src: Source, at: f64, rate: f64) i64 {
         s.reset();
         const pre = s.block;
         const back = rate * @as(f64, @floatFromInt(pre - s.outputLatency()));
         const from: i64 = @intFromFloat(@round(at + @as(f64, @floatFromInt(s.inputLatency())) - back));
         const hist = s.block + s.interval;
-        s.seek(.{ .samples = samples, .start = from - @as(i64, @intCast(hist)) }, hist, rate);
+        s.seek(.{ .samples = src.samples, .mix = src.mix, .start = from - @as(i64, @intCast(hist)) }, hist, rate);
         const n_in: usize = @intFromFloat(@round(rate * @as(f64, @floatFromInt(pre))));
-        s.process(.{ .samples = samples, .start = from }, n_in, null, pre);
+        s.process(.{ .samples = src.samples, .mix = src.mix, .start = from }, n_in, null, pre);
         return from + @as(i64, @intCast(n_in));
     }
 
@@ -856,7 +881,7 @@ fn sine(gpa: Allocator, frames: usize, hz: f64, sr: f64) ![]f32 {
 fn play(gpa: Allocator, s: *Stretch, src: []const f32, at: f64, rate: f64, frames: usize) ![]f32 {
     const y = try gpa.alloc(f32, frames);
     var buf: [512]f32 = undefined;
-    var cursor = s.restart(src, at, rate);
+    var cursor = s.restart(.{ .samples = src }, at, rate);
     var head = at;
     var done: usize = 0;
     while (done < frames) : (done += 256) {

@@ -41,8 +41,11 @@ pub const Track = struct {
     marks: Marks = .{},
     /// A hash of the decoded audio, which its marks are saved under.
     id: u64 = 0,
+    /// Set once, under `Engine.lock`, when the host has them.
+    stems: std.atomic.Value(?*Stems) = .init(null),
 
     pub fn destroy(t: *Track, gpa: Allocator) void {
+        if (t.stems.load(.monotonic)) |st| st.destroy(gpa);
         gpa.free(t.samples);
         gpa.free(t.name);
         t.analysis.deinit(gpa);
@@ -54,6 +57,19 @@ pub const Track = struct {
         return @as(f32, @floatFromInt(t.frames)) / @as(f32, @floatFromInt(t.sample_rate));
     }
 };
+
+/// Drums, bass and vocals split from a track, as long as it and at its rate;
+/// the rest of it is everything else.
+pub const Stems = struct {
+    samples: [3][]f32,
+
+    pub fn destroy(st: *Stems, gpa: Allocator) void {
+        for (st.samples) |x| gpa.free(x);
+        gpa.destroy(st);
+    }
+};
+
+pub const Stem = enum { drums, bass, vocals, other };
 
 pub const hot_cues = 8;
 /// A mark that is not set.
@@ -106,6 +122,8 @@ pub const Deck = struct {
     /// -1 to 1: low-pass below 0, high-pass above.
     filter: F32 = .init(0.0),
     fx: [effects.kinds]FxCtl = fx_defaults,
+    /// Each stem's level, 0 to 1, once the track has stems.
+    stems: [4]F32 = @splat(.init(1.0)),
     // Published by audio
     playing: std.atomic.Value(bool) = .init(false),
     playhead: std.atomic.Value(u64) = .init(0),
@@ -124,6 +142,9 @@ pub const Deck = struct {
     }
     pub fn setFilter(d: *Deck, v: f32) void {
         d.filter.store(mixer.clamp(v, -1, 1), .monotonic);
+    }
+    pub fn setStem(d: *Deck, stem: Stem, v: f32) void {
+        d.stems[@intFromEnum(stem)].store(bounded(v, 0, 1), .monotonic);
     }
     /// Leaves what is null as it is.
     pub fn setFx(d: *Deck, kind: effects.Kind, on: ?bool, amount: ?f32, beats: ?f32) void {
@@ -149,6 +170,14 @@ const fx_defaults = blk: {
     for (&a, effects.defaults) |*c, d| c.* = .{ .amount = .init(d.amount), .beats = .init(d.beats) };
     break :blk a;
 };
+
+/// `x` cut or padded with silence to `len` samples.
+pub fn fitted(gpa: Allocator, x: []f32, len: usize) ![]f32 {
+    if (x.len == len) return x;
+    const y = try gpa.realloc(x, len);
+    if (len > x.len) @memset(y[x.len..], 0);
+    return y;
+}
 
 /// Within `lo` and `hi`; NaN to `lo`.
 fn bounded(v: f32, lo: f32, hi: f32) f32 {
@@ -316,6 +345,11 @@ pub const Engine = struct {
         errdefer next.destroy(e.gpa);
         for (p.tracks, &p.heads) |maybe, *head| if (maybe) |t| if (t.sample_rate != sample_rate) {
             const samples = try resample.resampleStereo(e.gpa, e.io, t.samples, t.sample_rate, sample_rate);
+            if (t.stems.load(.monotonic)) |st| for (&st.samples) |*x| {
+                const y = try resample.resampleStereo(e.gpa, e.io, x.*, t.sample_rate, sample_rate);
+                e.gpa.free(x.*);
+                x.* = fitted(e.gpa, y, samples.len) catch y;
+            };
             const ratio = @as(f64, @floatFromInt(sample_rate)) / @as(f64, @floatFromInt(t.sample_rate));
             e.gpa.free(t.samples);
             t.samples = samples;
@@ -350,6 +384,7 @@ const Params = struct {
     eq: [2][3]f32,
     filter: [2]f32,
     fx: [2][effects.kinds]effects.Ctl,
+    stems: [2]V4,
     xfade: f32,
     master: f32,
 
@@ -365,6 +400,7 @@ const Params = struct {
             for (0..3) |b| p.eq[d][b] = k.eq[b].load(.monotonic);
             p.filter[d] = k.filter.load(.monotonic);
             for (&p.fx[d], &k.fx) |*c, *a| c.* = .{ .on = a.on.load(.monotonic), .amount = a.amount.load(.monotonic), .beats = a.beats.load(.monotonic) };
+            p.stems[d] = .{ k.stems[0].load(.monotonic), k.stems[1].load(.monotonic), k.stems[2].load(.monotonic), k.stems[3].load(.monotonic) };
         }
         p.xfade = e.xfade.load(.monotonic);
         p.master = e.master.load(.monotonic);
@@ -385,6 +421,13 @@ pub const Proc = struct {
     rate_now: [2]f32 = .{ 1, 1 },
     /// Output frames per beat at the tempo a deck last played at.
     fpb: [2]f32,
+    /// Stem levels (drums, bass, vocals, other) at the end of the last chunk,
+    /// on their way to where they are turned.
+    stem_g: [2]V4 = @splat(@splat(1)),
+    /// Where they were turned when a deck's stretcher was last fed.
+    stem_target: [2]V4 = @splat(@splat(1)),
+    /// Per frame, of the stem levels' distance to where they are turned.
+    stem_decay: f32,
     s_keymix: mixer.Smoother(V4),
     s_gain: mixer.Smoother(V4),
     s_trim: mixer.Smoother(V4),
@@ -438,6 +481,7 @@ pub const Proc = struct {
             .filter = .init(sr, 20.0),
             .fx = undefined,
             .fpb = @splat(sr / 2),
+            .stem_decay = @exp(-1.0 / (sr * 0.01)),
             .s_keymix = .init(0.0, sr, 50.0),
             .s_gain = .init(0.8, sr, smooth_ms),
             .s_trim = .init(1.0, sr, smooth_ms),
@@ -900,6 +944,28 @@ pub const Proc = struct {
         };
         const playing = p.playing[d];
         if (playing) p.wrap(d, t, m, follow_rate orelse 1 + p.s_pitch[d].current);
+        var mix: ?StemMix = null;
+        if (t.stems.load(.acquire)) |st| {
+            const target = par.stems[d];
+            const g0 = p.stem_g[d];
+            var g1 = target + (g0 - target) * @as(V4, @splat(std.math.pow(f32, p.stem_decay, @floatFromInt(m))));
+            if (@reduce(.Max, @abs(g1 - target)) < 1e-4) g1 = target;
+            p.stem_g[d] = g1;
+            const ones: V4 = @splat(1);
+            if (@reduce(.Or, g0 != ones) or @reduce(.Or, g1 != ones)) mix = .{
+                .src = .{ t.samples, st.samples[0], st.samples[1], st.samples[2] },
+                .g0 = g0,
+                .step = (g1 - g0) / @as(V4, @splat(@floatFromInt(m))),
+                .g1 = g1,
+                .target = target,
+            };
+            // The stretcher was fed ahead with the levels it expected: start
+            // it over from the playhead with the new ones.
+            if (@reduce(.Or, target != p.stem_target[d])) {
+                if (need_wet and playing and p.fade[d] == null and p.cursor[d] != null) p.jump(d, p.heads[d]);
+                p.stem_target[d] = target;
+            }
+        }
         const end = t.frames << fp_shift;
         const h0 = p.heads[d];
         const fade0 = p.fade[d];
@@ -912,14 +978,15 @@ pub const Proc = struct {
             const step: u64 = @intFromFloat(rate * @as(f32, @floatFromInt(fp_one)));
             var y: [2]f32 = .{ 0, 0 };
             const h = p.heads[d];
+            const coef = if (mix) |*x| x.at(j) else undefined;
             if (playing and h < end) {
-                if (need_dry) y = p.kernel.read(t.samples, h);
+                if (need_dry) y = if (mix) |*x| p.kernel.readMix(x.src, coef, h) else p.kernel.read(t.samples, h);
                 p.heads[d] +|= step;
             }
             if (fade0 != null) {
                 var o: [2]f32 = .{ 0, 0 };
                 if (fh) |*x| if (x.* < end) {
-                    if (need_dry) o = p.kernel.read(t.samples, x.*);
+                    if (need_dry) o = if (mix) |*a| p.kernel.readMix(a.src, coef, x.*) else p.kernel.read(t.samples, x.*);
                     x.* +|= step;
                 };
                 const g = p.share(done + j);
@@ -936,13 +1003,14 @@ pub const Proc = struct {
             if (p.fade[d]) |*f| f.cursor = null;
         } else {
             const r: f64 = rate;
-            if (playing) p.stretchOne(d, p.cur[d], t, h0, p.heads[d], &p.cursor[d], wet, m, r) else {
+            const log_decay = @log(@as(f64, p.stem_decay)) / @max(r, 0.01);
+            if (playing) p.stretchOne(d, p.cur[d], t, mix, log_decay, h0, p.heads[d], &p.cursor[d], wet, m, r) else {
                 @memset(wet, 0);
                 p.cursor[d] = null;
             }
             if (p.fade[d]) |*f| {
                 const old = p.fade_wet[0 .. 2 * m];
-                if (fade0.?.head) |start| p.stretchOne(d, 1 - p.cur[d], t, start, fh.?, &f.cursor, old, m, r) else @memset(old, 0);
+                if (fade0.?.head) |start| p.stretchOne(d, 1 - p.cur[d], t, mix, log_decay, start, fh.?, &f.cursor, old, m, r) else @memset(old, 0);
                 for (0..m) |j| {
                     const g = p.share(done + j);
                     for (0..2) |c| wet[2 * j + c] = old[2 * j + c] + (wet[2 * j + c] - old[2 * j + c]) * g;
@@ -958,14 +1026,22 @@ pub const Proc = struct {
 
     /// Stretcher `which` of deck `d`, playing from `from` to `to` (fixed
     /// point), into `m` frames of `out`.
-    fn stretchOne(p: *Proc, d: u1, which: u1, t: *const Track, from: u64, to: u64, cursor: *?i64, out: []f32, m: usize, r: f64) void {
+    fn stretchOne(p: *Proc, d: u1, which: u1, t: *const Track, stems: ?StemMix, log_decay: f64, from: u64, to: u64, cursor: *?i64, out: []f32, m: usize, r: f64) void {
         const s = &p.stretch[d][which];
-        const c = cursor.* orelse s.restart(t.samples, frameOf(from), r);
+        const mix: ?stretch.Mix = if (stems) |x| .{
+            .stems = .{ x.src[1], x.src[2], x.src[3] },
+            .now = coefficients(x.g1),
+            .target = coefficients(x.target),
+            .head = frameOf(to),
+            .log_decay = log_decay,
+        } else null;
+        const src: stretch.Source = .{ .samples = t.samples, .mix = if (mix) |*x| x else null };
+        const c = cursor.* orelse s.restart(src, frameOf(from), r);
         // Fed ahead of the playhead by the stretcher's latency, so its output
         // lines up with the varispeed path.
         const target: i64 = @intFromFloat(@floor(frameOf(to)) + @round(s.lead(r)));
         const n: usize = @intCast(@max(0, target - c));
-        s.process(.{ .samples = t.samples, .start = c }, n, out, m);
+        s.process(.{ .samples = t.samples, .mix = src.mix, .start = c }, n, out, m);
         cursor.* = c + @as(i64, @intCast(n));
     }
 
@@ -974,6 +1050,27 @@ pub const Proc = struct {
         return if (k < p.fade_len) p.ramp[k] else 1;
     }
 };
+
+/// A chunk of a deck with its stems mixed in: the levels move from `g0` to
+/// `g1` across it, toward `target`.
+const StemMix = struct {
+    /// The track, drums, bass, vocals.
+    src: [4][]const f32,
+    g0: V4,
+    step: V4,
+    g1: V4,
+    target: V4,
+
+    inline fn at(x: *const StemMix, j: usize) [4]f32 {
+        return coefficients(x.g0 + x.step * @as(V4, @splat(@floatFromInt(j + 1))));
+    }
+};
+
+/// Stem levels (drums, bass, vocals, other) as weights of the track, drums,
+/// bass and vocals: "other" is the track less the three.
+inline fn coefficients(g: V4) [4]f32 {
+    return .{ g[3], g[0] - g[3], g[1] - g[3], g[2] - g[3] };
+}
 
 /// The most a follower's rate strays from the leader's tempo to close a
 /// phase error.
@@ -1538,4 +1635,133 @@ test "an echo lands on the deck's beats at any pitch" {
     }
     try std.testing.expect(n > 12);
     try std.testing.expectApproxEqAbs(half, sum / n, 0.5);
+}
+
+/// Four tones, one a stem each: drums, bass, vocals and the rest, which is
+/// not stored. `leave_out` drops one from the track; `stems` attaches them.
+fn toneTrack(gpa: Allocator, secs: f32, leave_out: ?usize, stems: bool) !*Track {
+    const hz = [4]f32{ 200, 80, 1000, 3000 };
+    const frames: usize = @intFromFloat(secs * 44100);
+    const x = try gpa.alloc(f32, 2 * frames);
+    var parts: [3][]f32 = undefined;
+    for (&parts) |*q| q.* = try gpa.alloc(f32, 2 * frames);
+    for (0..frames) |i| {
+        var sum: f32 = 0;
+        for (hz, 0..) |f, k| {
+            const v = 0.2 * @sin(std.math.tau * f * @as(f32, @floatFromInt(i)) / 44100);
+            if (k < 3) parts[k][2 * i], parts[k][2 * i + 1] = .{ v, v };
+            if (leave_out != k) sum += v;
+        }
+        x[2 * i], x[2 * i + 1] = .{ sum, sum };
+    }
+    const t = try testTrack(gpa, x);
+    if (stems) {
+        const st = try gpa.create(Stems);
+        st.* = .{ .samples = parts };
+        t.stems.store(st, .monotonic);
+    } else for (parts) |q| gpa.free(q);
+    return t;
+}
+
+/// The amplitude of the tone at `hz` in the left channel of `y` (Hann window).
+fn toneLevel(y: []const f32, hz: f32) f32 {
+    const n = y.len / 2;
+    var re: f64 = 0;
+    var im: f64 = 0;
+    var wsum: f64 = 0;
+    for (0..n) |i| {
+        const fi: f64 = @floatFromInt(i);
+        const w = 0.5 - 0.5 * @cos(std.math.tau * fi / @as(f64, @floatFromInt(n)));
+        const ph = std.math.tau * hz * fi / 44100;
+        re += w * y[2 * i] * @cos(ph);
+        im += w * y[2 * i] * @sin(ph);
+        wsum += w;
+    }
+    return @floatCast(2 * @sqrt(re * re + im * im) / wsum);
+}
+
+/// Deck A alone at +6%, key lock on or off, from 1 s in.
+fn toneEngine(gpa: Allocator, t: *Track, keylock: bool) !struct { e: *Engine, p: *Proc } {
+    const e = try gpa.create(Engine);
+    e.* = .init(gpa, std.testing.io);
+    const p = try Proc.create(gpa, 44100);
+    e.sample_rate.store(44100, .monotonic);
+    e.setXfade(0);
+    try e.load(0, t);
+    e.decks[0].setPitch(0.06);
+    e.decks[0].keylock.store(keylock, .monotonic);
+    e.seekSecs(0, 1);
+    e.play(0, true);
+    return .{ .e = e, .p = p };
+}
+
+fn dropEngine(gpa: Allocator, x: anytype) void {
+    x.e.deinit(x.p);
+    x.p.destroy(gpa);
+    gpa.destroy(x.e);
+}
+
+test "stems at full play the track as it is; one turned down leaves the rest" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ false, true }) |kl| {
+        const with = try toneEngine(gpa, try toneTrack(gpa, 4, null, true), kl);
+        defer dropEngine(gpa, with);
+        const plain = try toneEngine(gpa, try toneTrack(gpa, 4, null, false), kl);
+        defer dropEngine(gpa, plain);
+        const a = try renderSecs(gpa, with.e, with.p, 0.5);
+        defer gpa.free(a);
+        const b = try renderSecs(gpa, plain.e, plain.p, 0.5);
+        defer gpa.free(b);
+        try std.testing.expectEqualSlices(f32, b, a);
+
+        // Vocals down: the track without them.
+        with.e.decks[0].setStem(.vocals, 0);
+        const no_vox = try toneEngine(gpa, try toneTrack(gpa, 4, 2, false), kl);
+        defer dropEngine(gpa, no_vox);
+        gpa.free(try renderSecs(gpa, no_vox.e, no_vox.p, 0.5));
+        const c = try renderSecs(gpa, with.e, with.p, 1);
+        defer gpa.free(c);
+        const d = try renderSecs(gpa, no_vox.e, no_vox.p, 1);
+        defer gpa.free(d);
+        if (!kl) {
+            var worst: f32 = 0;
+            for (c[2 * 22050 ..], d[2 * 22050 ..]) |u, v| worst = @max(worst, @abs(u - v));
+            try std.testing.expect(worst < 1e-5);
+        } else {
+            // A restarted stretcher comes out in other phases: compare the
+            // tones' levels.
+            for ([_]f32{ 200, 80, 1000, 3000 }, 0..) |hz, k| {
+                const got = toneLevel(c[2 * 22050 ..], hz);
+                const want = toneLevel(d[2 * 22050 ..], hz);
+                if (k == 2) try std.testing.expect(got < 0.001) else try std.testing.expectApproxEqRel(want, got, 0.02);
+            }
+        }
+    }
+}
+
+test "a stem turned off goes at once, under key lock too" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ false, true }) |kl| {
+        const off = try toneEngine(gpa, try toneTrack(gpa, 4, null, true), kl);
+        defer dropEngine(gpa, off);
+        const on = try toneEngine(gpa, try toneTrack(gpa, 4, null, true), kl);
+        defer dropEngine(gpa, on);
+        gpa.free(try renderSecs(gpa, off.e, off.p, 0.5));
+        gpa.free(try renderSecs(gpa, on.e, on.p, 0.5));
+        off.e.decks[0].setStem(.vocals, 0);
+        const a = try renderSecs(gpa, off.e, off.p, 0.3);
+        defer gpa.free(a);
+        const b = try renderSecs(gpa, on.e, on.p, 0.3);
+        defer gpa.free(b);
+        // The vocals' tone, 0.2 through the deck's gain and the master: when
+        // the difference first reaches half of it.
+        const level: f32 = 0.2 * 0.8 * 0.9;
+        var first: usize = a.len / 2;
+        for (0..a.len / 2) |i| if (@abs(b[2 * i] - a[2 * i]) > level / 2) {
+            first = i;
+            break;
+        };
+        // 10 ms smoothing; under key lock the stretcher was fed 120 ms ahead.
+        try std.testing.expect(first < 441);
+    }
 }

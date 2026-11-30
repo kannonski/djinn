@@ -115,6 +115,22 @@ Differences from the Rust engine:
   switched off, the fader is down or the deck stopped. An effect off and
   silent costs nothing; on both decks, echo costs 3.6 ns a frame, reverb
   17, flanger 4.4, phaser 7.6, gate 1.8.
+- Stems on the deck are new (command `stem` with `stem` one of `drums`,
+  `bass`, `vocals`, `other` and `value` 0-1; the state says `stems`:
+  none, splitting, ready, failed or unavailable). On load the host takes a
+  track's drums, bass and vocals from its cache (`--stems DIR`, default
+  `~/.cache/djinn/stems`; 16-bit at 44.1 kHz under the hash of the audio,
+  the oldest used dropped beyond 20 GB, about 200 MB for a 6-minute track)
+  or has `djinn-stems` split them, one track at a time, in its own process
+  (`zig build stems`; macOS): ready 5.6 s after loading a 6-minute track,
+  at once from the cache. The deck plays the track plus each stem times its
+  level less the level of `other`, which is the track less the three: at
+  full levels it plays the file as it is, sample for sample. Levels move
+  in 10 ms. Under key lock the stretcher is fed 120 ms ahead, so it is fed
+  the levels each frame will be heard with, and starts over from the
+  playhead (a 5 ms crossfade) when a level is turned: a stem turned off is
+  gone in 2 ms, not 120. One deck at +4%: 38 ns a frame with stems instead
+  of 27; key-locked, 72 instead of 68.
 - Jumps, loop seams, starts and stops fade across 5 ms, also under key lock
   (a second stretcher per deck takes the new stream). A loop fades before
   its end, so the beat at its start plays whole; at a seam that turns a
