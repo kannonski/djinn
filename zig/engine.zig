@@ -38,6 +38,8 @@ pub const Track = struct {
     /// The analysed beats at `sample_rate`.
     grid: sync.Grid = .{},
     marks: Marks = .{},
+    /// A hash of the decoded audio, which its marks are saved under.
+    id: u64 = 0,
 
     pub fn destroy(t: *Track, gpa: Allocator) void {
         gpa.free(t.samples);
@@ -100,6 +102,8 @@ pub const Deck = struct {
     /// thread writes the rate it plays at into `pitch`.
     sync: std.atomic.Value(bool) = .init(false),
     eq: [3]F32 = @splat(.init(1.0)),
+    /// -1 to 1: low-pass below 0, high-pass above.
+    filter: F32 = .init(0.0),
     // Published by audio
     playing: std.atomic.Value(bool) = .init(false),
     playhead: std.atomic.Value(u64) = .init(0),
@@ -115,6 +119,9 @@ pub const Deck = struct {
     }
     pub fn setEq(d: *Deck, band: usize, v: f32) void {
         if (band < 3) d.eq[band].store(mixer.clamp(v, 0, 2), .monotonic);
+    }
+    pub fn setFilter(d: *Deck, v: f32) void {
+        d.filter.store(mixer.clamp(v, -1, 1), .monotonic);
     }
     pub fn frame(d: *const Deck) u64 {
         return d.playhead.load(.monotonic) >> fp_shift;
@@ -314,6 +321,7 @@ const Params = struct {
     pitch: [2]f32,
     keylock: [2]bool,
     eq: [2][3]f32,
+    filter: [2]f32,
     xfade: f32,
     master: f32,
 
@@ -327,6 +335,7 @@ const Params = struct {
             p.pitch[d] = k.pitch.load(.monotonic);
             p.keylock[d] = k.keylock.load(.monotonic);
             for (0..3) |b| p.eq[d][b] = k.eq[b].load(.monotonic);
+            p.filter[d] = k.filter.load(.monotonic);
         }
         p.xfade = e.xfade.load(.monotonic);
         p.master = e.master.load(.monotonic);
@@ -341,6 +350,7 @@ const chunk = 256;
 /// Everything the audio thread owns. Allocate once, before audio starts.
 pub const Proc = struct {
     iso: mixer.Isolator,
+    filter: mixer.Filter,
     s_keymix: mixer.Smoother(V4),
     s_gain: mixer.Smoother(V4),
     s_trim: mixer.Smoother(V4),
@@ -391,6 +401,7 @@ pub const Proc = struct {
         const smooth_ms = 8.0;
         p.* = .{
             .iso = .init(sr),
+            .filter = .init(sr, 20.0),
             .s_keymix = .init(0.0, sr, 50.0),
             .s_gain = .init(0.8, sr, smooth_ms),
             .s_trim = .init(1.0, sr, smooth_ms),
@@ -671,6 +682,7 @@ pub const Proc = struct {
             km.* = @select(f32, @abs(km.* - key) < @as(V4, @splat(1e-4)), key, km.*);
             const mix_now: [4]f32 = km.*;
             const rates = p.follow(e, &par, m);
+            const filtering = p.filter.begin(par.filter, m);
             inline for (0..2) |d| p.deck(d, &par, m, rates[d], mix_now[2 * d] < 1 or !par.keylock[d], mix_now[2 * d] > 0 or par.keylock[d]);
 
             for (0..m) |j| {
@@ -681,6 +693,7 @@ pub const Proc = struct {
 
                 x *= p.s_trim.next(trim);
                 x = p.iso.process(x, p.s_eq[0].next(eq[0]), p.s_eq[1].next(eq[1]), p.s_eq[2].next(eq[2]));
+                if (filtering) x = p.filter.process(x);
                 x *= p.s_gain.next(gain);
                 deck_peak = @max(deck_peak, @abs(x));
 

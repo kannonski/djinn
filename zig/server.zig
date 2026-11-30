@@ -33,12 +33,23 @@ pub const Server = struct {
     build: [16]u8,
     index_html: []u8,
     tasks: Io.Group = .init,
+    /// Where tracks' marks are kept; null if it could not be opened.
+    marks_dir: ?Io.Dir = null,
+    /// Each deck's track's marks as last saved or loaded. Guarded by
+    /// `engine.lock`.
+    baseline: [2]?Kept = .{ null, null },
 
-    pub fn init(gpa: Allocator, io: Io, engine: *Engine, out: *output.Output) !Server {
+    const Kept = struct { id: u64, saved: djinn.marks.Saved };
+
+    pub fn init(gpa: Allocator, io: Io, engine: *Engine, out: *output.Output, marks_path: ?[]const u8) !Server {
         var h = std.hash.Wyhash.init(0);
         for (assets) |a| h.update(a.data);
         var build: [16]u8 = undefined;
         _ = std.fmt.bufPrint(&build, "{x:0>16}", .{h.final()}) catch unreachable;
+        const marks_dir: ?Io.Dir = if (marks_path) |p| Io.Dir.cwd().createDirPathOpen(io, p, .{}) catch |err| blk: {
+            log.warn("marks are not kept: {s}: {t}", .{ p, err });
+            break :blk null;
+        } else null;
         return .{
             .gpa = gpa,
             .io = io,
@@ -46,16 +57,20 @@ pub const Server = struct {
             .out = out,
             .build = build,
             .index_html = try std.mem.replaceOwned(u8, gpa, asset("index.html").?.data, "__BUILD__", &build),
+            .marks_dir = marks_dir,
         };
     }
 
     pub fn deinit(s: *Server) void {
         s.tasks.cancel(s.io);
+        s.flushMarks();
+        if (s.marks_dir) |d| d.close(s.io);
         s.gpa.free(s.index_html);
     }
 
     /// Accepts connections until canceled; each runs as its own task.
     pub fn serve(s: *Server, address: Io.net.IpAddress) !void {
+        if (s.marks_dir != null) s.tasks.concurrent(s.io, keepMarks, .{s}) catch log.warn("marks are not kept: no thread", .{});
         var listener = try address.listen(s.io, .{ .reuse_address = true });
         defer listener.deinit(s.io);
         while (true) {
@@ -132,7 +147,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, load },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, load },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -183,6 +198,8 @@ pub const Server = struct {
             .loop_in => e.loopIn(d),
             .loop_out => e.loopOut(d),
             .reloop => e.reloop(d),
+            // value: -1 (low-pass closed) to 1 (high-pass open), 0 off
+            .filter => deck.setFilter(c.value orelse return error.MissingValue),
             .eq => deck.setEq(@intFromEnum(c.band orelse return error.MissingValue), c.value orelse return error.MissingValue),
             .load => {
                 const path = try s.gpa.dupe(u8, c.path orelse return error.MissingValue);
@@ -214,6 +231,14 @@ pub const Server = struct {
     fn load(s: *Server, d: u1, decoded: djinn.track.Decoded, name: []const u8) !*djinn.engine.Track {
         while (true) {
             const t = try djinn.track.build(s.gpa, s.io, decoded, name, s.engine.sample_rate.load(.monotonic));
+            if (s.marks_dir) |dir| if (djinn.marks.load(s.gpa, s.io, dir, t.id)) |saved| saved.apply(t);
+            // What the deck held keeps its last changes.
+            s.flushMarks();
+            {
+                s.engine.lock.lockUncancelable(s.io);
+                defer s.engine.lock.unlock(s.io);
+                s.baseline[d] = .{ .id = t.id, .saved = .of(t) };
+            }
             s.engine.load(d, t) catch {
                 t.destroy(s.gpa);
                 continue;
@@ -221,6 +246,36 @@ pub const Server = struct {
             log.info("deck {c}: {s}", .{ @as(u8, 'a') + d, name });
             return t;
         }
+    }
+
+    // Marks
+
+    fn keepMarks(s: *Server) void {
+        while (true) {
+            s.io.sleep(.fromMilliseconds(500), .awake) catch return;
+            s.flushMarks();
+        }
+    }
+
+    /// Saves the marks of each loaded track that changed since loaded or
+    /// last saved.
+    fn flushMarks(s: *Server) void {
+        const dir = s.marks_dir orelse return;
+        var todo: [2]?Kept = .{ null, null };
+        {
+            s.engine.lock.lockUncancelable(s.io);
+            defer s.engine.lock.unlock(s.io);
+            for (&todo, &s.baseline, s.engine.loaded) |*w, *kept, loaded| {
+                const t = loaded orelse continue;
+                const b = if (kept.*) |*k| k else continue;
+                if (b.id != t.id) continue;
+                const now: djinn.marks.Saved = .of(t);
+                if (now.eql(b.saved)) continue;
+                b.saved = now;
+                w.* = b.*;
+            }
+        }
+        for (todo) |w| if (w) |k| djinn.marks.save(s.io, dir, k.id, k.saved) catch |err| log.warn("saving marks: {t}", .{err});
     }
 
     // State
@@ -233,6 +288,7 @@ pub const Server = struct {
         keylock: bool,
         sync: bool,
         eq: [3]f32,
+        filter: f32,
         loaded: bool,
         name: []const u8,
         position_secs: f32,
@@ -267,6 +323,7 @@ pub const Server = struct {
                 .keylock = k.keylock.load(.monotonic),
                 .sync = k.sync.load(.monotonic),
                 .eq = .{ k.eq[0].load(.monotonic), k.eq[1].load(.monotonic), k.eq[2].load(.monotonic) },
+                .filter = k.filter.load(.monotonic),
                 .loaded = t != null,
                 .name = if (t) |x| x.name else "",
                 .position_secs = e.positionSecs(d),

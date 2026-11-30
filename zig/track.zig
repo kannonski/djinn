@@ -5,6 +5,7 @@ const std = @import("std");
 const analysis = @import("analysis.zig");
 const resample = @import("resample.zig");
 const sync = @import("sync.zig");
+const marks = @import("marks.zig");
 const engine = @import("engine.zig");
 const Track = engine.Track;
 const Allocator = std.mem.Allocator;
@@ -25,6 +26,8 @@ pub const Decoded = struct {
 pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_sr: u32) !*Track {
     var an_task = io.async(analysis.analyzeInterleaved, .{ gpa, io, decoded.samples, decoded.channels, decoded.sample_rate, .{} });
     var kick_task = io.async(sync.KickEnvelope.init, .{ gpa, decoded.samples, decoded.channels, decoded.sample_rate });
+    var id_task = io.async(marks.trackId, .{ decoded.samples, decoded.channels, decoded.sample_rate });
+    defer _ = id_task.await(io);
     defer if (kick_task.await(io)) |k| {
         var kk = k;
         kk.deinit(gpa);
@@ -55,6 +58,7 @@ pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_
         .analysis = an,
         .grid = grid,
         .marks = .{ .cue = .init(@as(u64, firstSound(samples)) << engine.fp_shift) },
+        .id = id_task.await(io),
     };
     return t;
 }

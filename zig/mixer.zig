@@ -107,6 +107,132 @@ pub const Isolator = struct {
     }
 };
 
+pub const filter_lp_lowest_hz: f32 = 50;
+pub const filter_hp_highest_hz: f32 = 10_000;
+/// Butterworth's first section, a resonant second: a 3.4 dB peak.
+const filter_k = [2]f32{ 1.0 / 0.5412, 1.0 / 2.5 };
+/// Knob travel from the centre over which the filtered signal fades in.
+const filter_zone: f32 = 0.05;
+
+/// The filter knob, one per deck from -1 to 1: below 0 a low-pass closes,
+/// above 0 a high-pass opens, both 24 dB/octave; at 0 the deck passes
+/// untouched. The two are in series, the one not turned resting where it
+/// lets everything through, so crossing the centre switches nothing. Each is
+/// two trapezoidal state-variable sections (Simper), whose cutoff can move
+/// every frame.
+pub const Filter = struct {
+    pi_sr: f32,
+    lp_top: f32,
+    lp_ratio: f32,
+    hp_bottom: f32,
+    hp_ratio: f32,
+    /// Per frame, of the knob's distance to where it is turned.
+    decay: f32,
+    knob: [2]f32 = .{ 0, 0 },
+    lp: [2]Svf = @splat(.{}),
+    hp: [2]Svf = @splat(.{}),
+    /// Cutoffs move by a constant ratio a frame: evenly in octaves.
+    g_lp: V4 = @splat(0),
+    rg_lp: V4 = @splat(1),
+    g_hp: V4 = @splat(0),
+    rg_hp: V4 = @splat(1),
+    w: V4 = @splat(0),
+    dw: V4 = @splat(0),
+
+    pub fn init(sample_rate: f32, time_ms: f32) Filter {
+        const lp_top = 0.49 * sample_rate;
+        const hp_bottom = 10.0;
+        return .{
+            .pi_sr = pi / sample_rate,
+            .lp_top = lp_top,
+            .lp_ratio = filter_lp_lowest_hz / lp_top,
+            .hp_bottom = hp_bottom,
+            .hp_ratio = @min(filter_hp_highest_hz, 0.45 * sample_rate) / hp_bottom,
+            .decay = @exp(-1.0 / (sample_rate * time_ms * 1e-3)),
+        };
+    }
+
+    /// Moves the knobs toward `target` over the next `m` frames. False when
+    /// both decks pass untouched throughout: `process` is then not needed.
+    pub fn begin(f: *Filter, target: [2]f32, m: usize) bool {
+        const step = std.math.pow(f32, f.decay, @floatFromInt(m));
+        var next = f.knob;
+        for (&next, target) |*k, t| {
+            k.* = t + (k.* - t) * step;
+            if (@abs(k.* - t) < 1e-4) k.* = t;
+        }
+        const a = f.at(f.knob);
+        const b = f.at(next);
+        f.knob = next;
+        if (@reduce(.Max, a.w) == 0 and @reduce(.Max, b.w) == 0) {
+            f.lp = @splat(.{});
+            f.hp = @splat(.{});
+            return false;
+        }
+        const inv = 1.0 / @as(f32, @floatFromInt(m));
+        f.g_lp, f.rg_lp = .{ a.g_lp, perFrame(a.g_lp, b.g_lp, inv) };
+        f.g_hp, f.rg_hp = .{ a.g_hp, perFrame(a.g_hp, b.g_hp, inv) };
+        f.w, f.dw = .{ a.w, (b.w - a.w) * @as(V4, @splat(inv)) };
+        return true;
+    }
+
+    fn perFrame(from: V4, to: V4, inv: f32) V4 {
+        const r: [4]f32 = to / from;
+        return perDeck(std.math.pow(f32, r[0], inv), std.math.pow(f32, r[2], inv));
+    }
+
+    const At = struct { g_lp: V4, g_hp: V4, w: V4 };
+
+    fn at(f: *const Filter, knob: [2]f32) At {
+        var g_lp: [2]f32 = undefined;
+        var g_hp: [2]f32 = undefined;
+        var w: [2]f32 = undefined;
+        for (knob, 0..) |k, d| {
+            g_lp[d] = @tan(f.pi_sr * f.lp_top * std.math.pow(f32, f.lp_ratio, @max(-k, 0)));
+            g_hp[d] = @tan(f.pi_sr * f.hp_bottom * std.math.pow(f32, f.hp_ratio, @max(k, 0)));
+            w[d] = @min(@abs(k) / filter_zone, 1);
+        }
+        return .{ .g_lp = perDeck(g_lp[0], g_lp[1]), .g_hp = perDeck(g_hp[0], g_hp[1]), .w = perDeck(w[0], w[1]) };
+    }
+
+    /// The next frame of the chunk `begin` set up.
+    pub inline fn process(f: *Filter, x: V4) V4 {
+        f.g_lp *= f.rg_lp;
+        f.g_hp *= f.rg_hp;
+        f.w += f.dw;
+        var y = x;
+        inline for (&f.lp, filter_k) |*s, k| y = s.low(y, f.g_lp, @splat(k));
+        inline for (&f.hp, filter_k) |*s, k| y = s.high(y, f.g_hp, @splat(k));
+        return @select(f32, f.w == @as(V4, @splat(0)), x, x + (y - x) * f.w);
+    }
+};
+
+const Svf = struct {
+    ic1: V4 = @splat(0),
+    ic2: V4 = @splat(0),
+
+    inline fn step(s: *Svf, x: V4, g: V4, k: V4) [2]V4 {
+        const one: V4 = @splat(1);
+        const a1 = one / (one + g * (g + k));
+        const a2 = g * a1;
+        const v3 = x - s.ic2;
+        const v1 = a1 * s.ic1 + a2 * v3;
+        const v2 = s.ic2 + a2 * s.ic1 + g * a2 * v3;
+        s.ic1 = v1 + v1 - s.ic1;
+        s.ic2 = v2 + v2 - s.ic2;
+        return .{ v1, v2 };
+    }
+
+    inline fn low(s: *Svf, x: V4, g: V4, k: V4) V4 {
+        return s.step(x, g, k)[1];
+    }
+
+    inline fn high(s: *Svf, x: V4, g: V4, k: V4) V4 {
+        const v = s.step(x, g, k);
+        return x - k * v[0] - v[1];
+    }
+};
+
 /// One-pole parameter smoother, settles in about `time_ms`. `T` is f32 or V4.
 pub fn Smoother(T: type) type {
     return struct {
@@ -226,4 +352,72 @@ test "smoother settles" {
     var v: f32 = 0;
     for (0..2205) |_| v = s.next(1);
     try testing.expect(@abs(v - 1) < 1e-3);
+}
+
+/// Runs deck A's lanes through the filter turned to `knob` (deck B's stay at
+/// the centre); the gain on a sine at `freq`, once settled.
+fn filterGain(freq: f32, knob: f32) !f32 {
+    var f: Filter = .init(sr_test, 8);
+    const n: usize = @intFromFloat(sr_test);
+    var in_sq: f64 = 0;
+    var out_sq: f64 = 0;
+    var i: usize = 0;
+    while (i < n) : (i += 256) {
+        const on = f.begin(.{ knob, 0 }, 256);
+        for (i..i + 256) |j| {
+            const x = @sin(tau * freq * @as(f32, @floatFromInt(j)) / sr_test);
+            const y = if (on) f.process(@splat(x)) else @as(V4, @splat(x));
+            try testing.expectEqual(x, y[2]);
+            if (j >= n / 2) {
+                in_sq += @as(f64, x) * x;
+                out_sq += @as(f64, y[0]) * y[0];
+            }
+        }
+    }
+    return @floatCast(@sqrt(out_sq / in_sq));
+}
+
+test "the filter knob closes a low-pass below the centre and opens a high-pass above" {
+    try testing.expectEqual(@as(f32, 1), try filterGain(1000, 0));
+    // -0.5: a low-pass at 1.04 kHz; +0.5: a high-pass at 316 Hz.
+    try testing.expect(@abs(db(try filterGain(200, -0.5))) < 1);
+    try testing.expect(db(try filterGain(4160, -0.5)) < -40);
+    try testing.expect(@abs(db(try filterGain(3000, 0.5))) < 1);
+    try testing.expect(db(try filterGain(79, 0.5)) < -40);
+    try testing.expect(db(try filterGain(1000, -1)) < -60);
+    try testing.expect(db(try filterGain(1000, 1)) < -60);
+    try testing.expect(@abs(db(try filterGain(30, -1))) < 1.5);
+}
+
+/// Sweeps the knob back and forth between `lo` and `hi`, `secs` each way, on
+/// a 100 Hz tone: the largest second difference of the output, over the
+/// tone's own. A click or a step in the cutoff is broadband and shows here.
+fn sweepRoughness(lo: f32, hi: f32, secs: f32) f32 {
+    const freq = 100;
+    const w = tau * freq / sr_test;
+    var f: Filter = .init(sr_test, 20);
+    f.knob = .{ lo, lo };
+    var y1: f32 = 0;
+    var y2: f32 = 0;
+    var worst: f32 = 0;
+    var i: usize = 0;
+    while (i < 4 * 44100) : (i += 256) {
+        const ph = @mod(@as(f32, @floatFromInt(i)) / (secs * sr_test), 2);
+        const knob = lo + (hi - lo) * (if (ph < 1) ph else 2 - ph);
+        const on = f.begin(.{ knob, knob }, 256);
+        for (i..i + 256) |j| {
+            const x = @sin(w * @as(f32, @floatFromInt(j)));
+            const y = if (on) f.process(@splat(x))[0] else x;
+            // Past the filter's start from silence.
+            if (j > 4096) worst = @max(worst, @abs(y - 2 * y1 + y2));
+            y2, y1 = .{ y1, y };
+        }
+    }
+    return worst / (w * w);
+}
+
+test "sweeping the filter, across the centre too, does not click" {
+    // 4.5 and 3.8; stepping the cutoff once a chunk instead of every frame: 28.
+    try testing.expect(sweepRoughness(-1, 1, 0.5) < 8);
+    try testing.expect(sweepRoughness(-0.1, 0.1, 0.05) < 8);
 }

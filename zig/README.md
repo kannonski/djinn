@@ -88,6 +88,20 @@ Differences from the Rust engine:
   with quantize. A quantized jump lands as far into its beat as the deck
   was, so the beat goes on, and moves by whole frames, so a deck at rate 1
   still plays its samples as they are.
+- The host keeps each track's cue, hot cues and loop between sessions, in a
+  JSON file named after a hash of the decoded audio (`zig/marks.zig`), so a
+  renamed or retagged file keeps them; changes are saved within half a
+  second. `--marks DIR`, default `~/.local/share/djinn/marks`.
+- A filter knob per deck is new (command `filter`, -1 to 1): below the
+  centre a low-pass closes down to 50 Hz, above it a high-pass opens up to
+  10 kHz, 24 dB/octave with a 3.4 dB resonant peak (`mixer.Filter`, two
+  state-variable sections each). The two are in series, the one not turned
+  resting where it passes everything, so crossing the centre switches
+  nothing; at the centre the deck is untouched. The cutoff moves every
+  frame, evenly in octaves: swept end to end in half a second over a 100 Hz
+  tone, the output bends at most 4.5 times as sharply as the tone itself
+  (stepped every 256 frames instead: 28). It costs 5 ns a frame while
+  turned, nothing at the centre.
 - Jumps, loop seams, starts and stops fade across 5 ms, also under key lock
   (a second stretcher per deck takes the new stream). A loop fades before
   its end, so the beat at its start plays whole; at a seam that turns a

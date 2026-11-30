@@ -3,6 +3,7 @@ pub const decode = @import("decode.zig");
 pub const engine = @import("engine.zig");
 pub const fft = @import("fft.zig");
 pub const interp = @import("interp.zig");
+pub const marks = @import("marks.zig");
 pub const mixer = @import("mixer.zig");
 pub const resample = @import("resample.zig");
 pub const stretch = @import("stretch.zig");
