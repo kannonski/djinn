@@ -16,6 +16,7 @@ const resample = @import("resample.zig");
 const interp = @import("interp.zig");
 const stretch = @import("stretch.zig");
 const sync = @import("sync.zig");
+const effects = @import("fx.zig");
 const Analysis = @import("analysis.zig").Analysis;
 const Allocator = std.mem.Allocator;
 const F32 = std.atomic.Value(f32);
@@ -104,6 +105,7 @@ pub const Deck = struct {
     eq: [3]F32 = @splat(.init(1.0)),
     /// -1 to 1: low-pass below 0, high-pass above.
     filter: F32 = .init(0.0),
+    fx: [effects.kinds]FxCtl = fx_defaults,
     // Published by audio
     playing: std.atomic.Value(bool) = .init(false),
     playhead: std.atomic.Value(u64) = .init(0),
@@ -123,10 +125,35 @@ pub const Deck = struct {
     pub fn setFilter(d: *Deck, v: f32) void {
         d.filter.store(mixer.clamp(v, -1, 1), .monotonic);
     }
+    /// Leaves what is null as it is.
+    pub fn setFx(d: *Deck, kind: effects.Kind, on: ?bool, amount: ?f32, beats: ?f32) void {
+        const k = @intFromEnum(kind);
+        const c = &d.fx[k];
+        if (amount) |v| c.amount.store(bounded(v, 0, 1), .monotonic);
+        if (beats) |v| c.beats.store(bounded(v, effects.beats_min[k], effects.beats_max[k]), .monotonic);
+        if (on) |v| c.on.store(v, .monotonic);
+    }
     pub fn frame(d: *const Deck) u64 {
         return d.playhead.load(.monotonic) >> fp_shift;
     }
 };
+
+pub const FxCtl = struct {
+    on: std.atomic.Value(bool) = .init(false),
+    amount: F32,
+    beats: F32,
+};
+
+const fx_defaults = blk: {
+    var a: [effects.kinds]FxCtl = undefined;
+    for (&a, effects.defaults) |*c, d| c.* = .{ .amount = .init(d.amount), .beats = .init(d.beats) };
+    break :blk a;
+};
+
+/// Within `lo` and `hi`; NaN to `lo`.
+fn bounded(v: f32, lo: f32, hi: f32) f32 {
+    return if (v >= lo) @min(v, hi) else lo;
+}
 
 pub const Cmd = union(enum) {
     load: struct { deck: u1, track: ?*Track },
@@ -322,6 +349,7 @@ const Params = struct {
     keylock: [2]bool,
     eq: [2][3]f32,
     filter: [2]f32,
+    fx: [2][effects.kinds]effects.Ctl,
     xfade: f32,
     master: f32,
 
@@ -336,6 +364,7 @@ const Params = struct {
             p.keylock[d] = k.keylock.load(.monotonic);
             for (0..3) |b| p.eq[d][b] = k.eq[b].load(.monotonic);
             p.filter[d] = k.filter.load(.monotonic);
+            for (&p.fx[d], &k.fx) |*c, *a| c.* = .{ .on = a.on.load(.monotonic), .amount = a.amount.load(.monotonic), .beats = a.beats.load(.monotonic) };
         }
         p.xfade = e.xfade.load(.monotonic);
         p.master = e.master.load(.monotonic);
@@ -351,6 +380,11 @@ const chunk = 256;
 pub const Proc = struct {
     iso: mixer.Isolator,
     filter: mixer.Filter,
+    fx: [2]effects.Chain,
+    /// The rate a deck played at, at the end of the last chunk.
+    rate_now: [2]f32 = .{ 1, 1 },
+    /// Output frames per beat at the tempo a deck last played at.
+    fpb: [2]f32,
     s_keymix: mixer.Smoother(V4),
     s_gain: mixer.Smoother(V4),
     s_trim: mixer.Smoother(V4),
@@ -402,6 +436,8 @@ pub const Proc = struct {
         p.* = .{
             .iso = .init(sr),
             .filter = .init(sr, 20.0),
+            .fx = undefined,
+            .fpb = @splat(sr / 2),
             .s_keymix = .init(0.0, sr, 50.0),
             .s_gain = .init(0.8, sr, smooth_ms),
             .s_trim = .init(1.0, sr, smooth_ms),
@@ -425,11 +461,15 @@ pub const Proc = struct {
         var made: usize = 0;
         errdefer for (0..made) |i| p.stretch[i / 2][i % 2].deinit(gpa);
         while (made < 4) : (made += 1) p.stretch[made / 2][made % 2] = try .init(gpa, sample_rate);
+        var chains: usize = 0;
+        errdefer for (p.fx[0..chains]) |*c| c.deinit(gpa);
+        while (chains < 2) : (chains += 1) p.fx[chains] = try .init(gpa, sample_rate);
         return p;
     }
 
     pub fn destroy(p: *Proc, gpa: Allocator) void {
         for (&p.stretch) |*pair| for (pair) |*s| s.deinit(gpa);
+        for (&p.fx) |*c| c.deinit(gpa);
         gpa.destroy(p);
     }
 
@@ -683,6 +723,8 @@ pub const Proc = struct {
             const mix_now: [4]f32 = km.*;
             const rates = p.follow(e, &par, m);
             const filtering = p.filter.begin(par.filter, m);
+            var fx_live: [2]bool = undefined;
+            inline for (0..2) |d| fx_live[d] = p.fx[d].begin(par.fx[d], p.clock(d, m), m);
             inline for (0..2) |d| p.deck(d, &par, m, rates[d], mix_now[2 * d] < 1 or !par.keylock[d], mix_now[2 * d] > 0 or par.keylock[d]);
 
             for (0..m) |j| {
@@ -695,6 +737,14 @@ pub const Proc = struct {
                 x = p.iso.process(x, p.s_eq[0].next(eq[0]), p.s_eq[1].next(eq[1]), p.s_eq[2].next(eq[2]));
                 if (filtering) x = p.filter.process(x);
                 x *= p.s_gain.next(gain);
+                if (fx_live[0]) {
+                    const a = p.fx[0].process(.{ x[0], x[1] });
+                    x[0], x[1] = .{ a[0], a[1] };
+                }
+                if (fx_live[1]) {
+                    const b = p.fx[1].process(.{ x[2], x[3] });
+                    x[2], x[3] = .{ b[0], b[1] };
+                }
                 deck_peak = @max(deck_peak, @abs(x));
 
                 const y = x * mixer.perDeck(xg[0], xg[1]);
@@ -720,6 +770,28 @@ pub const Proc = struct {
             e.meters[d].bump(@max(peaks[2 * d], peaks[2 * d + 1]));
         }
         e.meters[2].bump(master_peak);
+    }
+
+    /// Where deck `d` is in its beats over the `m` frames just rendered,
+    /// for its effects.
+    fn clock(p: *Proc, d: u1, m: usize) effects.Clock {
+        const t = p.tracks[d] orelse return .{ .frames_per_beat = p.fpb[d] };
+        const f = frameOf(p.heads[d]);
+        var beat: f64 = undefined;
+        var period: f64 = undefined;
+        if (t.grid.ok()) {
+            beat = t.grid.at(f);
+            period = t.grid.period(beat);
+            beat += p.unrolled[d];
+        } else {
+            const bpm: f64 = if (t.analysis.bpm > 0) t.analysis.bpm else 120;
+            period = @as(f64, @floatFromInt(t.sample_rate)) * 60 / bpm;
+            beat = f / period;
+        }
+        const rate: f64 = if (p.playing[d]) @abs(p.rate_now[d]) else 0;
+        if (rate > 0.05) p.fpb[d] = @floatCast(period / rate);
+        const per_frame = rate / period;
+        return .{ .beat = beat - per_frame * @as(f64, @floatFromInt(m)), .per_frame = per_frame, .frames_per_beat = p.fpb[d] };
     }
 
     /// The rates that put the follower on the leader's beats at the end of
@@ -856,6 +928,7 @@ pub const Proc = struct {
             dry[2 * j] = y[0];
             dry[2 * j + 1] = y[1];
         }
+        p.rate_now[d] = rate;
 
         if (!need_wet) {
             @memset(wet, 0);
@@ -1433,4 +1506,36 @@ test "a synced deck loops in time, and a leader's short loop does not drag it" {
     const y3 = try renderSecs(gpa, &e, proc, 4);
     defer gpa.free(y3);
     try std.testing.expect(try worstOffset(gpa, y3, 4410) <= 2);
+}
+
+test "an echo lands on the deck's beats at any pitch" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    e.sample_rate.store(44100, .monotonic);
+    e.setXfade(0);
+    var buf: [64]f32 = undefined;
+    try e.load(0, try clickTrack(gpa, steadyBeats(&buf, 0.5, 120), 0, 20));
+    e.decks[0].setPitch(0.06);
+    e.decks[0].setFx(.echo, true, 1, 0.5);
+    e.play(0, true);
+    const y = try renderSecs(gpa, &e, proc, 6);
+    defer gpa.free(y);
+    // Clicks, each with its echo half a beat on: a beat is 22050 / 1.06 frames.
+    const at = try clickFrames(gpa, y, 0);
+    defer gpa.free(at);
+    const half = 22050.0 / 1.06 / 2.0;
+    var n: f64 = 0;
+    var sum: f64 = 0;
+    for (at[1..], at[0 .. at.len - 1]) |b, a| {
+        if (a < 44100) continue;
+        // Peaks of clicks at fractional positions: a frame or two either way.
+        try std.testing.expectApproxEqAbs(half, b - a, 2);
+        sum += b - a;
+        n += 1;
+    }
+    try std.testing.expect(n > 12);
+    try std.testing.expectApproxEqAbs(half, sum / n, 0.5);
 }

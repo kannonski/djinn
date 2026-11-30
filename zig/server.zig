@@ -147,12 +147,14 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, load },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, load },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
         secs: ?f32 = null,
         band: ?enum { low, mid, high } = null,
+        fx: ?djinn.fx.Kind = null,
+        beats: ?f32 = null,
         /// A file on the host, for testing without uploads.
         path: ?[]const u8 = null,
     };
@@ -200,6 +202,11 @@ pub const Server = struct {
             .reloop => e.reloop(d),
             // value: -1 (low-pass closed) to 1 (high-pass open), 0 off
             .filter => deck.setFilter(c.value orelse return error.MissingValue),
+            // fx: which; any of on, value (amount, 0 to 1) and beats
+            .fx => {
+                if (c.on == null and c.value == null and c.beats == null) return error.MissingValue;
+                deck.setFx(c.fx orelse return error.MissingFx, c.on, c.value, c.beats);
+            },
             .eq => deck.setEq(@intFromEnum(c.band orelse return error.MissingValue), c.value orelse return error.MissingValue),
             .load => {
                 const path = try s.gpa.dupe(u8, c.path orelse return error.MissingValue);
@@ -289,6 +296,7 @@ pub const Server = struct {
         sync: bool,
         eq: [3]f32,
         filter: f32,
+        fx: FxMsg,
         loaded: bool,
         name: []const u8,
         position_secs: f32,
@@ -302,6 +310,17 @@ pub const Server = struct {
         loop_out_secs: ?f32,
         looping: bool,
     };
+
+    const FxMsg = struct { echo: djinn.fx.Ctl, reverb: djinn.fx.Ctl, flanger: djinn.fx.Ctl, phaser: djinn.fx.Ctl, gate: djinn.fx.Ctl };
+
+    fn fxMsg(k: *const djinn.engine.Deck) FxMsg {
+        var m: FxMsg = undefined;
+        inline for (@typeInfo(djinn.fx.Kind).@"enum".field_names, 0..) |name, i| {
+            const c = &k.fx[i];
+            @field(m, name) = .{ .on = c.on.load(.monotonic), .amount = c.amount.load(.monotonic), .beats = c.beats.load(.monotonic) };
+        }
+        return m;
+    }
 
     fn writeState(s: *Server, w: *Io.Writer) !void {
         const e = s.engine;
@@ -324,6 +343,7 @@ pub const Server = struct {
                 .sync = k.sync.load(.monotonic),
                 .eq = .{ k.eq[0].load(.monotonic), k.eq[1].load(.monotonic), k.eq[2].load(.monotonic) },
                 .filter = k.filter.load(.monotonic),
+                .fx = fxMsg(k),
                 .loaded = t != null,
                 .name = if (t) |x| x.name else "",
                 .position_secs = e.positionSecs(d),

@@ -102,6 +102,19 @@ Differences from the Rust engine:
   tone, the output bends at most 4.5 times as sharply as the tone itself
   (stepped every 256 frames instead: 28). It costs 5 ns a frame while
   turned, nothing at the centre.
+- Effects per deck are new (`zig/fx.zig`; command `fx` with `fx` one of
+  `echo`, `reverb`, `flanger`, `phaser`, `gate`, and any of `on`, `value`
+  for the amount, 0-1, and `beats`). They keep time with the deck's beats
+  at its tempo, through loops and sync: an echo 1/2 beat long at +6% lands
+  within a frame of half a beat. Echo: repeats `beats` apart, each darker.
+  Reverb: an eight-line feedback delay network, decaying to -60 dB in
+  `beats` (within 2% from 1 to 8 beats), about 3 dB under the dry signal at
+  full amount whatever the decay. Flanger and phaser: one sweep every
+  `beats`. Gate: cuts the second half of every step, from the beat. They
+  come after the channel fader, so echo and reverb ring on after they are
+  switched off, the fader is down or the deck stopped. An effect off and
+  silent costs nothing; on both decks, echo costs 3.6 ns a frame, reverb
+  17, flanger 4.4, phaser 7.6, gate 1.8.
 - Jumps, loop seams, starts and stops fade across 5 ms, also under key lock
   (a second stretcher per deck takes the new stream). A loop fades before
   its end, so the beat at its start plays whole; at a seam that turns a
