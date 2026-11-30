@@ -1,7 +1,7 @@
 # djinn engine in Zig
 
 Port of `crates/engine` (mixer, decks, realtime render) and `crates/dsp`
-(analysis), plus rubato's sinc resampler.
+(analysis), plus rubato's sinc resampler and Signalsmith Stretch for key lock.
 
 ```sh
 zig build test     # unit tests
@@ -27,7 +27,7 @@ Differences from the Rust engine:
 - Loading runs analysis and resampling concurrently: key detection beside
   onset/tempo, each stereo channel resampled on its own task.
 - The mixer processes both decks' left and right channels as one 4-lane
-  vector, and skips the key-lock taps while no deck uses them.
+  vector.
 - Seek, load and play/pause go through a command queue; the audio thread owns
   the playhead. The Rust callback writes its playhead back after each block,
   losing a seek or load that arrives mid-block.
@@ -44,6 +44,42 @@ Differences from the Rust engine:
 - Resampling keeps timing: djinn trimmed rubato's `output_delay` from output
   that has none, so tracks resampled at load (e.g. 48 kHz files on a
   44.1 kHz device) played early, by 1.3 ms from 48 kHz.
+- Varispeed reads through a 32-tap Kaiser-windowed sinc (`zig/interp.zig`)
+  instead of linear interpolation: at ±6%, a 10 kHz tone keeps its level and
+  everything else is about 85 dB below it (linear: -1.3 dB and -22 dB; at
+  16 kHz -3.3 dB and -12 dB). The mix costs 39 ns a frame instead of 19.
+- Key lock time-stretches the track instead of pitch-shifting the varispeed
+  output: a port of [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch)
+  1.4.0 (MIT; `zig/stretch.zig`, without its formant controls), a phase
+  vocoder on 120 ms blocks every 30 ms. The Rust engine's shifter crossfades
+  two taps of a delay line 23 ms apart, so it doubles transients. The
+  stretcher is fed ahead of the playhead by its latency, so key lock stays
+  in time with varispeed (within 0.4 ms), and switching it on starts the
+  stretcher with the preceding blocks already overlapped. Against the C++ on
+  music at rates 0.6-1.5 the output differs by 57-121 dB SNR (the C++ built
+  at -O3 against -O2: 69 dB). A key-locked deck costs about 51 ns a frame
+  (the C++ with its own FFT: 116); `zig build bench`, with key lock on for
+  most of it, mixes at 65 ns a frame instead of 39 (Rust: 47).
+- Sync is new (`zig/sync.zig`; commands `sync` and `handover`). A synced
+  deck follows the other one's beats, not a tempo: each 256-frame chunk it
+  plays at the rate that puts it on the leader's beat at the chunk's end,
+  along a curve through the beats whose slope, the tempo, has no jumps. So
+  it follows tracks that drift. Two steady click tracks stay within 2
+  frames, and so does a leader whose tempo swings 3% every 16 beats. It
+  plays half or double time when that is closer.
+- The beats it follows are moved onto the kicks at load (a low-band
+  envelope of the mix, run beside the analysis, no extra load time): beat
+  tracking puts them 13-39 ms before the kicks' starts on many tracks. On
+  24 pairs of pilot tracks within 6% of each other, the kicks of the two
+  decks (measured on HTDemucs drum stems) land 3.4 ms apart at the median
+  instead of 8.8, and over 20 ms apart 13% of the time instead of 22%;
+  most of the rest is the two tracks' grooves differing within the bar.
+- `handover` glides the tempo from the leader's to the follower's own over
+  a number of the leader's beats, both decks locked throughout (eased, at
+  most 0.63% a beat for 6.7% over 16), then hands the follower the lead at
+  its own tempo, so a set does not stay at the first track's tempo. With
+  key lock the glide does not move the pitch.
+- Tempo, beats and key are new (below).
 
 The port was first checked bit-identical to the Rust engine. It now uses
 Zig's own math and the changes above, so outputs differ in the last bits
@@ -59,6 +95,40 @@ Zig's own math and the changes above, so outputs differ in the last bits
 
 Not ported yet: mDNS (the host prints `<hostname>.local`, which macOS and
 Avahi already answer), WASM build.
+
+## Analysis
+
+`zig build eval` builds `djinn-eval FILE...`, which prints each file's
+analysis as TSV (`DJ_BEATS=DIR` also writes its beats). Scored against
+madmom on 400 house and disco tracks from DJ mixes; madmom is a reference,
+not ground truth, and its models (CC BY-NC-SA) are not used here.
+
+|                                                    | Rust port | now          |
+|----------------------------------------------------|-----------|--------------|
+| tempo within 2%                                    | 89%       | 93%          |
+| bpm error, median, when right                      | 0.07      | 0.002        |
+| steady tracks: beats within 20 ms (median)         | 15%       | 99%          |
+| steady tracks: fewer than half the beats so        | 83%       | 3%           |
+| drifting tracks: beats within 20 ms (median)       | 18%       | 92%          |
+| drifting tracks: fewer than half the beats so      | 89%       | 5%           |
+| key, same as madmom                                | 22%       | 49%          |
+| key, same as madmom where it is confident (> 0.8)  | 29%       | 68%          |
+
+- Onsets: positive flux of log band energies, six bands per octave, so a
+  kick weighs as much as a hi-hat.
+- Tempo: autocorrelation at one, two and four beats under a prior around
+  125 bpm (60-200), then the tempo whose beats line the onsets up most
+  sharply over the whole track. Most remaining misses are tracks madmom puts
+  at 160-210 bpm that come out at half that.
+- Grid: where the onsets below 2.5 kHz pile up within the beat; hi-hats
+  often sit between beats. When the tempo drifts (played rather than
+  sequenced, as in much disco), `beats` follows it (dynamic programming,
+  Ellis 2007) and `steady` is false.
+- Key: spectral peaks into a pitch histogram, tuned to the track's own
+  reference, against Krumhansl-Schmuckler profiles with the bass at half
+  weight. Each peak counts relative to its frame's loudest, and minor keys
+  get a small head start (most dance music is minor).
+- A 4-minute track takes about 60 ms on an M5 Pro (four threads).
 
 ## Stems (macOS)
 

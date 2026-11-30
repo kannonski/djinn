@@ -156,7 +156,7 @@ fn loadWav(c: Ctx, name: []const u8, rate: u32) !*engine.Track {
 fn mix(c: Ctx) !f64 {
     var e: engine.Engine = .init(c.gpa, c.io);
     const proc = try engine.Proc.create(c.gpa, sr);
-    defer c.gpa.destroy(proc);
+    defer proc.destroy(c.gpa);
     defer e.deinit(proc);
     e.sample_rate.store(sr, .monotonic);
     try e.load(0, try loadWav(c, "a", sr));

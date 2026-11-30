@@ -1,5 +1,5 @@
 //! Mixing DSP, ported from crates/engine/src/mixer.rs: 3-band isolator EQ,
-//! key-lock pitch shifter, parameter smoothing, crossfade law, soft clip.
+//! parameter smoothing, crossfade law, soft clip.
 //! Allocation-free after construction; safe for the audio thread.
 //!
 //! Per-deck stages work on four lanes at once: deck A left and right, then
@@ -107,50 +107,6 @@ pub const Isolator = struct {
     }
 };
 
-const key_window: f32 = 2048.0;
-const key_buf_len = 8192;
-
-/// Key-lock pitch shifter for both decks: two half-sine-windowed taps sweep a
-/// delay line half a period apart (equal power). Feeding a deck s = 1/rate
-/// undoes its varispeed pitch.
-pub const KeyShifter = struct {
-    buf: [key_buf_len]V4 = @splat(@splat(0)),
-    write: usize = 0,
-    phase: [2]f32 = .{ 0, 0 },
-
-    /// Records `x`; returns the shifted signal, or `x` when `wet` is false
-    /// (the caller will not use it, so the taps are skipped).
-    pub inline fn process(self: *KeyShifter, x: V4, s: [2]f32, wet: bool) V4 {
-        self.buf[self.write] = x;
-        var out: V4 = x;
-        if (wet) {
-            out = @splat(0);
-            inline for (.{ 0.0, 0.5 }) |off| {
-                const ph: [2]f32 = .{ fract(self.phase[0] + off), fract(self.phase[1] + off) };
-                const a = self.tap(ph[0]);
-                const b = self.tap(ph[1]);
-                const lo = @shuffle(f32, a.lo, b.lo, @Vector(4, i32){ 0, 1, ~@as(i32, 2), ~@as(i32, 3) });
-                const hi = @shuffle(f32, a.hi, b.hi, @Vector(4, i32){ 0, 1, ~@as(i32, 2), ~@as(i32, 3) });
-                const frac = perDeck(a.frac, b.frac);
-                const g = cosNear0(@as(V4, @splat(pi)) * (perDeck(ph[0], ph[1]) - @as(V4, @splat(0.5))));
-                out += g * (lo + (hi - lo) * frac);
-            }
-        }
-        for (&self.phase, s) |*p, sd| p.* = remEuclid(p.* + (1.0 - sd) / key_window, 1.0);
-        self.write = (self.write + 1) & (key_buf_len - 1);
-        return out;
-    }
-
-    const Tap = struct { lo: V4, hi: V4, frac: f32 };
-
-    inline fn tap(self: *const KeyShifter, ph: f32) Tap {
-        const pos = @as(f32, @floatFromInt(self.write)) - ph * key_window;
-        const i = @floor(pos);
-        const j0 = @as(usize, @bitCast(@as(isize, @intFromFloat(i)))) & (key_buf_len - 1);
-        return .{ .lo = self.buf[j0], .hi = self.buf[(j0 + 1) & (key_buf_len - 1)], .frac = pos - i };
-    }
-};
-
 /// One-pole parameter smoother, settles in about `time_ms`. `T` is f32 or V4.
 pub fn Smoother(T: type) type {
     return struct {
@@ -206,16 +162,6 @@ pub inline fn clamp(x: f32, lo: f32, hi: f32) f32 {
     return v;
 }
 
-inline fn fract(x: f32) f32 {
-    return x - @trunc(x);
-}
-
-/// Rust's f32::rem_euclid.
-inline fn remEuclid(a: f32, b: f32) f32 {
-    const r = @rem(a, b);
-    return if (r < 0.0) r + @abs(b) else r;
-}
-
 const testing = std.testing;
 const sr_test: f32 = 44_100.0;
 
@@ -268,28 +214,6 @@ test "soft clip is transparent then bounded" {
         try testing.expect(y <= 1.0 and y >= prev);
         prev = y;
     }
-}
-
-test "key shifter shifts frequency by s" {
-    const ks = try testing.allocator.create(KeyShifter);
-    defer testing.allocator.destroy(ks);
-    ks.* = .{};
-    const freq: f32 = 440;
-    const s: f32 = 1.05;
-    const n: usize = @intFromFloat(sr_test * 1.5);
-    const out = try testing.allocator.alloc(f32, n);
-    defer testing.allocator.free(out);
-    for (out, 0..) |*o, i| {
-        const x = @sin(tau * freq * @as(f32, @floatFromInt(i)) / sr_test) * 0.5;
-        o.* = ks.process(@splat(x), .{ 1.0, s }, true)[2];
-    }
-    const settled = out[8192..];
-    var crossings: f32 = 0;
-    for (settled[0 .. settled.len - 1], settled[1..]) |a, b| {
-        if ((a >= 0) != (b >= 0)) crossings += 1;
-    }
-    const measured = crossings / 2.0 / (@as(f32, @floatFromInt(settled.len)) / sr_test);
-    try testing.expect(@abs(measured - freq * s) / (freq * s) < 0.03);
 }
 
 test "cosNear0 matches cos" {

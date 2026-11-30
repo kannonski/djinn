@@ -4,6 +4,7 @@
 const std = @import("std");
 const analysis = @import("analysis.zig");
 const resample = @import("resample.zig");
+const sync = @import("sync.zig");
 const Track = @import("engine.zig").Track;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -18,10 +19,15 @@ pub const Decoded = struct {
     }
 };
 
-/// CPU-heavy: call off the audio thread. Analysis and resampling run
-/// concurrently on `io`.
+/// CPU-heavy: call off the audio thread. Analysis, the kick envelope and
+/// resampling run concurrently on `io`.
 pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_sr: u32) !*Track {
     var an_task = io.async(analysis.analyzeInterleaved, .{ gpa, io, decoded.samples, decoded.channels, decoded.sample_rate, .{} });
+    var kick_task = io.async(sync.KickEnvelope.init, .{ gpa, decoded.samples, decoded.channels, decoded.sample_rate });
+    defer if (kick_task.await(io)) |k| {
+        var kk = k;
+        kk.deinit(gpa);
+    } else |_| {};
     const samples = engineRate(gpa, io, decoded, engine_sr) catch |err| {
         if (an_task.await(io)) |an| {
             var a = an;
@@ -33,6 +39,11 @@ pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_
     var an = try an_task.await(io);
     errdefer an.deinit(gpa);
 
+    const kicks = try kick_task.await(io);
+    const beats = try sync.onKicks(gpa, kicks, an.beats, an.steady);
+    defer gpa.free(beats);
+    var grid = try sync.Grid.init(gpa, beats, engine_sr);
+    errdefer grid.deinit(gpa);
     const t = try gpa.create(Track);
     errdefer gpa.destroy(t);
     t.* = .{
@@ -41,6 +52,7 @@ pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_
         .sample_rate = engine_sr,
         .name = try gpa.dupe(u8, name),
         .analysis = an,
+        .grid = grid,
     };
     return t;
 }

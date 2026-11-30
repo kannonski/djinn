@@ -132,7 +132,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, seek, eq, xfade, master, load },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, xfade, master, load },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -168,6 +168,9 @@ pub const Server = struct {
             .trim => deck.setTrim(c.value orelse return error.MissingValue),
             .pitch => deck.setPitch(c.value orelse return error.MissingValue),
             .keylock => deck.keylock.store(c.on orelse return error.MissingValue, .monotonic),
+            .sync => e.setSync(d, c.on orelse return error.MissingValue),
+            // value: beats of the leader's the tempo glides over
+            .handover => e.handover(d, c.value orelse return error.MissingValue),
             .seek => e.seekSecs(d, c.secs orelse return error.MissingValue),
             .eq => deck.setEq(@intFromEnum(c.band orelse return error.MissingValue), c.value orelse return error.MissingValue),
             .load => {
@@ -211,6 +214,7 @@ pub const Server = struct {
         trim: f32,
         pitch: f32,
         keylock: bool,
+        sync: bool,
         eq: [3]f32,
         loaded: bool,
         name: []const u8,
@@ -239,6 +243,7 @@ pub const Server = struct {
                 .trim = k.trim.load(.monotonic),
                 .pitch = k.pitch.load(.monotonic),
                 .keylock = k.keylock.load(.monotonic),
+                .sync = k.sync.load(.monotonic),
                 .eq = .{ k.eq[0].load(.monotonic), k.eq[1].load(.monotonic), k.eq[2].load(.monotonic) },
                 .loaded = t != null,
                 .name = if (t) |x| x.name else "",

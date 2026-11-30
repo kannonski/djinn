@@ -183,7 +183,7 @@ pub const Output = struct {
     pub fn close(o: *Output) void {
         if (o.handle) |h| djinn_out_close(h);
         o.engine.deinit(o.proc);
-        o.gpa.destroy(o.proc);
+        o.proc.destroy(o.gpa);
         o.gpa.destroy(o);
     }
 
