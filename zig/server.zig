@@ -132,7 +132,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, xfade, master, load },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, load },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -157,6 +157,7 @@ pub const Server = struct {
         switch (c.type) {
             .xfade => return e.setXfade(c.value orelse return error.MissingValue),
             .master => return e.setMaster(c.value orelse return error.MissingValue),
+            .quantize => return e.quantize.store(c.on orelse return error.MissingValue, .monotonic),
             else => {},
         }
         const d: u1 = @intFromEnum(c.deck orelse return error.MissingDeck);
@@ -172,6 +173,16 @@ pub const Server = struct {
             // value: beats of the leader's the tempo glides over
             .handover => e.handover(d, c.value orelse return error.MissingValue),
             .seek => e.seekSecs(d, c.secs orelse return error.MissingValue),
+            // on: pressed or released
+            .cue => e.cue(d, c.on orelse return error.MissingValue),
+            // value: the slot, 1 to 8
+            .hotcue => e.hotCue(d, try slot(c.value), false),
+            .hotcue_clear => e.hotCue(d, try slot(c.value), true),
+            // value: beats
+            .loop => e.loop(d, c.value orelse return error.MissingValue),
+            .loop_in => e.loopIn(d),
+            .loop_out => e.loopOut(d),
+            .reloop => e.reloop(d),
             .eq => deck.setEq(@intFromEnum(c.band orelse return error.MissingValue), c.value orelse return error.MissingValue),
             .load => {
                 const path = try s.gpa.dupe(u8, c.path orelse return error.MissingValue);
@@ -180,8 +191,14 @@ pub const Server = struct {
                     return error.NoThread;
                 };
             },
-            .xfade, .master => unreachable,
+            .xfade, .master, .quantize => unreachable,
         }
+    }
+
+    fn slot(value: ?f32) !u3 {
+        const v = value orelse return error.MissingValue;
+        if (!(v >= 1 and v <= djinn.engine.hot_cues)) return error.BadSlot;
+        return @intFromFloat(v - 1);
     }
 
     fn loadPath(s: *Server, d: u1, path: []u8) void {
@@ -223,6 +240,11 @@ pub const Server = struct {
         bpm: f32,
         key: []const u8,
         camelot: []const u8,
+        cue_secs: ?f32,
+        hotcues_secs: [djinn.engine.hot_cues]?f32,
+        loop_in_secs: ?f32,
+        loop_out_secs: ?f32,
+        looping: bool,
     };
 
     fn writeState(s: *Server, w: *Io.Writer) !void {
@@ -252,7 +274,13 @@ pub const Server = struct {
                 .bpm = if (t) |x| x.analysis.bpm else 0,
                 .key = if (t) |x| try std.fmt.bufPrint(key_buf, "{s} {s}", .{ x.analysis.key.tonic, x.analysis.key.mode }) else "",
                 .camelot = if (t) |x| x.analysis.key.camelot else "",
+                .cue_secs = markSecs(t, if (t) |x| &x.marks.cue else null),
+                .hotcues_secs = undefined,
+                .loop_in_secs = markSecs(t, if (t) |x| &x.marks.loop_in else null),
+                .loop_out_secs = markSecs(t, if (t) |x| &x.marks.loop_out else null),
+                .looping = if (t) |x| x.marks.looping.load(.monotonic) else false,
             };
+            for (&m.hotcues_secs, 0..) |*h, j| h.* = markSecs(t, if (t) |x| &x.marks.hot[j] else null);
         }
         try writeJson(w, .{
             .version = @as([]const u8, version),
@@ -261,9 +289,16 @@ pub const Server = struct {
             .device = device,
             .xfade = e.xfade.load(.monotonic),
             .master = e.master.load(.monotonic),
+            .quantize = e.quantize.load(.monotonic),
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
             .decks = .{ .a = decks[0], .b = decks[1] },
         });
+    }
+
+    fn markSecs(t: ?*const djinn.engine.Track, mark: ?*const std.atomic.Value(u64)) ?f32 {
+        const v = (mark orelse return null).load(.monotonic);
+        if (v == djinn.engine.unset) return null;
+        return @floatCast(@as(f64, @floatFromInt(v)) / @as(f64, @floatFromInt(djinn.engine.fp_one)) / @as(f64, @floatFromInt(t.?.sample_rate)));
     }
 
     fn status(s: *Server, req: *Request) !void {

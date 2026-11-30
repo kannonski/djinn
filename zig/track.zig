@@ -5,7 +5,8 @@ const std = @import("std");
 const analysis = @import("analysis.zig");
 const resample = @import("resample.zig");
 const sync = @import("sync.zig");
-const Track = @import("engine.zig").Track;
+const engine = @import("engine.zig");
+const Track = engine.Track;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -53,8 +54,15 @@ pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_
         .name = try gpa.dupe(u8, name),
         .analysis = an,
         .grid = grid,
+        .marks = .{ .cue = .init(@as(u64, firstSound(samples)) << engine.fp_shift) },
     };
     return t;
+}
+
+/// The first frame above -60 dBFS, where the cue point starts.
+fn firstSound(samples: []const f32) usize {
+    for (samples, 0..) |x, i| if (@abs(x) > 1e-3) return i / 2;
+    return 0;
 }
 
 fn engineRate(gpa: Allocator, io: Io, decoded: Decoded, engine_sr: u32) ![]f32 {

@@ -37,6 +37,7 @@ pub const Track = struct {
     analysis: Analysis,
     /// The analysed beats at `sample_rate`.
     grid: sync.Grid = .{},
+    marks: Marks = .{},
 
     pub fn destroy(t: *Track, gpa: Allocator) void {
         gpa.free(t.samples);
@@ -48,6 +49,31 @@ pub const Track = struct {
 
     pub fn durationSecs(t: *const Track) f32 {
         return @as(f32, @floatFromInt(t.frames)) / @as(f32, @floatFromInt(t.sample_rate));
+    }
+};
+
+pub const hot_cues = 8;
+/// A mark that is not set.
+pub const unset = std.math.maxInt(u64);
+
+/// A track's cue points and loop, in fixed-point frames like a playhead. The
+/// audio thread writes them while the track is loaded; read them under
+/// `Engine.lock`.
+pub const Marks = struct {
+    cue: std.atomic.Value(u64) = .init(0),
+    hot: [hot_cues]std.atomic.Value(u64) = @splat(.init(unset)),
+    loop_in: std.atomic.Value(u64) = .init(unset),
+    loop_out: std.atomic.Value(u64) = .init(unset),
+    looping: std.atomic.Value(bool) = .init(false),
+
+    fn rescale(m: *Marks, ratio: f64) void {
+        for ([_]*std.atomic.Value(u64){ &m.cue, &m.loop_in, &m.loop_out }) |x| rescaleMark(x, ratio);
+        for (&m.hot) |*x| rescaleMark(x, ratio);
+    }
+
+    fn rescaleMark(x: *std.atomic.Value(u64), ratio: f64) void {
+        const v = x.load(.monotonic);
+        if (v != unset) x.store(fixed(frameOf(v) * ratio), .monotonic);
     }
 };
 
@@ -100,6 +126,12 @@ pub const Cmd = union(enum) {
     seek: struct { deck: u1, frame: u64 },
     play: struct { deck: u1, on: bool },
     handover: struct { to: u1, beats: f32 },
+    cue: struct { deck: u1, down: bool },
+    hot_cue: struct { deck: u1, slot: u3, clear: bool },
+    loop: struct { deck: u1, beats: f32 },
+    loop_in: u1,
+    loop_out: u1,
+    reloop: u1,
 };
 
 pub const Engine = struct {
@@ -110,6 +142,8 @@ pub const Engine = struct {
     master: F32 = .init(0.9),
     meters: [3]Meter = .{ .{}, .{}, .{} }, // deck a, deck b, master
     sample_rate: std.atomic.Value(u32) = .init(0),
+    /// Cue points and loops snap to the beats, and jumps keep the beat.
+    quantize: std.atomic.Value(bool) = .init(true),
 
     /// Guards `loaded`, the producer end of `cmds` and the consumer end of
     /// `retired`. Hold it while reading a loaded track's fields: once
@@ -192,6 +226,44 @@ pub const Engine = struct {
         e.sendLocked(.{ .handover = .{ .to = to, .beats = @max(beats, 1) } });
     }
 
+    /// The cue button pressed (`down`) or released. Playing, it goes back to
+    /// the cue point and stops; stopped elsewhere, the cue point moves there;
+    /// stopped on it, the deck plays while the button is held.
+    pub fn cue(e: *Engine, deck: u1, down: bool) void {
+        e.send(.{ .cue = .{ .deck = deck, .down = down } });
+    }
+
+    /// Plays from hot cue `slot`, or sets it here if it is empty.
+    pub fn hotCue(e: *Engine, deck: u1, slot: u3, clear: bool) void {
+        e.send(.{ .hot_cue = .{ .deck = deck, .slot = slot, .clear = clear } });
+    }
+
+    /// Loops `beats` from the beat (or part of one) just played; resizes a
+    /// loop that is on, or ends it when it is that long already.
+    pub fn loop(e: *Engine, deck: u1, beats: f32) void {
+        e.send(.{ .loop = .{ .deck = deck, .beats = beats } });
+    }
+
+    pub fn loopIn(e: *Engine, deck: u1) void {
+        e.send(.{ .loop_in = deck });
+    }
+
+    /// Loops back to the loop in point from here (whole beats with quantize).
+    pub fn loopOut(e: *Engine, deck: u1) void {
+        e.send(.{ .loop_out = deck });
+    }
+
+    /// Ends the loop, or turns the last one back on from its start.
+    pub fn reloop(e: *Engine, deck: u1) void {
+        e.send(.{ .reloop = deck });
+    }
+
+    fn send(e: *Engine, cmd: Cmd) void {
+        e.lock.lockUncancelable(e.io);
+        defer e.lock.unlock(e.io);
+        e.sendLocked(cmd);
+    }
+
     pub fn setXfade(e: *Engine, x: f32) void {
         e.xfade.store(mixer.clamp(x, 0, 1), .monotonic);
     }
@@ -217,10 +289,12 @@ pub const Engine = struct {
             t.sample_rate = sample_rate;
             head.* = @min(@as(u64, @intFromFloat(@as(f64, @floatFromInt(head.*)) * ratio)), t.frames << fp_shift);
             t.grid.rescale(ratio);
+            t.marks.rescale(ratio);
         };
         next.tracks = p.tracks;
         next.heads = p.heads;
         next.playing = p.playing;
+        next.unrolled = p.unrolled;
         e.sample_rate.store(sample_rate, .monotonic);
         p.destroy(e.gpa);
         return next;
@@ -278,14 +352,28 @@ pub const Proc = struct {
     heads: [2]u64 = .{ 0, 0 },
     playing: [2]bool = .{ false, false },
     kernel: interp.Kernel,
-    /// Key lock: time-stretched instead of varispeed.
-    stretch: [2]stretch.Stretch,
-    /// The source frame each stretcher reads next; null until it is lined
-    /// up with the playhead.
+    /// Key lock: time-stretched instead of varispeed. Two per deck: a jump
+    /// fades from one to the other.
+    stretch: [2][2]stretch.Stretch,
+    /// Which of a deck's stretchers plays from its playhead.
+    cur: [2]u1 = .{ 0, 0 },
+    /// The source frame that stretcher reads next; null until it is lined up
+    /// with the playhead.
     cursor: [2]?i64 = .{ null, null },
+    /// What a deck played before a jump, a stop or a start, fading out.
+    fade: [2]?Fade = .{ null, null },
+    fade_len: usize,
+    /// Rises from 0 to 1 over `fade_len` frames.
+    ramp: [max_fade]f32,
     /// Varispeed and stretched frames of the current chunk, per deck.
     dry: [2][2 * chunk]f32,
     wet: [2][2 * chunk]f32,
+    fade_wet: [2 * chunk]f32,
+    /// Beats a deck's loops and quantized jumps have taken it back: sync
+    /// counts them, so that a loop does not pull the other deck along.
+    unrolled: [2]f64 = .{ 0, 0 },
+    /// Playing while the cue button is held.
+    previewing: [2]bool = .{ false, false },
     /// Whether the follower was locked to the leader in the last chunk.
     locked: bool = false,
     /// Follower beats per leader beat: 1, or 2 or ½ for tempos far apart.
@@ -312,22 +400,30 @@ pub const Proc = struct {
             .s_master = .init(0.9, sr, smooth_ms),
             .kernel = undefined,
             .stretch = undefined,
+            .fade_len = @intFromFloat(@min(@round(fade_secs * sr), max_fade)),
+            .ramp = undefined,
             .dry = undefined,
             .wet = undefined,
+            .fade_wet = undefined,
         };
         p.kernel.init();
-        p.stretch[0] = try .init(gpa, sample_rate);
-        errdefer p.stretch[0].deinit(gpa);
-        p.stretch[1] = try .init(gpa, sample_rate);
+        for (p.ramp[0..p.fade_len], 0..) |*g, k| {
+            const x = (@as(f32, @floatFromInt(k)) + 0.5) / @as(f32, @floatFromInt(p.fade_len));
+            g.* = 0.5 - 0.5 * @cos(std.math.pi * x);
+        }
+        var made: usize = 0;
+        errdefer for (0..made) |i| p.stretch[i / 2][i % 2].deinit(gpa);
+        while (made < 4) : (made += 1) p.stretch[made / 2][made % 2] = try .init(gpa, sample_rate);
         return p;
     }
 
     pub fn destroy(p: *Proc, gpa: Allocator) void {
-        for (&p.stretch) |*s| s.deinit(gpa);
+        for (&p.stretch) |*pair| for (pair) |*s| s.deinit(gpa);
         gpa.destroy(p);
     }
 
     fn apply(p: *Proc, e: *Engine) void {
+        const q = e.quantize.load(.monotonic);
         while (e.cmds.pop()) |cmd| switch (cmd) {
             .load => |c| {
                 if (p.tracks[c.deck]) |old| {
@@ -336,22 +432,221 @@ pub const Proc = struct {
                     _ = e.retired.push(old);
                 }
                 p.tracks[c.deck] = c.track;
-                p.heads[c.deck] = 0;
+                p.heads[c.deck] = if (c.track) |t| t.marks.cue.load(.monotonic) else 0;
                 p.cursor[c.deck] = null;
+                // It played the track being retired.
+                p.fade[c.deck] = null;
                 p.moved[c.deck] = true;
+                p.unrolled[c.deck] = 0;
+                p.previewing[c.deck] = false;
             },
-            .seek => |c| if (p.tracks[c.deck]) |t| {
-                p.heads[c.deck] = @min(c.frame, t.frames) << fp_shift;
-                p.cursor[c.deck] = null;
-                p.moved[c.deck] = true;
-            },
+            .seek => |c| if (p.tracks[c.deck]) |t| p.seek(c.deck, t, @min(c.frame, t.frames) << fp_shift),
             .play => |c| {
-                if (c.on and !p.playing[c.deck]) p.moved[c.deck] = true;
-                p.playing[c.deck] = c.on;
-                p.cursor[c.deck] = null;
+                p.previewing[c.deck] = false;
+                p.setPlaying(c.deck, c.on);
             },
             .handover => |c| p.pending_glide = .{ .to = c.to, .beats = c.beats },
+            .cue => |c| p.cueButton(c.deck, c.down, q),
+            .hot_cue => |c| p.hotCue(c.deck, c.slot, c.clear, q),
+            .loop => |c| p.autoLoop(c.deck, c.beats, q),
+            .loop_in => |d| p.loopIn(d, q),
+            .loop_out => |d| p.loopOut(d, q),
+            .reloop => |d| p.reloop(d, q),
         };
+    }
+
+    fn setPlaying(p: *Proc, d: u1, on: bool) void {
+        if (on == p.playing[d]) return;
+        if (on) {
+            p.moved[d] = true;
+            // From silence, unless a stop is still fading out.
+            if (p.fade[d] == null) p.fade[d] = .{ .head = null, .cursor = null };
+        } else {
+            p.fadeOut(d);
+        }
+        p.playing[d] = on;
+        p.cursor[d] = null;
+    }
+
+    /// What the deck plays now starts fading out, on its own stretcher.
+    fn fadeOut(p: *Proc, d: u1) void {
+        p.fade[d] = .{ .head = p.heads[d], .cursor = p.cursor[d] };
+        p.cur[d] ^= 1;
+    }
+
+    /// Moves the playhead, fading across if the deck plays.
+    fn jump(p: *Proc, d: u1, to: u64) void {
+        if (p.playing[d]) {
+            // A fade that has not started keeps what it fades from.
+            const fresh = if (p.fade[d]) |f| f.done == 0 else false;
+            if (!fresh) p.fadeOut(d);
+        }
+        p.heads[d] = to;
+        p.cursor[d] = null;
+    }
+
+    /// A jump that sync lines up anew.
+    fn seek(p: *Proc, d: u1, t: *Track, to: u64) void {
+        leaveLoop(t, to);
+        p.jump(d, to);
+        p.moved[d] = true;
+        p.unrolled[d] = @round(p.unrolled[d]);
+    }
+
+    /// Jumps to `to`, or with quantize to the point nearest it that is as
+    /// far into its beat as the deck is now, so that the beat goes on.
+    fn moveTo(p: *Proc, d: u1, t: *Track, to: u64, q: bool) void {
+        const g = t.grid;
+        if (!q or !g.ok() or !p.playing[d]) return p.seek(d, t, to);
+        const now = g.at(frameOf(p.heads[d]));
+        var beat = g.at(frameOf(to));
+        beat += sync.phase(now - beat);
+        if (g.frameAt(beat) < 0) beat += 1;
+        const at = wholeFrames(p.heads[d], fixed(g.frameAt(beat)));
+        leaveLoop(t, at);
+        p.unrolled[d] += now - beat;
+        p.jump(d, at);
+    }
+
+    /// The nearest beat to `h` with quantize, else `h`.
+    fn onBeat(t: *const Track, h: u64, q: bool) u64 {
+        if (!q or !t.grid.ok()) return h;
+        const f = t.grid.frameAt(@round(t.grid.at(frameOf(h))));
+        return if (f < 0) h else fixed(f);
+    }
+
+    fn cueButton(p: *Proc, d: u1, down: bool, q: bool) void {
+        const t = p.tracks[d] orelse return;
+        const mk = &t.marks;
+        const at = mk.cue.load(.monotonic);
+        if (down) {
+            if (p.playing[d] and !p.previewing[d]) {
+                p.setPlaying(d, false);
+                leaveLoop(t, at);
+                p.heads[d] = at;
+            } else if (!p.playing[d]) {
+                if (p.heads[d] == at) {
+                    p.previewing[d] = true;
+                    p.setPlaying(d, true);
+                } else {
+                    const here = onBeat(t, p.heads[d], q);
+                    mk.cue.store(here, .monotonic);
+                    p.heads[d] = here;
+                }
+            }
+        } else if (p.previewing[d]) {
+            p.previewing[d] = false;
+            p.setPlaying(d, false);
+            p.heads[d] = at;
+        }
+    }
+
+    fn hotCue(p: *Proc, d: u1, slot: u3, clear: bool, q: bool) void {
+        const t = p.tracks[d] orelse return;
+        const mark = &t.marks.hot[slot];
+        if (clear) return mark.store(unset, .monotonic);
+        const at = mark.load(.monotonic);
+        if (at == unset) return mark.store(onBeat(t, p.heads[d], q), .monotonic);
+        p.previewing[d] = false;
+        if (p.playing[d]) return p.moveTo(d, t, at, q);
+        leaveLoop(t, at);
+        p.heads[d] = at;
+        p.setPlaying(d, true);
+    }
+
+    fn autoLoop(p: *Proc, d: u1, beats: f32, q: bool) void {
+        const t = p.tracks[d] orelse return;
+        const g = t.grid;
+        if (!g.ok() or !(beats > 0)) return;
+        const mk = &t.marks;
+        const n: f64 = beats;
+        var start: f64 = undefined;
+        if (mk.looping.load(.monotonic)) {
+            start = g.at(frameOf(mk.loop_in.load(.monotonic)));
+            if (@abs(g.at(frameOf(mk.loop_out.load(.monotonic))) - start - n) < 1e-3) return p.exitLoop(d, t);
+        } else {
+            const now = g.at(frameOf(p.heads[d]));
+            const step = @min(n, 1);
+            start = if (q) @floor(now / step) * step else now;
+        }
+        setLoop(t, g.frameAt(start), g.frameAt(start + n));
+    }
+
+    fn loopIn(p: *Proc, d: u1, q: bool) void {
+        const t = p.tracks[d] orelse return;
+        if (t.marks.looping.load(.monotonic)) p.exitLoop(d, t);
+        t.marks.loop_in.store(onBeat(t, p.heads[d], q), .monotonic);
+        t.marks.loop_out.store(unset, .monotonic);
+    }
+
+    fn loopOut(p: *Proc, d: u1, q: bool) void {
+        const t = p.tracks[d] orelse return;
+        const a = t.marks.loop_in.load(.monotonic);
+        if (a == unset) return;
+        const g = t.grid;
+        var b = frameOf(p.heads[d]);
+        if (q and g.ok()) {
+            const in = g.at(frameOf(a));
+            b = g.frameAt(in + @max(1, @round(g.at(b) - in)));
+        }
+        setLoop(t, frameOf(a), b);
+    }
+
+    fn reloop(p: *Proc, d: u1, q: bool) void {
+        const t = p.tracks[d] orelse return;
+        const mk = &t.marks;
+        if (mk.looping.load(.monotonic)) return p.exitLoop(d, t);
+        const a = mk.loop_in.load(.monotonic);
+        if (a == unset or mk.loop_out.load(.monotonic) == unset) return;
+        mk.looping.store(true, .monotonic);
+        if (p.playing[d]) p.moveTo(d, t, a, q) else p.heads[d] = a;
+    }
+
+    fn exitLoop(p: *Proc, d: u1, t: *Track) void {
+        t.marks.looping.store(false, .monotonic);
+        // Out of a loop of part of a beat, sync lines the deck up again.
+        const u = p.unrolled[d];
+        if (@abs(u - @round(u)) > 1e-3) {
+            p.unrolled[d] = @round(u);
+            p.moved[d] = true;
+        }
+    }
+
+    /// Turns the loop on from `a` to `b` (frames), if it fits in the track
+    /// and is long enough to fade across.
+    fn setLoop(t: *Track, a: f64, b: f64) void {
+        const sr: f64 = @floatFromInt(t.sample_rate);
+        if (a < 0 or b > @as(f64, @floatFromInt(t.frames)) or b - a < 2 * (chunk + fade_secs * sr)) return;
+        t.marks.loop_in.store(fixed(a), .monotonic);
+        t.marks.loop_out.store(fixed(b), .monotonic);
+        t.marks.looping.store(true, .monotonic);
+    }
+
+    /// A jump to `to` ends the loop unless it lands in it, or up to half a
+    /// beat before it with quantize.
+    fn leaveLoop(t: *Track, to: u64) void {
+        const mk = &t.marks;
+        if (!mk.looping.load(.monotonic)) return;
+        const a = mk.loop_in.load(.monotonic);
+        const b = mk.loop_out.load(.monotonic);
+        const half: u64 = if (t.grid.ok()) fixed(t.grid.period(t.grid.at(frameOf(a))) / 2) else 0;
+        if (to >= b or to + half < a) mk.looping.store(false, .monotonic);
+    }
+
+    /// Takes the deck back round its loop, fading across, so that it is
+    /// done before the loop's end: the beat at its start then plays whole.
+    fn wrap(p: *Proc, d: u1, t: *Track, m: usize, rate: f32) void {
+        const mk = &t.marks;
+        if (!mk.looping.load(.monotonic) or p.fade[d] != null) return;
+        const a = mk.loop_in.load(.monotonic);
+        const b = mk.loop_out.load(.monotonic);
+        const h = p.heads[d];
+        const reach = fixed(@as(f64, @floatFromInt(m + p.fade_len)) * @as(f64, @max(rate, 0)));
+        if (h < a or h + reach < b) return;
+        const len = wholeFrames(0, b - a);
+        const to = h -| ((h + reach - b) / len + 1) * len;
+        if (t.grid.ok()) p.unrolled[d] += t.grid.at(frameOf(h)) - t.grid.at(frameOf(to));
+        p.jump(d, to);
     }
 
     /// Render `out.len / channels` frames. Realtime-safe: no allocation, no
@@ -430,12 +725,15 @@ pub const Proc = struct {
         const fg = ft.grid;
         const lg = lt.grid;
 
-        var beat: [2]f64 = undefined;
-        beat[f] = fg.at(frameOf(p.heads[f]));
-        beat[l] = lg.at(frameOf(p.heads[l]));
+        // Where each deck is on its grid, and in beats played: counting the
+        // beats its loops and jumps took it back.
+        var pos: [2]f64 = undefined;
+        pos[f] = fg.at(frameOf(p.heads[f]));
+        pos[l] = lg.at(frameOf(p.heads[l]));
+        var beat: [2]f64 = .{ pos[0] + p.unrolled[0], pos[1] + p.unrolled[1] };
         if (!p.locked) {
             // Half or double time when that is closer to the leader's tempo.
-            const r = (1 + p.s_pitch[l].current) / lg.period(beat[l]) * fg.period(beat[f]);
+            const r = (1 + p.s_pitch[l].current) / lg.period(pos[l]) * fg.period(pos[f]);
             p.ratio = if (r > std.math.sqrt2) 0.5 else if (r < std.math.sqrt1_2) 2 else 1;
         }
         if (!p.locked or p.moved[f] or p.moved[l]) {
@@ -444,11 +742,12 @@ pub const Proc = struct {
             const who: u1 = if (p.moved[l] and !p.moved[f]) l else f;
             const grid = if (who == f) fg else lg;
             const one = if (who == f) 1 else 1 / p.ratio;
-            beat[who] += if (who == f) -err else err / p.ratio;
+            var to = pos[who] + if (who == f) -err else err / p.ratio;
             // A beat later rather than before the track's start.
-            while (grid.frameAt(beat[who]) < 0) beat[who] += one;
-            p.heads[who] = @intFromFloat(grid.frameAt(beat[who]) * @as(f64, @floatFromInt(fp_one)));
-            p.cursor[who] = null;
+            while (grid.frameAt(to) < 0) to += one;
+            beat[who] += to - pos[who];
+            pos[who] = to;
+            p.jump(who, fixed(grid.frameAt(to)));
             p.locked = true;
         }
         if (p.pending_glide) |g| {
@@ -461,8 +760,8 @@ pub const Proc = struct {
         if (p.glide) |g| {
             // Leader beats per frame, from the leader's tempo to the follower's own.
             const x = sync.smoothstep((beat[l] - g.start) / g.beats);
-            const omega = (1 - x) * g.rate0 / lg.period(beat[l]) + x / (fg.period(beat[f]) * p.ratio);
-            lr = omega * lg.period(beat[l]);
+            const omega = (1 - x) * g.rate0 / lg.period(pos[l]) + x / (fg.period(pos[f]) * p.ratio);
+            lr = omega * lg.period(pos[l]);
             if (x >= 1) {
                 p.glide = null;
                 p.ratio = 1 / p.ratio;
@@ -476,10 +775,10 @@ pub const Proc = struct {
         }
         // Where the leader will be, and so the follower should be.
         const mf: f64 = @floatFromInt(m);
-        const l_end = lg.at(frameOf(p.heads[l]) + mf * lr);
-        const f_end = beat[f] - sync.phase(beat[f] - p.ratio * beat[l]) + p.ratio * (l_end - beat[l]);
+        const l_beats = lg.at(frameOf(p.heads[l]) + mf * lr) - pos[l];
+        const f_end = pos[f] - sync.phase(beat[f] - p.ratio * beat[l]) + p.ratio * l_beats;
         const need = (fg.frameAt(f_end) - frameOf(p.heads[f])) / mf;
-        const tempo = p.ratio * lr / lg.period(beat[l]) * fg.period(beat[f]);
+        const tempo = p.ratio * lr / lg.period(pos[l]) * fg.period(pos[f]);
         rates[f] = @floatCast(std.math.clamp(need, tempo * (1 - max_nudge), tempo * (1 + max_nudge)));
         p.setRate(e, f, rates[f].?);
         return rates;
@@ -500,54 +799,111 @@ pub const Proc = struct {
     }
 
     /// Advances deck `d` by `m` frames into `dry` (varispeed) and `wet`
-    /// (stretched), each zeros when not needed. `follow_rate` overrides the
-    /// pitch fader for the whole chunk.
-    inline fn deck(p: *Proc, comptime d: usize, par: *const Params, m: usize, follow_rate: ?f32, need_dry: bool, need_wet: bool) void {
+    /// (stretched), each zeros when not needed, fading from what it played
+    /// before a jump. `follow_rate` overrides the pitch fader for the whole
+    /// chunk.
+    inline fn deck(p: *Proc, comptime d: u1, par: *const Params, m: usize, follow_rate: ?f32, need_dry: bool, need_wet: bool) void {
         const dry = p.dry[d][0 .. 2 * m];
         const wet = p.wet[d][0 .. 2 * m];
-        const track = if (par.playing[d]) p.tracks[d] else null;
-        const h0 = p.heads[d];
-        var rate: f32 = 1;
-        if (track) |t| {
-            const end = t.frames << fp_shift;
-            for (0..m) |j| {
-                rate = follow_rate orelse 1.0 + p.s_pitch[d].next(par.pitch[d]);
-                const h = p.heads[d];
-                const f = if (need_dry and h < end) p.kernel.read(t.samples, h) else [2]f32{ 0, 0 };
-                dry[2 * j] = f[0];
-                dry[2 * j + 1] = f[1];
-                if (h < end) p.heads[d] +|= @intFromFloat(rate * @as(f32, @floatFromInt(fp_one)));
-            }
-        } else {
-            for (0..m) |_| rate = 1.0 + p.s_pitch[d].next(par.pitch[d]);
+        const t = p.tracks[d] orelse {
+            for (0..m) |_| _ = p.s_pitch[d].next(par.pitch[d]);
             @memset(dry, 0);
-        }
-
-        const t = track orelse {
             @memset(wet, 0);
             p.cursor[d] = null;
+            p.fade[d] = null;
             return;
         };
+        const playing = p.playing[d];
+        if (playing) p.wrap(d, t, m, follow_rate orelse 1 + p.s_pitch[d].current);
+        const end = t.frames << fp_shift;
+        const h0 = p.heads[d];
+        const fade0 = p.fade[d];
+        var fh: ?u64 = if (fade0) |f| f.head else null;
+        const done = if (fade0) |f| f.done else 0;
+
+        var rate: f32 = 1;
+        for (0..m) |j| {
+            rate = follow_rate orelse 1.0 + p.s_pitch[d].next(par.pitch[d]);
+            const step: u64 = @intFromFloat(rate * @as(f32, @floatFromInt(fp_one)));
+            var y: [2]f32 = .{ 0, 0 };
+            const h = p.heads[d];
+            if (playing and h < end) {
+                if (need_dry) y = p.kernel.read(t.samples, h);
+                p.heads[d] +|= step;
+            }
+            if (fade0 != null) {
+                var o: [2]f32 = .{ 0, 0 };
+                if (fh) |*x| if (x.* < end) {
+                    if (need_dry) o = p.kernel.read(t.samples, x.*);
+                    x.* +|= step;
+                };
+                const g = p.share(done + j);
+                y = .{ o[0] + (y[0] - o[0]) * g, o[1] + (y[1] - o[1]) * g };
+            }
+            dry[2 * j] = y[0];
+            dry[2 * j + 1] = y[1];
+        }
+
         if (!need_wet) {
             @memset(wet, 0);
             p.cursor[d] = null;
-            return;
+            if (p.fade[d]) |*f| f.cursor = null;
+        } else {
+            const r: f64 = rate;
+            if (playing) p.stretchOne(d, p.cur[d], t, h0, p.heads[d], &p.cursor[d], wet, m, r) else {
+                @memset(wet, 0);
+                p.cursor[d] = null;
+            }
+            if (p.fade[d]) |*f| {
+                const old = p.fade_wet[0 .. 2 * m];
+                if (fade0.?.head) |start| p.stretchOne(d, 1 - p.cur[d], t, start, fh.?, &f.cursor, old, m, r) else @memset(old, 0);
+                for (0..m) |j| {
+                    const g = p.share(done + j);
+                    for (0..2) |c| wet[2 * j + c] = old[2 * j + c] + (wet[2 * j + c] - old[2 * j + c]) * g;
+                }
+            }
         }
-        const s = &p.stretch[d];
-        const r: f64 = rate;
-        const cursor = p.cursor[d] orelse s.restart(t.samples, frameOf(h0), r);
+        if (p.fade[d]) |*f| {
+            f.head = fh;
+            f.done += m;
+            if (f.done >= p.fade_len) p.fade[d] = null;
+        }
+    }
+
+    /// Stretcher `which` of deck `d`, playing from `from` to `to` (fixed
+    /// point), into `m` frames of `out`.
+    fn stretchOne(p: *Proc, d: u1, which: u1, t: *const Track, from: u64, to: u64, cursor: *?i64, out: []f32, m: usize, r: f64) void {
+        const s = &p.stretch[d][which];
+        const c = cursor.* orelse s.restart(t.samples, frameOf(from), r);
         // Fed ahead of the playhead by the stretcher's latency, so its output
         // lines up with the varispeed path.
-        const target: i64 = @intFromFloat(@floor(frameOf(p.heads[d])) + @round(s.lead(r)));
-        const n: usize = @intCast(@max(0, target - cursor));
-        s.process(.{ .samples = t.samples, .start = cursor }, n, wet, m);
-        p.cursor[d] = cursor + @as(i64, @intCast(n));
+        const target: i64 = @intFromFloat(@floor(frameOf(to)) + @round(s.lead(r)));
+        const n: usize = @intCast(@max(0, target - c));
+        s.process(.{ .samples = t.samples, .start = c }, n, out, m);
+        cursor.* = c + @as(i64, @intCast(n));
+    }
+
+    /// The new stream's share `k` frames into a fade.
+    inline fn share(p: *const Proc, k: usize) f32 {
+        return if (k < p.fade_len) p.ramp[k] else 1;
     }
 };
 
 /// The most a follower's rate strays from the leader's tempo to close a
 /// phase error.
 const max_nudge = 0.02;
+
+/// Jumps, loops, starts and stops fade across this long.
+const fade_secs = 0.005;
+const max_fade = 1024;
+
+const Fade = struct {
+    /// Where the stream fading out plays; null for silence.
+    head: ?u64,
+    cursor: ?i64,
+    /// Frames of the fade done.
+    done: usize = 0,
+};
 
 const Glide = struct {
     /// The leader's beat where it starts.
@@ -559,6 +915,17 @@ const Glide = struct {
 
 inline fn frameOf(head: u64) f64 {
     return @as(f64, @floatFromInt(head)) / @as(f64, @floatFromInt(fp_one));
+}
+
+/// Near `to`, a whole number of frames from `from`: a deck at rate 1 then
+/// still reads whole frames, as they are, not through the interpolator.
+fn wholeFrames(from: u64, to: u64) u64 {
+    const half = fp_one / 2;
+    return if (to >= from) from + ((to - from + half) >> fp_shift << fp_shift) else from -| ((from - to + half) >> fp_shift << fp_shift);
+}
+
+inline fn fixed(frame: f64) u64 {
+    return @intFromFloat(@max(frame, 0) * @as(f64, @floatFromInt(fp_one)));
 }
 
 /// A stereo frame into an output frame of any channel count.
@@ -883,4 +1250,174 @@ test "a handover glides to the follower's tempo and hands it the lead" {
     const r = try clickFrames(gpa, y, 1);
     defer gpa.free(r);
     for (r[0 .. r.len - 2], r[1 .. r.len - 1], r[2..]) |a, b, c| try std.testing.expect(@abs((c - b) / (b - a) - 1) < 0.0065);
+}
+
+/// Clicks on channel `c` at `beats`, each 0.5 plus 0.03 per beat (mod 16),
+/// so that the beat a click came from can be told.
+fn countingTrack(gpa: Allocator, beats: []const f32, c: usize, secs: f32) !*Track {
+    const t = try clickTrack(gpa, beats, c, secs);
+    for (beats, 0..) |b, k| {
+        const i: usize = @intFromFloat(@round(b * 44100));
+        if (i < t.frames) t.samples[2 * i + c] = 0.5 + 0.03 * @as(f32, @floatFromInt(k % 16));
+    }
+    return t;
+}
+
+/// What a click of 1 on channel `c` comes out as, from the first click in
+/// `y`, which is from beat `k`: the EQ's crossovers spread it a little.
+fn clickScale(gpa: Allocator, y: []const f32, c: usize, k: usize) !f32 {
+    const at = try clickFrames(gpa, y, c);
+    defer gpa.free(at);
+    return @abs(y[2 * @as(usize, @intFromFloat(at[0])) + c]) / (0.5 + 0.03 * @as(f32, @floatFromInt(k % 16)));
+}
+
+/// The beat each click on channel `c` came from, and its frame.
+fn countClicks(gpa: Allocator, y: []const f32, c: usize, scale: f32) !struct { frames: []f64, beats: []usize } {
+    const at = try clickFrames(gpa, y, c);
+    errdefer gpa.free(at);
+    const beats = try gpa.alloc(usize, at.len);
+    for (beats, at) |*b, f| b.* = @intFromFloat(@round(@max(0, (@abs(y[2 * @as(usize, @intFromFloat(f)) + c]) / scale - 0.5) / 0.03)));
+    return .{ .frames = at, .beats = beats };
+}
+
+test "a loop repeats whole beats on time, and its seams do not click" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ false, true }) |kl| {
+        var e: Engine = .init(gpa, std.testing.io);
+        const proc = try Proc.create(gpa, 44100);
+        defer proc.destroy(gpa);
+        defer e.deinit(proc);
+        e.sample_rate.store(44100, .monotonic);
+        var bb: [64]f32 = undefined;
+        try e.load(0, try countingTrack(gpa, steadyBeats(&bb, 0.1, 120), 0, 30));
+        e.decks[0].keylock.store(kl, .monotonic);
+        e.setXfade(0);
+        e.play(0, true);
+        const y0 = try renderSecs(gpa, &e, proc, 2.3);
+        defer gpa.free(y0);
+        // Beat 4 (2.1 s) has just played: the loop is beats 4 and 5.
+        e.loop(0, 2);
+        const y = try renderSecs(gpa, &e, proc, 6);
+        defer gpa.free(y);
+        const k = try countClicks(gpa, y, 0, try clickScale(gpa, y0, 0, 0));
+        defer gpa.free(k.frames);
+        defer gpa.free(k.beats);
+        try std.testing.expect(k.beats.len >= 11);
+        if (!kl) for (k.beats, 0..) |b, i| try std.testing.expectEqual(@as(usize, 5 - i % 2), b);
+        const tol: f64 = if (kl) 20 else 1;
+        for (k.frames[1..], k.frames[0 .. k.frames.len - 1]) |b, a| try std.testing.expect(@abs(b - a - 22050) <= tol);
+    }
+
+    // A tone whose cycles do not fit the loop: the seam is smooth.
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    e.sample_rate.store(44100, .monotonic);
+    var bb: [64]f32 = undefined;
+    const t = try clickTrack(gpa, steadyBeats(&bb, 0.1, 120), 0, 30);
+    // 115.5 cycles a beat: the seam turns it upside down.
+    const w = 2 * std.math.pi * 231.0 / 44100.0;
+    for (0..t.frames) |i| {
+        const v: f32 = @floatCast(0.5 * @sin(w * @as(f64, @floatFromInt(i))));
+        t.samples[2 * i] = v;
+        t.samples[2 * i + 1] = v;
+    }
+    try e.load(0, t);
+    e.play(0, true);
+    const y0 = try renderSecs(gpa, &e, proc, 0.3);
+    defer gpa.free(y0);
+    e.loop(0, 1);
+    const y = try renderSecs(gpa, &e, proc, 3);
+    defer gpa.free(y);
+    var worst: f32 = 0;
+    for (y[2..], y[0 .. y.len - 2]) |b, a| worst = @max(worst, @abs(b - a));
+    // Gain 0.8 and master 0.9 on the tone's own largest step.
+    try std.testing.expect(worst < 1.3 * 0.8 * 0.9 * @cos(std.math.pi / 4.0) * 0.5 * w);
+    try std.testing.expect(e.decks[0].frame() < 0.6 * 44100);
+}
+
+test "the cue button, and hot cues that keep the beat" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    e.sample_rate.store(44100, .monotonic);
+    var bb: [64]f32 = undefined;
+    const t = try countingTrack(gpa, steadyBeats(&bb, 0.1, 120), 0, 30);
+    try e.load(0, t);
+    e.setXfade(0);
+    var buf: [2 * 256]f32 = undefined;
+
+    // Stopped off the cue point: it moves to the nearest beat, beat 3.
+    e.seekSecs(0, 1.55);
+    e.cue(0, true);
+    e.cue(0, false);
+    proc.render(&e, &buf, 2);
+    try std.testing.expectEqual(@as(u64, 1.6 * 44100), t.marks.cue.load(.monotonic) >> fp_shift);
+    try std.testing.expectEqual(@as(u64, 1.6 * 44100), e.decks[0].frame());
+    // Held, it plays; let go, it goes back.
+    e.cue(0, true);
+    const held = try renderSecs(gpa, &e, proc, 1.2);
+    defer gpa.free(held);
+    try std.testing.expect(e.decks[0].playing.load(.monotonic));
+    e.cue(0, false);
+    proc.render(&e, &buf, 2);
+    try std.testing.expect(!e.decks[0].playing.load(.monotonic));
+    try std.testing.expectEqual(@as(u64, 1.6 * 44100), e.decks[0].frame());
+
+    // Hot cue 1 at beat 3, played from beat 9 a little after the beat:
+    // beat 3 comes in where beat 10 would have.
+    e.hotCue(0, 0, false);
+    e.seekSecs(0, 4.5);
+    e.play(0, true);
+    const y0 = try renderSecs(gpa, &e, proc, 0.12);
+    defer gpa.free(y0);
+    e.hotCue(0, 0, false);
+    const y = try renderSecs(gpa, &e, proc, 2);
+    defer gpa.free(y);
+    const k = try countClicks(gpa, y, 0, try clickScale(gpa, y0, 0, 9));
+    defer gpa.free(k.frames);
+    defer gpa.free(k.beats);
+    try std.testing.expectEqualSlices(usize, &.{ 4, 5, 6, 7 }, k.beats);
+    const first = 0.5 * 44100 - 0.12 * 44100 + 0.1 * 44100;
+    for (k.frames, 0..) |f, i| try std.testing.expect(@abs(f - first - 22050 * @as(f64, @floatFromInt(i))) <= 1);
+}
+
+test "a synced deck loops in time, and a leader's short loop does not drag it" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    e.sample_rate.store(44100, .monotonic);
+    var ba: [64]f32 = undefined;
+    var bb: [64]f32 = undefined;
+    try e.load(0, try clickTrack(gpa, steadyBeats(&ba, 0.1, 120), 0, 30));
+    try e.load(1, try clickTrack(gpa, steadyBeats(&bb, 0.3, 126), 1, 30));
+    e.play(0, true);
+    e.setSync(1, true);
+    e.play(1, true);
+    const y0 = try renderSecs(gpa, &e, proc, 2);
+    defer gpa.free(y0);
+    e.loop(1, 1);
+    const y1 = try renderSecs(gpa, &e, proc, 5);
+    defer gpa.free(y1);
+    try std.testing.expect(try worstOffset(gpa, y1, 0) <= 2);
+
+    // A's half-beat loop: B goes on at A's tempo, on the beats A would play.
+    e.reloop(1);
+    e.loop(0, 0.5);
+    const y2 = try renderSecs(gpa, &e, proc, 4);
+    defer gpa.free(y2);
+    const r = try clickFrames(gpa, y2, 1);
+    defer gpa.free(r);
+    try std.testing.expect(r.len >= 6);
+    for (r[1..], r[0 .. r.len - 1]) |b, a| try std.testing.expect(@abs(b - a - 22050) <= 2);
+    // Out of it, A is lined up again.
+    e.reloop(0);
+    const y3 = try renderSecs(gpa, &e, proc, 4);
+    defer gpa.free(y3);
+    try std.testing.expect(try worstOffset(gpa, y3, 4410) <= 2);
 }

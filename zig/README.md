@@ -79,6 +79,26 @@ Differences from the Rust engine:
   most 0.63% a beat for 6.7% over 16), then hands the follower the lead at
   its own tempo, so a set does not stay at the first track's tempo. With
   key lock the glide does not move the pitch.
+- Cue points and loops are new (commands `cue`, `hotcue`, `hotcue_clear`,
+  `loop`, `loop_in`, `loop_out`, `reloop`, `quantize`). The cue button works
+  as on a CDJ: playing, back to the cue and stop; stopped, set it (on the
+  nearest beat), or play while held. The cue starts on the track's first
+  sound. Eight hot cues; auto loops of any number of beats from the beat
+  (or part of one) just played; manual loops, whole beats from the loop in
+  with quantize. A quantized jump lands as far into its beat as the deck
+  was, so the beat goes on, and moves by whole frames, so a deck at rate 1
+  still plays its samples as they are.
+- Jumps, loop seams, starts and stops fade across 5 ms, also under key lock
+  (a second stretcher per deck takes the new stream). A loop fades before
+  its end, so the beat at its start plays whole; at a seam that turns a
+  tone upside down, no step is larger than the tone's own. Rolling a
+  key-locked deck from 1/2 to 1/8 beat costs about 150 ns a frame instead
+  of 68 (a stretcher restart each time round); the slowest 256-frame chunk
+  takes 0.45 ms.
+- Sync counts the beats a deck's loops took it back: a synced deck loops on
+  the leader's beats, and a leader's loop of part of a beat does not drag
+  the follower, which plays on where the leader's beats would be; out of
+  the loop the leader lines up again.
 - Tempo, beats and key are new (below).
 
 The port was first checked bit-identical to the Rust engine. It now uses
