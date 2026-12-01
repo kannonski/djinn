@@ -72,6 +72,7 @@ extern fn mlx_fft_irfft(r: *Array, a: Array, n: c_int, axis: c_int, norm: c_int,
 extern fn mlx_matmul(r: *Array, a: Array, b: Array, s: Stream) c_int;
 extern fn mlx_sqrt(r: *Array, a: Array, s: Stream) c_int;
 extern fn mlx_log1p(r: *Array, a: Array, s: Stream) c_int;
+extern fn mlx_broadcast_to(r: *Array, a: Array, shape: [*]const c_int, n: usize, s: Stream) c_int;
 extern fn mlx_fast_rms_norm(r: *Array, x: Array, w: Array, eps: f32, s: Stream) c_int;
 const OptionalFloat = extern struct { value: f32, has_value: bool };
 extern fn mlx_fast_rope(r: *Array, x: Array, dims: c_int, traditional: bool, base: OptionalFloat, scale: f32, offset: c_int, freqs: Array, s: Stream) c_int;
@@ -309,6 +310,9 @@ pub const Ctx = struct {
     /// A row-major copy of a view.
     pub fn contiguous(ctx: *Ctx, a: Array) Error!Array {
         return ctx.op(mlx_contiguous, .{ a, false });
+    }
+    pub fn broadcastTo(ctx: *Ctx, a: Array, sh: []const c_int) Error!Array {
+        return ctx.op(mlx_broadcast_to, .{ a, sh.ptr, sh.len });
     }
     pub fn mean(ctx: *Ctx, a: Array, axes: []const c_int) Error!Array {
         return ctx.op(mlx_mean_axes, .{ a, axes.ptr, axes.len, true });

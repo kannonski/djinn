@@ -1,15 +1,16 @@
 //! Control plane for the phone on std.http, same protocol as the Rust engine
 //! (crates/engine/src/control.rs) so web/ works unchanged:
 //!
-//!   GET  /ws            WebSocket: commands in, state out at 10 Hz
+//!   GET  /ws            WebSocket: commands in, state out at 30 Hz
 //!   POST /upload/:deck  multipart file → decode, analyse, load
 //!   GET  /track/:deck   the loaded track's analysis, waveform included
 //!   GET  /api/status    one state message
 //!   GET  /api/devices   output devices and the open one
 //!   POST /api/device    {"device": name} → switch output
-//!   GET  /api/library   the library: cursor, and each track's name, bpm, key
+//!   GET  /api/library   the library: cursor, and each track's name, bpm, key, styles
 //!   POST /api/library?i=N[&deck=a|b]  → cursor to N, loaded onto the deck
 //!   POST /api/library/view  "3,1,2": the rows a page shows, which the browse knobs walk
+//!   GET  /api/library/like?i=N  how alike each track sounds to track N, -1 to 1 (null: not known yet)
 //!   GET  /*             the web app, embedded at build time
 
 const std = @import("std");
@@ -104,6 +105,7 @@ pub const Server = struct {
     /// Accepts connections until canceled; each runs as its own task.
     pub fn serve(s: *Server, address: Io.net.IpAddress) !void {
         if (s.marks_dir != null) s.tasks.concurrent(s.io, keepMarks, .{s}) catch log.warn("marks are not kept: no thread", .{});
+        s.tasks.concurrent(s.io, freeRetired, .{s}) catch log.warn("replaced tracks are freed only on the next command: no thread", .{});
         var listener = try address.listen(s.io, .{ .reuse_address = true });
         defer listener.deinit(s.io);
         while (true) {
@@ -147,6 +149,7 @@ pub const Server = struct {
         if (get and eql(path, "/api/library")) return s.libraryList(req);
         if (post and eql(path, "/api/library")) return s.libraryPick(req, target[path.len..]);
         if (post and eql(path, "/api/library/view")) return s.libraryView(req);
+        if (get and eql(path, "/api/library/like")) return s.libraryLike(req, target[path.len..]);
         if (get and std.mem.startsWith(u8, path, "/track/")) return s.track(req, deckOf(path["/track/".len..]) orelse return badDeck(req));
         if (post and std.mem.startsWith(u8, path, "/upload/")) return s.upload(req, deckOf(path["/upload/".len..]) orelse return badDeck(req));
         if (get or req.head.method == .HEAD) return s.file(req, if (path.len <= 1) "index.html" else path[1..]);
@@ -178,7 +181,7 @@ pub const Server = struct {
                 return;
             };
             ws.writeMessage(w.buffered(), .text) catch return;
-            try s.io.sleep(.fromMilliseconds(100), .awake);
+            try s.io.sleep(.fromMilliseconds(33), .awake);
         }
     }
 
@@ -398,6 +401,15 @@ pub const Server = struct {
 
     // Marks
 
+    /// The engine frees the tracks the audio thread let go of only when sent
+    /// a command; after a load nothing may follow (330 MB held after six).
+    fn freeRetired(s: *Server) void {
+        while (true) {
+            s.io.sleep(.fromMilliseconds(250), .awake) catch return;
+            s.engine.collect();
+        }
+    }
+
     fn keepMarks(s: *Server) void {
         while (true) {
             s.io.sleep(.fromMilliseconds(500), .awake) catch return;
@@ -444,6 +456,8 @@ pub const Server = struct {
         loaded: bool,
         name: []const u8,
         position_secs: f32,
+        /// How fast the position moves, for a display to move it on.
+        rate: f32,
         duration_secs: f32,
         bpm: f32,
         key: []const u8,
@@ -493,6 +507,7 @@ pub const Server = struct {
                 .loaded = t != null,
                 .name = if (t) |x| x.name else "",
                 .position_secs = e.positionSecs(d),
+                .rate = k.rate.load(.monotonic),
                 .duration_secs = if (t) |x| x.durationSecs() else 0,
                 .bpm = if (t) |x| x.analysis.bpm else 0,
                 .key = if (t) |x| try std.fmt.bufPrint(key_buf, "{s} {s}", .{ x.analysis.key.tonic, x.analysis.key.mode }) else "",
@@ -515,11 +530,11 @@ pub const Server = struct {
             .quantize = e.quantize.load(.monotonic),
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
             .decks = .{ .a = decks[0], .b = decks[1] },
-            .library = if (s.library) |l| @as(?LibraryMsg, .{ .cursor = l.cursor.load(.monotonic), .analysed = l.analysed.load(.monotonic) }) else null,
+            .library = if (s.library) |l| @as(?LibraryMsg, .{ .cursor = l.cursor.load(.monotonic), .analysed = l.analysed.load(.monotonic), .styled = l.styled.load(.monotonic), .embedded = l.embedded.load(.monotonic) }) else null,
         });
     }
 
-    const LibraryMsg = struct { cursor: usize, analysed: usize };
+    const LibraryMsg = struct { cursor: usize, analysed: usize, styled: usize, embedded: usize };
 
     fn markSecs(t: ?*const djinn.engine.Track, mark: ?*const std.atomic.Value(u64)) ?f32 {
         const v = (mark orelse return null).load(.monotonic);
@@ -546,6 +561,8 @@ pub const Server = struct {
         try js.write(lib.cursor.load(.monotonic));
         try js.objectField("analysed");
         try js.write(lib.analysed.load(.monotonic));
+        try js.objectField("styled");
+        try js.write(lib.styled.load(.monotonic));
         try js.objectField("tracks");
         try js.beginArray();
         for (lib.meta, 0..) |*m, i| {
@@ -555,6 +572,7 @@ pub const Server = struct {
             try js.print("{d:.1}", .{if (ready) m.bpm else 0});
             try js.write(if (ready) Library.trim(&m.camelot) else "");
             try js.write(if (ready) Library.trim(&m.key) else "");
+            try js.write(m.styles() orelse "");
             try js.endArray();
         }
         try js.endArray();
@@ -574,6 +592,23 @@ pub const Server = struct {
             s.loadFile(d, lib.paths[i]);
         }
         try text(req, .ok, "ok");
+    }
+
+    fn libraryLike(s: *Server, req: *Request, query: []const u8) !void {
+        const lib = s.library orelse return text(req, .not_found, "no library");
+        const i = std.fmt.parseInt(usize, queryParam(query, "i") orelse return text(req, .bad_request, "i?"), 10) catch return text(req, .bad_request, "i?");
+        if (i >= lib.paths.len) return text(req, .bad_request, "no such track");
+        const like = try lib.like(s.gpa, i) orelse return text(req, .not_found, "not classified yet");
+        defer s.gpa.free(like);
+        var out: Io.Writer.Allocating = .init(s.gpa);
+        defer out.deinit();
+        try out.writer.print("{{\"i\":{d},\"like\":[", .{i});
+        for (like, 0..) |x, j| {
+            if (j > 0) try out.writer.writeByte(',');
+            if (std.math.isNan(x)) try out.writer.writeAll("null") else try out.writer.print("{d:.3}", .{x});
+        }
+        try out.writer.writeAll("]}");
+        try respondJson(req, out.written());
     }
 
     fn libraryView(s: *Server, req: *Request) !void {

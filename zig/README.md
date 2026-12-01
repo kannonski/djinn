@@ -162,8 +162,10 @@ Zig's own math and the changes above, so outputs differ in the last bits
   rest from malloc: macOS malloc keeps freed large blocks resident and no
   call hands them back. After analysing a 314-track library with no track
   loaded it held 3.4 GB (now 25 MB); after seven loads with stems, 4.9 GB
-  for two decks (now 0.9 GB, with 16-bit stems). Loads take as long,
-  analyses agree. The library's analysis mixes each track down in place and
+  for two decks (now 0.57 GB, what the two tracks and their 16-bit stems
+  take). Loads take as long, analyses agree. The tracks the audio thread
+  lets go of are freed within 250 ms; they waited for the engine's next
+  command, 330 MB of them after a run of loads. The library's analysis mixes each track down in place and
   hands back the rest before analysing it: peak 1.4 GB, 2 tracks at a time.
 
 Not ported yet: mDNS (the host prints `<hostname>.local`, which macOS and
@@ -174,14 +176,21 @@ Avahi already answer), WASM build.
 The host lists the audio files under `--library DIR` (default `~/Music`) and
 works out each one's tempo and key in the background, two at a time, keeping
 them in `~/.cache/djinn/library.tsv`: 314 tracks took about 80 s, later starts
-read the file. The web page shows the list under the two decks (its mixer is
-hidden for now): filter by words or a Camelot key such as `8a`, sort by a
-column, click a row to select it or A/B to load it (refused while that deck
-plays). Against the deck playing, a tempo within 3% shows green and within 8%
-yellow, half and double time included, and a compatible key green. The list's
-tempo is the analysis'; a loaded deck's comes from djinn-beats and can differ
-by a few tenths. `GET /api/library`, `POST /api/library?i=N[&deck=a|b]`, and
-`POST /api/library/view` with the rows the page shows, in its order.
+read the file. Meanwhile djinn-styles (below) gives each its styles, kept in
+`~/.cache/djinn/styles.tsv`. The web page shows the list under the two decks
+(its mixer is hidden for now): filter by words, a Camelot key such as `8a` or
+a style, sort by a column, click a row to select it or A/B to load it
+(refused while that deck plays). Against the deck playing, a tempo within 3%
+shows green and within 8% yellow, half and double time included, and a
+compatible key green. Up to three style chips a track, scored 0.2 or more,
+solid from 0.6, lighter from 0.4, outlined below; green when the deck playing
+has that style too; a click on one lists that style's tracks. The list's tempo
+is the analysis'; a loaded deck's comes from djinn-beats and can differ by a
+few tenths. Under each deck, up to five tracks that sound most like its
+track and mix with it (tempo within 8%, a compatible key), with how alike
+they sound in bars; a click loads one on the other deck. `GET /api/library`,
+`POST /api/library?i=N[&deck=a|b]`, `POST /api/library/view` with the rows
+the page shows, in its order, and `GET /api/library/like?i=N`.
 
 ## Controller mode (macOS)
 
@@ -352,3 +361,45 @@ djinn-beats --out-dir DIR track.mp3 …  # DIR/<name>.beats (--out FILE for one 
   was trained without GTZAN.
 - M5 Pro, 6.5-minute track: about 0.65 s, decoding excluded. `small0.ckpt`
   (2 M parameters instead of 20 M) also loads: 0.882 / 0.766 / 83%.
+
+## Styles (macOS)
+
+`djinn-styles` scores 519 Discogs styles ("Electronic---Dub Techno") with
+MAEST (Alonso-Jiménez et al. 2023, MTG) on the GPU through MLX
+(`zig/stems/maest.zig`), reading the authors' Hugging Face export as is
+(`zig/stems/safetensors.zig`). A track's styles are each style's sigmoid
+averaged over its 30 s windows, at most 16 spread over it. The host runs it
+over the library in the background, 64 tracks a run so the weights load once.
+
+```sh
+for f in config.json model.safetensors; do
+  curl -fL --create-dirs -o ~/.cache/djinn/maest-519l/$f \
+    https://huggingface.co/mtg-upf/discogs-maest-30s-pw-129e-519l/resolve/main/$f
+done                                   # 348 MB
+zig build styles                       # zig-out/bin/djinn-styles
+djinn-styles track.mp3 ...             # path, Category---Style:score;… (top 5), ms
+djinn-styles --embed track.mp3 ...     # also its embedding, base64 float16
+```
+
+- Same front end as the authors' feature extractor (16 kHz, 96 Slaney mel
+  bands, log10(1 + 10⁴ x), their normalization) and transformers' AST. With
+  `MLX_ENABLE_TF32=0` the spectrograms match transformers' within 2e-5 and
+  the logits within 4e-5 on the same 16 kHz audio. TF32, MLX's default on
+  M5, moves logits by up to 0.07 (a score by under 0.02) and halves the
+  time; that default is kept.
+- M5 Pro: about 50 ms a window, decoding excluded (0.7 s for a 7-minute
+  track); the 314-track library in about 3.5 min, decoding included.
+- On 50 tracks of the library, against their genre tags: for 27 of the 35
+  tags more precise than "Electronic", the top three styles include the tag
+  or its Discogs name (House, Acid, Psy-Trance for "Psychedelic", Future Jazz
+  for "Nu-Jazz"), judged by hand; the misses are neighbours (Techno for a
+  "Techhouse" tag). Across the 314: Minimal first on 52, Techno 42, House 30,
+  Experimental 25, Electro 23.
+- Tracks that sound alike: the embedding the authors give for other tasks
+  (after the seventh of 12 layers, CLS and distillation tokens and the
+  patches' mean, 2304 values, averaged over the windows), kept as float16
+  with the styles; likeness is the cosine with each dimension standardized
+  over the library (12 ms for 314 tracks). Measured by how many of a track's
+  five nearest come from its own release (chance 0.056): 0.50 for this, 0.47
+  for the last layer's patch mean, 0.45 for the classifier's input, 0.35 for
+  the 519 style scores; 0.499 from djinn-styles, as from transformers.

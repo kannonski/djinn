@@ -16,8 +16,10 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = djinn })).step);
-    // The checkpoint reader is plain Zig; the rest of zig/stems needs MLX.
+    // The weight readers and MAEST's windows are plain Zig; the rest of zig/stems needs MLX.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/torch.zig"), .target = target }) })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/safetensors.zig"), .target = target }) })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/maest.zig"), .target = target }) })).step);
 
     // Always ReleaseFast, whatever -Doptimize says.
     const fast = b.createModule(.{
@@ -93,6 +95,17 @@ pub fn build(b: *std.Build) void {
         beats_mod.linkSystemLibrary("mlxc", .{});
         const beats = b.addExecutable(.{ .name = "djinn-beats", .root_module = beats_mod });
         b.step("beats", "Build djinn-beats, Beat This! on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(beats, .{}).step);
+        const styles_mod = b.createModule(.{
+            .root_source_file = b.path("zig/stems/styles.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{ .name = "djinn", .module = fast }},
+            .link_libc = true,
+        });
+        styles_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
+        styles_mod.linkSystemLibrary("mlxc", .{});
+        const styles = b.addExecutable(.{ .name = "djinn-styles", .root_module = styles_mod });
+        b.step("styles", "Build djinn-styles, MAEST music styles on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(styles, .{}).step);
     }
 }
 

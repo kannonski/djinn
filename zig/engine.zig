@@ -166,6 +166,9 @@ pub const Deck = struct {
     // Published by audio
     playing: std.atomic.Value(bool) = .init(false),
     playhead: std.atomic.Value(u64) = .init(0),
+    /// How fast the playhead moved over the last callback, for a display to
+    /// move it on between reads.
+    rate: F32 = .init(0),
 
     pub fn setGain(d: *Deck, g: f32) void {
         d.gain.store(mixer.clamp(g, 0, 1), .monotonic);
@@ -867,6 +870,7 @@ pub const Proc = struct {
         for (&p.vin, &e.decks) |*v, *k| v.* = k.vinyl.on.load(.monotonic);
         const now: i64 = if (p.test_now) |c| c else if (p.vin[0] or p.vin[1]) @intCast(std.Io.Timestamp.now(e.io, .awake).toNanoseconds()) else 0;
         p.apply(e);
+        const from = p.heads;
         var par = Params.read(e, p.playing);
         for (p.vin, &par.keylock) |v, *k| if (v) {
             k.* = false;
@@ -950,6 +954,10 @@ pub const Proc = struct {
             }
             e.decks[d].playhead.store(p.heads[d], .monotonic);
             e.decks[d].playing.store(p.playing[d], .monotonic);
+            const moved = (@as(f64, @floatFromInt(p.heads[d])) - @as(f64, @floatFromInt(from[d]))) /
+                @as(f64, @floatFromInt(fp_one)) / @as(f64, @floatFromInt(@max(frames, 1)));
+            // A loop or a cue jumps; that is not a rate.
+            if (@abs(moved) < 8) e.decks[d].rate.store(@floatCast(moved), .monotonic);
             e.meters[d].bump(@max(peaks[2 * d], peaks[2 * d + 1]));
         }
         e.meters[2].bump(if (split) @reduce(.Max, deck_peak) else master_peak);
@@ -1492,6 +1500,24 @@ fn testSine(gpa: Allocator, e: *Engine, comptime sr: u32, comptime secs: u32) !*
     }
     e.sample_rate.store(sr, .monotonic);
     return t;
+}
+
+test "a deck publishes the rate its playhead moves at" {
+    const gpa = std.testing.allocator;
+    const sr = 48000;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, sr);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try e.load(0, try testSine(gpa, &e, sr, 4));
+    var buf: [480 * 2]f32 = undefined;
+    e.decks[0].setPitch(0.04);
+    e.play(0, true);
+    for (0..50) |_| proc.render(&e, &buf, 2);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.04), e.decks[0].rate.load(.monotonic), 1e-4);
+    e.play(0, false);
+    for (0..10) |_| proc.render(&e, &buf, 2);
+    try std.testing.expectEqual(@as(f32, 0), e.decks[0].rate.load(.monotonic));
 }
 
 test "a record stopped at the cue point: its bounce back is not followed, CUE plays from the cue" {

@@ -133,7 +133,10 @@ pub fn main(init: std.process.Init) !void {
             std.log.info("library: {d} tracks in {s}", .{ l.paths.len, p });
             controller.library = l;
             server.library = l;
-            if (init.environ_map.get("HOME")) |h| l.analyse(gpa, io, try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn/library.tsv" }));
+            if (init.environ_map.get("HOME")) |h| {
+                l.analyse(gpa, io, try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn/library.tsv" }));
+                l.classify(gpa, io, try sibling(init, "djinn-styles"), try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn/styles.tsv" }));
+            }
         }
     }
     if (rane) {
