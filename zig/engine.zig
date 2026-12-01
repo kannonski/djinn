@@ -169,6 +169,9 @@ pub const Deck = struct {
     /// How fast the playhead moved over the last callback, for a display to
     /// move it on between reads.
     rate: F32 = .init(0),
+    /// Frames before the track's start (< 0) or past its end where a record
+    /// has taken the deck (Proc.over).
+    outside: F32 = .init(0),
 
     pub fn setGain(d: *Deck, g: f32) void {
         d.gain.store(mixer.clamp(g, 0, 1), .monotonic);
@@ -433,7 +436,7 @@ pub const Engine = struct {
         p.apply(e);
         const next = try Proc.create(e.gpa, sample_rate);
         errdefer next.destroy(e.gpa);
-        for (p.tracks, &p.heads) |maybe, *head| if (maybe) |t| if (t.sample_rate != sample_rate) {
+        for (p.tracks, &p.heads, &p.over) |maybe, *head, *over| if (maybe) |t| if (t.sample_rate != sample_rate) {
             const samples = try resample.resampleStereo(e.gpa, e.io, t.samples, t.sample_rate, sample_rate);
             if (t.stems.load(.monotonic)) |st| for (&st.parts) |*x| {
                 const y = try resampleStem(e.gpa, e.io, x.*, t.sample_rate, sample_rate, samples.len);
@@ -446,11 +449,13 @@ pub const Engine = struct {
             t.frames = samples.len / 2;
             t.sample_rate = sample_rate;
             head.* = @min(@as(u64, @intFromFloat(@as(f64, @floatFromInt(head.*)) * ratio)), t.frames << fp_shift);
+            over.* *= ratio;
             t.grid.rescale(ratio);
             t.marks.rescale(ratio);
         };
         next.tracks = p.tracks;
         next.heads = p.heads;
+        next.over = p.over;
         next.playing = p.playing;
         next.unrolled = p.unrolled;
         e.sample_rate.store(sample_rate, .monotonic);
@@ -461,7 +466,8 @@ pub const Engine = struct {
     /// Caller holds `lock`.
     pub fn positionSecs(e: *const Engine, deck: u1) f32 {
         const t = e.loaded[deck] orelse return 0;
-        return @as(f32, @floatFromInt(e.decks[deck].frame())) / @as(f32, @floatFromInt(t.sample_rate));
+        const k = &e.decks[deck];
+        return (@as(f32, @floatFromInt(k.frame())) + k.outside.load(.monotonic)) / @as(f32, @floatFromInt(t.sample_rate));
     }
 };
 
@@ -527,6 +533,10 @@ pub const Proc = struct {
     s_master: mixer.Smoother(f32),
     tracks: [2]?*Track = .{ null, null },
     heads: [2]u64 = .{ 0, 0 },
+    /// Frames a record has taken the deck before its track's start (< 0,
+    /// `heads` 0) or past its end (> 0, `heads` the end): it plays silence
+    /// there and comes back in where the record does.
+    over: [2]f64 = .{ 0, 0 },
     playing: [2]bool = .{ false, false },
     kernel: interp.Kernel,
     /// Key lock: time-stretched instead of varispeed. Two per deck: a jump
@@ -636,6 +646,7 @@ pub const Proc = struct {
                 }
                 p.tracks[c.deck] = c.track;
                 p.heads[c.deck] = if (c.track) |t| t.marks.cue.load(.monotonic) else 0;
+                p.over[c.deck] = 0;
                 p.cursor[c.deck] = null;
                 // It played the track being retired.
                 p.fade[c.deck] = null;
@@ -678,9 +689,45 @@ pub const Proc = struct {
         return p.playing[d] or p.vin[d];
     }
 
+    /// Where deck `d` plays, in frames, before 0 or past its track's end
+    /// when a record took it there.
+    inline fn place(p: *const Proc, d: u1) f64 {
+        return frameOf(p.heads[d]) + p.over[d];
+    }
+
+    /// Moves deck `d` by `rate` frames as its record does: on past either
+    /// end of its track into silence, and back in where the record comes back.
+    fn spin(p: *Proc, d: u1, rate: f32, end: u64) void {
+        const r: f64 = rate;
+        const o = p.over[d];
+        if (o < 0) {
+            const n = o + r;
+            if (n < 0) p.over[d] = n else {
+                p.over[d] = 0;
+                p.heads[d] = fixed(n);
+            }
+        } else if (o > 0) {
+            const n = o + r;
+            if (n > 0) p.over[d] = n else {
+                p.over[d] = 0;
+                p.heads[d] = end -| fixed(-n);
+            }
+        } else {
+            const to = frameOf(p.heads[d]) + r;
+            const e = frameOf(end);
+            if (to < 0) {
+                p.heads[d] = 0;
+                p.over[d] = to;
+            } else if (to > e) {
+                p.heads[d] = end;
+                p.over[d] = to - e;
+            } else p.heads[d] = advance(p.heads[d], rate);
+        }
+    }
+
     /// What the deck plays now starts fading out, on its own stretcher.
     fn fadeOut(p: *Proc, d: u1) void {
-        p.fade[d] = .{ .head = p.heads[d], .cursor = p.cursor[d] };
+        p.fade[d] = .{ .head = if (p.over[d] == 0) p.heads[d] else null, .cursor = p.cursor[d] };
         p.cur[d] ^= 1;
     }
 
@@ -692,6 +739,7 @@ pub const Proc = struct {
             if (!fresh) p.fadeOut(d);
         }
         p.heads[d] = to;
+        p.over[d] = 0;
         p.cursor[d] = null;
     }
 
@@ -852,7 +900,7 @@ pub const Proc = struct {
     /// done before the loop's end: the beat at its start then plays whole.
     fn wrap(p: *Proc, d: u1, t: *Track, m: usize, rate: f32) void {
         const mk = &t.marks;
-        if (!mk.looping.load(.monotonic) or p.fade[d] != null) return;
+        if (!mk.looping.load(.monotonic) or p.fade[d] != null or p.over[d] != 0) return;
         const a = mk.loop_in.load(.monotonic);
         const b = mk.loop_out.load(.monotonic);
         const h = p.heads[d];
@@ -870,7 +918,8 @@ pub const Proc = struct {
         for (&p.vin, &e.decks) |*v, *k| v.* = k.vinyl.on.load(.monotonic);
         const now: i64 = if (p.test_now) |c| c else if (p.vin[0] or p.vin[1]) @intCast(std.Io.Timestamp.now(e.io, .awake).toNanoseconds()) else 0;
         p.apply(e);
-        const from = p.heads;
+        var from: [2]f64 = undefined;
+        for (&from, 0..) |*f, d| f.* = p.place(@intCast(d));
         var par = Params.read(e, p.playing);
         for (p.vin, &par.keylock) |v, *k| if (v) {
             k.* = false;
@@ -950,12 +999,13 @@ pub const Proc = struct {
                 if (p.heads[d] >= end) {
                     p.heads[d] = end;
                     p.playing[d] = false;
+                    if (!p.vin[d]) p.over[d] = @min(p.over[d], 0);
                 }
             }
             e.decks[d].playhead.store(p.heads[d], .monotonic);
+            e.decks[d].outside.store(@floatCast(p.over[d]), .monotonic);
             e.decks[d].playing.store(p.playing[d], .monotonic);
-            const moved = (@as(f64, @floatFromInt(p.heads[d])) - @as(f64, @floatFromInt(from[d]))) /
-                @as(f64, @floatFromInt(fp_one)) / @as(f64, @floatFromInt(@max(frames, 1)));
+            const moved = (p.place(@intCast(d)) - from[d]) / @as(f64, @floatFromInt(@max(frames, 1)));
             // A loop or a cue jumps; that is not a rate.
             if (@abs(moved) < 8) e.decks[d].rate.store(@floatCast(moved), .monotonic);
             e.meters[d].bump(@max(peaks[2 * d], peaks[2 * d + 1]));
@@ -967,7 +1017,7 @@ pub const Proc = struct {
     /// for its effects.
     fn clock(p: *Proc, d: u1, m: usize) effects.Clock {
         const t = p.tracks[d] orelse return .{ .frames_per_beat = p.fpb[d] };
-        const f = frameOf(p.heads[d]);
+        const f = p.place(d);
         var beat: f64 = undefined;
         var period: f64 = undefined;
         if (t.grid.ok()) {
@@ -1005,8 +1055,8 @@ pub const Proc = struct {
         // Where each deck is on its grid, and in beats played: counting the
         // beats its loops and jumps took it back.
         var pos: [2]f64 = undefined;
-        pos[f] = fg.at(frameOf(p.heads[f]));
-        pos[l] = lg.at(frameOf(p.heads[l]));
+        pos[f] = fg.at(p.place(f));
+        pos[l] = lg.at(p.place(l));
         var beat: [2]f64 = .{ pos[0] + p.unrolled[0], pos[1] + p.unrolled[1] };
         // A record-driven leader's motor speed: its hands on the record
         // should not take the follower along.
@@ -1062,9 +1112,9 @@ pub const Proc = struct {
         }
         // Where the leader will be, and so the follower should be.
         const mf: f64 = @floatFromInt(m);
-        const l_beats = lg.at(frameOf(p.heads[l]) + mf * lr) - pos[l];
+        const l_beats = lg.at(p.place(l) + mf * lr) - pos[l];
         const f_end = pos[f] - sync.phase(beat[f] - p.ratio * beat[l]) + p.ratio * l_beats;
-        const need = (fg.frameAt(f_end) - frameOf(p.heads[f])) / mf;
+        const need = (fg.frameAt(f_end) - p.place(f)) / mf;
         const tempo = p.ratio * lr / lg.period(pos[l]) * fg.period(pos[f]);
         if (p.vin[f]) {
             const motor = p.ratio * lr * span;
@@ -1205,9 +1255,10 @@ pub const Proc = struct {
             var y: [2]f32 = .{ 0, 0 };
             const h = p.heads[d];
             const coef = if (mix) |*x| x.at(j) else undefined;
-            if (heard and h < end) {
-                if (need_dry) y = if (mix) |*x| p.kernel.readMix(x.track, x.stems, coef, h) else p.kernel.read(t.samples, h);
-                p.heads[d] = advance(h, rate);
+            if (heard) {
+                const inside = p.over[d] == 0 and h < end;
+                if (need_dry and inside) y = if (mix) |*x| p.kernel.readMix(x.track, x.stems, coef, h) else p.kernel.read(t.samples, h);
+                if (turn != null or p.over[d] != 0) p.spin(d, rate, end) else if (inside) p.heads[d] = advance(h, rate);
             }
             if (fade0 != null) {
                 var o: [2]f32 = .{ 0, 0 };
@@ -1231,7 +1282,7 @@ pub const Proc = struct {
         } else {
             const r: f64 = rate;
             const log_decay = @log(@as(f64, p.stem_decay)) / @max(r, 0.01);
-            if (playing) p.stretchOne(d, p.cur[d], t, mix, log_decay, h0, p.heads[d], &p.cursor[d], wet, m, r) else {
+            if (playing and p.over[d] == 0) p.stretchOne(d, p.cur[d], t, mix, log_decay, h0, p.heads[d], &p.cursor[d], wet, m, r) else {
                 @memset(wet, 0);
                 p.cursor[d] = null;
             }
@@ -1480,6 +1531,47 @@ test "a record drives a deck: at the motor's speed, backwards, held still" {
     proc.render(&e, &buf, 4);
     try std.testing.expect(e.decks[0].frame() -% held < 10);
     for (buf) |x| try std.testing.expect(@abs(x) < 1e-3);
+}
+
+test "a record takes a deck before its track's start and past its end, into silence, and back" {
+    const gpa = std.testing.allocator;
+    const sr = 48000;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, sr);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try e.load(0, try testSine(gpa, &e, sr, 1));
+    e.split.store(true, .monotonic);
+    e.seekSecs(0, 0.25);
+    const v = &e.decks[0].vinyl;
+    v.on.store(true, .monotonic);
+
+    var buf: [480 * 4]f32 = undefined;
+    var now: i64 = std.time.ns_per_s;
+    var pos: f64 = 0;
+    // By hand, in 10 ms chunks: back 0.75 s to 0.5 s before the start, on
+    // 2 s to 0.5 s past the end, back 1 s into the track.
+    const moves = [_]struct { n: usize, rate: f64, at: f32, loud: bool }{
+        .{ .n = 75, .rate = -1, .at = -0.5, .loud = false },
+        .{ .n = 200, .rate = 1, .at = 1.5, .loud = false },
+        .{ .n = 100, .rate = -1, .at = 0.5, .loud = true },
+    };
+    for (moves) |mv| {
+        for (0..mv.n) |k| {
+            v.set(.{ .pos = pos, .rate = mv.rate, .at = now, .step = 1.0 / 2000.0 });
+            proc.test_now = now;
+            proc.render(&e, &buf, 4);
+            pos += mv.rate * 0.01;
+            now += 10 * std.time.ns_per_ms;
+            // Halfway on, it plays the track again.
+            if (mv.rate > 0 and k == 100) try std.testing.expectApproxEqAbs(@as(f32, 0.5), e.positionSecs(0), 0.01);
+        }
+        try std.testing.expectApproxEqAbs(mv.at, e.positionSecs(0), 0.01);
+        try std.testing.expectApproxEqAbs(@as(f32, @floatCast(mv.rate)), e.decks[0].rate.load(.monotonic), 0.05);
+        var peak: f32 = 0;
+        for (0..480) |j| peak = @max(peak, @abs(buf[4 * j]));
+        try std.testing.expect(if (mv.loud) peak > 0.4 else peak == 0);
+    }
 }
 
 /// A 1 kHz sine of `secs`, at `sr`, which `e` then runs at.

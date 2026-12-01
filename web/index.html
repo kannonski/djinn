@@ -289,7 +289,7 @@
     const BUILD = '__BUILD__';
     const $ = (id) => document.getElementById(id);
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-    const mmss = (s) => { s = Math.max(0, s | 0); return `${(s / 60) | 0}:${String(s % 60).padStart(2, '0')}`; };
+    const mmss = (s) => { if (s < 0) return '-' + mmss(Math.ceil(-s)); s |= 0; return `${(s / 60) | 0}:${String(s % 60).padStart(2, '0')}`; };
     const DECKS = ['a', 'b'];
     const ACCENT = { a: '#8b5cf6', b: '#fb923c', cue: '#34d399' };
     const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>';
@@ -351,7 +351,9 @@
       const k = S.decks[d];
       if (!k.loaded) return 0;
       const extra = (k.rate || 0) * Math.min(performance.now() - sAt, 250) / 1000;
-      return clamp(k.position_secs + extra, 0, k.duration_secs);
+      // A record can take a deck before its start or past its end.
+      const p = k.position_secs + extra;
+      return k.position_secs > k.duration_secs ? p : Math.min(p, k.duration_secs);
     };
 
     // ═══ websocket ═════════════════════════════════════

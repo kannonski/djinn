@@ -214,6 +214,10 @@ driver: the controller is class compliant (USB audio, 14 in and 10 out at
   does not run across a pause (15 ms off after 0.5 s stopped), so after a gap
   over 4 ms a step's time comes from the host clock; read from the stamp, a
   restarted deck crawled at 0.06x.
+- A record takes its deck before the track's start or past its end into
+  silence, with no limit, and the deck comes back in where the record does
+  (`Proc.over`); the page counts the time before the start as negative. Before,
+  the deck stopped at 0:00, and a deck at the end did not come back at all.
 - The host drives the motors: CC 67 starts, CC 68 stops, CC 106/74 sets the
   speed (14-bit, 8192 = 1x). The motor follows the tempo fader (RANGE cycles
   ±8, 16 and 50%; the pitch bend buttons add ±4% while held), so the deck
