@@ -159,6 +159,62 @@ Zig's own math and the changes above, so outputs differ in the last bits
 Not ported yet: mDNS (the host prints `<hostname>.local`, which macOS and
 Avahi already answer), WASM build.
 
+## Library
+
+The host lists the audio files under `--library DIR` (default `~/Music`) and
+works out each one's tempo and key in the background, two at a time, keeping
+them in `~/.cache/djinn/library.tsv`: 314 tracks took about 80 s, later starts
+read the file. The web page shows the list under the two decks (its mixer is
+hidden for now): filter by words or a Camelot key such as `8a`, sort by a
+column, click a row to select it or A/B to load it (refused while that deck
+plays). Against the deck playing, a tempo within 3% shows green and within 8%
+yellow, half and double time included, and a compatible key green. The list's
+tempo is the analysis'; a loaded deck's comes from djinn-beats and can differ
+by a few tenths. `GET /api/library`, `POST /api/library?i=N[&deck=a|b]`, and
+`POST /api/library/view` with the rows the page shows, in its order.
+
+## Controller mode (macOS)
+
+`djinn --rane`: a Rane ONE MKII plays the decks (`zig/rane.zig`). Its
+protocol is Serato DJ Pro's, read off the wire with MIDI Monitor's spy
+driver: the controller is class compliant (USB audio, 14 in and 10 out at
+48 kHz, plus USB MIDI, no HID), so everything is MIDI, through CoreMIDI
+(`zig/midi.zig`).
+
+- The host takes control with SysEx `F0 00 20 7F 13 F7`, asks for every
+  control's position with `…00…`, sends `…05…` every 250 ms, and leaves with
+  `…04…` then `…14…`. Serato's 26-byte challenge (`…01 02 01 01…`) is its
+  licence check and is not needed.
+- The Rane mixes in hardware: deck A plays on USB outputs 1-2, deck B on 3-4
+  (`Engine.split`), and its EQs, faders and crossfader only report. The
+  output opens with 128-frame periods.
+- Platters: about once a millisecond while one turns, a 7-bit step count (CC
+  6, 3600 steps a turn) and the 14-bit time of the last step (pitch bend, a
+  2.82 MHz clock). `zig/platter.zig` turns them into where the record is and
+  how fast it turns, and the deck follows it (`engine.Vinyl`). The step clock
+  does not run across a pause (15 ms off after 0.5 s stopped), so after a gap
+  over 4 ms a step's time comes from the host clock; read from the stamp, a
+  restarted deck crawled at 0.06x.
+- The host drives the motors: CC 67 starts, CC 68 stops, CC 106/74 sets the
+  speed (14-bit, 8192 = 1x). The motor follows the tempo fader (RANGE cycles
+  ±8, 16 and 50%; the pitch bend buttons add ±4% while held), so the deck
+  plays at the platter's speed over 2000 steps a second (33⅓). LEDs (each
+  control's own note; pads RGB, 2 bits a colour, bit 6 dim) and the BPM
+  display (SysEx `F0 00 00 17 53 …`) come from the host, which does all the
+  blinking.
+- CUE works as on a CDJ; START while CUE is held keeps playing. Stopped on the
+  cue, the motor brakes in about 170 ms and the record then springs back
+  about 40 ms of audio at under 0.1x: the deck follows neither, only a hand
+  (over 0.25x). CUE within 20 ms of the cue point plays from it.
+- SYNC: the follower's motor turns at the leader's rate times the ratio of
+  the two tracks' tempi, and the deck is nudged up to ±2% on top of the
+  record to stay on the leader's beats. A motor set from the local beat grid
+  swung 1.03-1.26x on beat trackers' stray beats.
+- Pads: eight hot cues (SHIFT clears), an auto loop (4 beats to start, halved
+  or doubled by the loop buttons), acapella and instrumental stems.
+- Each deck's browse knob moves the library's cursor through the rows the
+  page shows; pushing it loads that track onto its deck.
+
 ## Analysis
 
 `zig build eval` builds `djinn-eval FILE...`, which prints each file's

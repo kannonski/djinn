@@ -1,0 +1,377 @@
+//! Controller mode: a Rane ONE MKII plays the decks. Its platters move the
+//! tracks like records, its buttons and pads play them, its browse knobs
+//! pick from the library, and its own mixer mixes them: each deck plays on
+//! its own pair of USB outputs (Engine.split). The protocol is Serato DJ
+//! Pro's, read off the wire; see README.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const djinn = @import("djinn");
+const midi = @import("midi.zig");
+const Server = @import("server.zig").Server;
+const Library = @import("library.zig").Library;
+const Engine = djinn.engine.Engine;
+const Platter = djinn.platter.Platter;
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.rane);
+
+/// Its MIDI ports' and its audio device's names contain this.
+pub const name = "Rane ONE";
+
+/// Tempo fader ranges, cycled by RANGE.
+const ranges = [_]f32{ 0.08, 0.16, 0.5 };
+/// What PITCH BEND +/- add to the motor's speed while held.
+const bend = 0.04;
+/// Hot cue colours, Serato's first three then more: 2 bits each of red, green, blue.
+const cue_colours = [8]u8{ 0x30, 0x38, 0x03, 0x3C, 0x0C, 0x33, 0x0F, 0x22 };
+/// The motor's speed command per unit of rate (measured: 8192 ± 2048 is ±0.2).
+const speed_units = 10000.0;
+
+pub const Rane = struct {
+    gpa: Allocator,
+    io: Io,
+    engine: *Engine,
+    server: *Server,
+    library: ?*Library,
+    dev: *midi.Device = undefined,
+    task: ?Io.Future(void) = null,
+    /// Set to hand the Rane back and stop.
+    quit: std.atomic.Value(bool) = .init(false),
+    /// Set by a signal: hand the Rane back, then exit.
+    interrupted: ?*const std.atomic.Value(bool) = null,
+    /// Messages for the controller's thread from CoreMIDI's.
+    inbox: djinn.ring.Ring([3]u8, 1024) = .{},
+    /// The rate each motor turns its platter at, 0 when off (f64 bits): read
+    /// on CoreMIDI's thread.
+    target: [2]std.atomic.Value(u64) = @splat(.init(0)),
+
+    // CoreMIDI's thread
+    platters: [2]Platter = .{ .{}, .{} },
+    count: [2]?u7 = .{ null, null },
+
+    // The controller's thread
+    shift: bool = false,
+    cue_held: [2]bool = .{ false, false },
+    tempo: [2][2]u8 = @splat(.{ 64, 0 }),
+    range: [2]usize = .{ 0, 0 },
+    /// Where each tempo fader puts the pitch.
+    fader: [2]?f32 = .{ null, null },
+    /// The fader moves the pitch; once sync has moved it, not until the
+    /// fader reaches it.
+    caught: [2]bool = .{ true, true },
+    bent: [2]f32 = .{ 0, 0 },
+    loop_beats: [2]f32 = .{ 4, 4 },
+    stems: [2]StemMode = .{ .all, .all },
+    motor: [2]?bool = .{ null, null },
+    speed: [2]?u14 = .{ null, null },
+    /// Last value sent to each channel's notes, -1 for none.
+    leds: [16][128]i16 = @splat(@splat(-1)),
+    display: ?[20]u8 = null,
+    batch: Batch = .{},
+
+    pub fn start(r: *Rane) !void {
+        // Its MIDI goes through CoreMIDI only.
+        if (builtin.os.tag != .macos) return error.Unsupported;
+        r.dev = try midi.Device.open(r.gpa, name, .{ .ctx = r, .on = onMidi });
+        errdefer r.dev.close();
+        for (&r.engine.decks) |*k| k.vinyl.on.store(true, .monotonic);
+        r.engine.split.store(true, .monotonic);
+        r.engine.exact_cues.store(true, .monotonic);
+        r.task = try r.io.concurrent(run, .{r});
+    }
+
+    /// Hands the Rane back: LEDs off, motors stopped, out of host mode.
+    pub fn stop(r: *Rane) void {
+        if (builtin.os.tag != .macos) return;
+        r.quit.store(true, .release);
+        if (r.task) |*t| t.await(r.io);
+        r.task = null;
+        for (&r.engine.decks) |*k| k.vinyl.on.store(false, .monotonic);
+        r.dev.close();
+    }
+
+    fn onMidi(ctx: *anyopaque, msg: []const u8, t: i64) void {
+        const r: *Rane = @ptrCast(@alignCast(ctx));
+        if (msg[0] == 0xF0 or msg.len < 2) return;
+        const kind = msg[0] & 0xF0;
+        const ch = msg[0] & 0x0F;
+        if (ch < 2 and msg.len == 3) {
+            const d: u1 = @intCast(ch);
+            if (kind == 0xB0 and msg[1] == 6) {
+                r.count[d] = @intCast(msg[2]);
+                return;
+            }
+            if (kind == 0xE0) {
+                const c = r.count[d] orelse return;
+                r.count[d] = null;
+                const p = &r.platters[d];
+                p.target = @bitCast(r.target[d].load(.monotonic));
+                r.engine.decks[d].vinyl.set(p.update(c, @intCast(@as(u16, msg[1]) | @as(u16, msg[2]) << 7), t));
+                return;
+            }
+            if (kind == 0xB0 and msg[1] == 69) r.platters[d].nominal = if (msg[2] != 0) 2700 else 2000;
+        }
+        _ = r.inbox.push(.{ msg[0], msg[1], if (msg.len > 2) msg[2] else 0 });
+    }
+
+    fn run(r: *Rane) void {
+        r.hello();
+        var tick: u64 = 0;
+        while (!r.quit.load(.acquire)) : (tick += 1) {
+            if (r.interrupted) |x| if (x.load(.acquire)) {
+                r.goodbye();
+                std.process.exit(130);
+            };
+            while (r.inbox.pop()) |m| r.handle(m);
+            if (tick % 10 == 0) r.update(tick);
+            if (tick % 250 == 0) r.dev.send(&.{ 0xF0, 0x00, 0x20, 0x7F, 0x05, 0xF7 });
+            r.io.sleep(.fromMilliseconds(1), .awake) catch break;
+        }
+        r.goodbye();
+    }
+
+    fn hello(r: *Rane) void {
+        r.dev.send(&.{ 0xF0, 0x00, 0x20, 0x7F, 0x13, 0xF7 });
+        // Every control's position, as if each moved.
+        r.dev.send(&.{ 0xF0, 0x00, 0x20, 0x7F, 0x00, 0xF7 });
+        log.info("controller: {s}", .{name});
+    }
+
+    fn goodbye(r: *Rane) void {
+        for (0..2) |d| r.batch.add(&.{ 0xB0 | @as(u8, @intCast(d)), 68, 127 });
+        for (&r.leds, 0..) |*notes, ch| for (notes, 0..) |v, n| if (v > 0) r.batch.add(&.{ 0x90 | @as(u8, @intCast(ch)), @intCast(n), 0 });
+        r.flush();
+        r.dev.send(&.{ 0xF0, 0x00, 0x20, 0x7F, 0x04, 0xF7 });
+        r.dev.send(&.{ 0xF0, 0x00, 0x20, 0x7F, 0x14, 0xF7 });
+    }
+
+    fn handle(r: *Rane, m: [3]u8) void {
+        const kind = m[0] & 0xF0;
+        const ch = m[0] & 0x0F;
+        const note = kind == 0x90 or kind == 0x80;
+        const down = kind == 0x90 and m[2] != 0;
+        const e = r.engine;
+        switch (ch) {
+            0, 1 => {
+                const d: u1 = @intCast(ch);
+                if (note) switch (m[1]) {
+                    // START while CUE is held keeps the preview playing.
+                    0 => if (down and r.loaded(d)) e.play(d, r.cue_held[d] or !e.decks[d].playing.load(.monotonic)),
+                    1 => {
+                        r.cue_held[d] = down;
+                        if (r.loaded(d)) e.cue(d, down);
+                    },
+                    2 => if (down) r.toggleSync(d),
+                    6 => if (down) r.load(d),
+                    11 => r.bent[d] = if (down) bend else 0,
+                    12 => r.bent[d] = if (down) -bend else 0,
+                    43 => if (down) {
+                        r.range[d] = (r.range[d] + 1) % ranges.len;
+                        log.info("deck {c}: tempo range ±{d}%", .{ deckName(d), ranges[r.range[d]] * 100 });
+                        r.tempoFader(d);
+                    },
+                    71 => if (down) r.setStems(d, if (r.stems[d] == .acapella) .all else .acapella),
+                    73 => if (down) r.setStems(d, if (r.stems[d] == .instrumental) .all else .instrumental),
+                    else => {},
+                } else if (kind == 0xB0) switch (m[1]) {
+                    0 => r.browse(if (m[2] < 64) @as(i32, m[2]) else @as(i32, m[2]) - 128),
+                    9, 41 => {
+                        r.tempo[d][@intFromBool(m[1] == 41)] = m[2];
+                        r.tempoFader(d);
+                    },
+                    else => {},
+                };
+            },
+            4, 5 => {
+                const d: u1 = @intCast(ch - 4);
+                if (down) switch (m[1]) {
+                    20...27 => if (r.loaded(d)) e.hotCue(d, @intCast(m[1] - 20), r.shift),
+                    63 => e.loop(d, r.loop_beats[d]),
+                    52 => r.resizeLoop(d, 0.5),
+                    53 => r.resizeLoop(d, 2),
+                    else => {},
+                };
+            },
+            15 => if (note and m[1] == 50) {
+                r.shift = down;
+            },
+            else => {},
+        }
+    }
+
+    fn loaded(r: *Rane, d: u1) bool {
+        r.engine.lock.lockUncancelable(r.io);
+        defer r.engine.lock.unlock(r.io);
+        return r.engine.loaded[d] != null;
+    }
+
+    fn tempoFader(r: *Rane, d: u1) void {
+        const v: i32 = @as(i32, r.tempo[d][0]) << 7 | r.tempo[d][1];
+        // Top (0) is slowest; the centre detent reads 8192 give or take.
+        const x: f32 = if (@abs(v - 8192) < 48) 0 else @as(f32, @floatFromInt(v - 8192)) / 8192;
+        const before = r.fader[d];
+        const now = x * ranges[r.range[d]];
+        r.fader[d] = now;
+        const k = &r.engine.decks[d];
+        if (k.sync.load(.monotonic)) return;
+        if (!r.caught[d]) {
+            const p = k.pitch.load(.monotonic);
+            const crossed = if (before) |b| (b - p) * (now - p) <= 0 else false;
+            if (!crossed and @abs(now - p) > 0.002) return;
+            r.caught[d] = true;
+        }
+        k.setPitch(now);
+    }
+
+    fn toggleSync(r: *Rane, d: u1) void {
+        const e = r.engine;
+        const on = !e.decks[d].sync.load(.monotonic);
+        // The deck that followed until now keeps its tempo, not its fader's.
+        for (0..2) |i| if (e.decks[i].sync.load(.monotonic)) {
+            r.caught[i] = false;
+        };
+        e.setSync(d, on);
+    }
+
+    fn setStems(r: *Rane, d: u1, s: StemMode) void {
+        r.stems[d] = s;
+        const k = &r.engine.decks[d];
+        const music: f32 = if (s == .acapella) 0 else 1;
+        k.setStem(.drums, music);
+        k.setStem(.bass, music);
+        k.setStem(.other, music);
+        k.setStem(.vocals, if (s == .instrumental) 0 else 1);
+    }
+
+    fn resizeLoop(r: *Rane, d: u1, by: f32) void {
+        r.loop_beats[d] = std.math.clamp(r.loop_beats[d] * by, 1.0 / 32.0, 64);
+        const looping = blk: {
+            r.engine.lock.lockUncancelable(r.io);
+            defer r.engine.lock.unlock(r.io);
+            const t = r.engine.loaded[d] orelse return;
+            break :blk t.marks.looping.load(.monotonic);
+        };
+        if (looping) r.engine.loop(d, r.loop_beats[d]);
+    }
+
+    fn browse(r: *Rane, by: i32) void {
+        const lib = r.library orelse return;
+        const at = lib.browse(r.io, by) orelse return;
+        log.info("[{d}/{d}] {s}", .{ at + 1, lib.paths.len, lib.name(at) });
+    }
+
+    fn load(r: *Rane, d: u1) void {
+        const lib = r.library orelse return;
+        if (lib.paths.len == 0) return;
+        if (r.engine.decks[d].playing.load(.monotonic)) return log.warn("deck {c} is playing: stop it to load", .{deckName(d)});
+        const at = lib.cursor.load(.monotonic);
+        log.info("deck {c} ← {s}", .{ deckName(d), lib.name(at) });
+        r.server.loadFile(d, lib.paths[at]);
+    }
+
+    /// Motors, LEDs and the display, from the engine.
+    fn update(r: *Rane, tick: u64) void {
+        const e = r.engine;
+        const blink = tick / 250 % 2 == 1;
+        var bpm: [2]f64 = .{ 0, 0 };
+        for (0..2) |i| {
+            const d: u1 = @intCast(i);
+            const k = &e.decks[d];
+            const playing = k.playing.load(.monotonic);
+            const rate = 1 + k.pitch.load(.monotonic) + r.bent[d];
+            r.target[d].store(@bitCast(@as(f64, if (playing) rate else 0)), .monotonic);
+            const units: u14 = @intFromFloat(std.math.clamp(8192 + @round((rate - 1) * speed_units), 0, 16383));
+            if (r.speed[d] != units) {
+                r.batch.add(&.{ 0xB0 | @as(u8, d), 106, @intCast(units >> 7) });
+                r.batch.add(&.{ 0xB0 | @as(u8, d), 74, @intCast(units & 127) });
+                r.speed[d] = units;
+            }
+            if (r.motor[d] != playing) {
+                r.batch.add(&.{ 0xB0 | @as(u8, d), if (playing) 67 else 68, 127 });
+                r.motor[d] = playing;
+            }
+
+            var hot: [8]bool = @splat(false);
+            var at_cue = false;
+            var looping = false;
+            var has = false;
+            {
+                e.lock.lockUncancelable(r.io);
+                defer e.lock.unlock(r.io);
+                if (e.loaded[d]) |t| {
+                    has = true;
+                    for (&hot, &t.marks.hot) |*h, *m| h.* = m.load(.monotonic) != djinn.engine.unset;
+                    const cue = t.marks.cue.load(.monotonic) >> djinn.engine.fp_shift;
+                    at_cue = @abs(@as(i64, @intCast(k.frame())) - @as(i64, @intCast(cue))) < t.sample_rate / 50;
+                    looping = t.marks.looping.load(.monotonic);
+                    bpm[d] = t.analysis.bpm * rate;
+                }
+            }
+            const play_led: u8 = if (!has) 16 else if (playing or blink) 12 else 4;
+            const cue_led: u8 = if (!has) 1 else if (playing or at_cue or blink) 127 else 1;
+            r.led(d, 0, play_led);
+            r.led(d, 4, play_led);
+            r.led(d, 1, cue_led);
+            r.led(d, 5, cue_led);
+            r.led(d, 2, if (k.sync.load(.monotonic)) 127 else 1);
+            r.led(d, 11, if (r.bent[d] > 0) 127 else 1);
+            r.led(d, 12, if (r.bent[d] < 0) 127 else 1);
+            r.led(d, 43, 1);
+            r.led(d, 71, if (r.stems[d] == .acapella) 127 else 1);
+            r.led(d, 73, if (r.stems[d] == .instrumental) 127 else 1);
+            for (hot, 0..) |h, slot| r.led(4 + @as(u8, d), 20 + @as(u8, @intCast(slot)), if (h) cue_colours[slot] else 0);
+            r.led(4 + @as(u8, d), 63, if (looping) 127 else 1);
+        }
+        r.flush();
+        r.showBpm(bpm);
+    }
+
+    fn led(r: *Rane, ch: u8, n: u8, v: u8) void {
+        if (r.leds[ch][n] == v) return;
+        r.leds[ch][n] = v;
+        r.batch.add(&.{ 0x90 | ch, n, v });
+    }
+
+    /// Each deck's tempo (BPM × 100 in hex nibbles); flags 3 shows deck A's,
+    /// 12 deck B's (from Serato's messages).
+    fn showBpm(r: *Rane, bpm: [2]f64) void {
+        var msg: [26]u8 = @splat(0);
+        msg[0..5].* = .{ 0xF0, 0x00, 0x00, 0x17, 0x53 };
+        msg[25] = 0xF7;
+        const body = msg[5..25];
+        for (bpm, 0..) |b, d| {
+            if (b <= 0) continue;
+            body[0] |= @as(u8, 3) << @intCast(2 * d);
+            const v: u16 = @intFromFloat(@min(@round(b * 100), 0xFFFF));
+            for (0..4) |i| body[12 + 4 * d + i] = @intCast(v >> @intCast(12 - 4 * i) & 0xF);
+        }
+        if (r.display) |prev| if (std.mem.eql(u8, &prev, body)) return;
+        r.display = body.*;
+        r.dev.send(&msg);
+    }
+
+    fn flush(r: *Rane) void {
+        if (r.batch.len == 0) return;
+        r.dev.send(r.batch.buf[0..r.batch.len]);
+        r.batch.len = 0;
+    }
+};
+
+const StemMode = enum { all, acapella, instrumental };
+
+/// Short messages sent together.
+const Batch = struct {
+    buf: [1024]u8 = undefined,
+    len: usize = 0,
+
+    fn add(b: *Batch, msg: []const u8) void {
+        if (b.len + msg.len > b.buf.len) return;
+        @memcpy(b.buf[b.len..][0..msg.len], msg);
+        b.len += msg.len;
+    }
+};
+
+fn deckName(d: u1) u8 {
+    return @as(u8, 'A') + d;
+}

@@ -62,9 +62,9 @@
     .devmenu button.cur { color: var(--cue); font-weight: 700; }
 
     /* ── board layout ───────────────────────────────── */
-    .board { display: grid; gap: .9rem; grid-template-areas: "a" "mix" "b" "cue"; align-items: start; }
+    .board { display: grid; gap: .9rem; grid-template-areas: "a" "b" "lib" "cue"; align-items: start; }
     @media (min-width: 940px) {
-      .board { grid-template-columns: 1fr 340px 1fr; grid-template-areas: "a mix b" "cue cue cue"; }
+      .board { grid-template-columns: 1fr 1fr; grid-template-areas: "a b" "lib lib" "cue cue"; }
     }
     .panel {
       background: linear-gradient(180deg, #14141f 0%, var(--panel) 100%);
@@ -130,26 +130,6 @@
     label.load:hover, label.load.drag { border-color: #ffffff55; color: var(--ink); background: #ffffff06; }
     label.load input { display: none; }
 
-    /* ── mixer ──────────────────────────────────────── */
-    .mix h2, .cue h2 { margin: 0; font-size: .68rem; letter-spacing: .22em; text-transform: uppercase; color: var(--dim); text-align: center; }
-    .eq-grid { display: grid; grid-template-columns: 1fr auto 1fr; gap: .4rem; align-items: start; }
-    .knob-col { display: flex; flex-direction: column; align-items: center; gap: .45rem; }
-    .knob { width: 62px; text-align: center; cursor: ns-resize; touch-action: none; }
-    .knob svg { width: 54px; height: 54px; display: block; margin-inline: auto; }
-    .knob .klabel { font-size: .6rem; letter-spacing: .16em; color: var(--dim); text-transform: uppercase; margin-top: .1rem; font-variant-numeric: tabular-nums; padding: .15rem .3rem; border-radius: 5px; }
-    .knob.active .klabel { color: var(--ink); }
-    .knob .klabel.killed { color: #ef4444; font-weight: 800; background: #ef444418; }
-    .mixtop { display: flex; justify-content: center; padding-bottom: .2rem; border-bottom: 1px solid var(--line); }
-
-    .meterbank { display: flex; gap: .55rem; align-items: flex-end; justify-content: center; padding: .3rem .5rem 0; }
-    .mwrap { display: flex; flex-direction: column; align-items: center; gap: .3rem; }
-    .meter { width: 12px; height: 148px; background: var(--well); border-radius: 6px; position: relative; overflow: hidden; border: 1px solid var(--line); }
-    .meter .fill { position: absolute; left: 1px; right: 1px; bottom: 1px; height: 0%; border-radius: 5px;
-      background: linear-gradient(to top, #22c55e 0%, #22c55e 55%, #eab308 78%, #ef4444 94%); }
-    .meter .hold { position: absolute; left: 0; right: 0; height: 2px; background: #ffffffcc; bottom: 0%; }
-    .mlabel { font-size: .58rem; letter-spacing: .14em; color: var(--dim); }
-
-    .faders { display: grid; grid-template-columns: 1fr 1fr; justify-items: center; gap: .3rem; margin-top: .5rem; }
     .vfader { width: 56px; height: 138px; position: relative; touch-action: none; cursor: ns-resize; }
     .vfader .vnotch { position: absolute; left: 50%; top: 50%; width: 20px; height: 2px; transform: translate(-50%, -50%); background: #ffffff26; }
     .vfader .rail { position: absolute; left: 50%; top: 6px; bottom: 6px; width: 5px; transform: translateX(-50%);
@@ -183,19 +163,40 @@
     .deck-b .keybtn.on { color: var(--b); border-color: var(--b); background: #fb923c1c; box-shadow: 0 0 12px -4px var(--b); }
     .flabel { font-size: .6rem; letter-spacing: .16em; color: var(--dim); text-transform: uppercase; text-align: center; margin-top: .25rem; font-variant-numeric: tabular-nums; }
 
-    .xf { margin-top: .8rem; padding: 0 .3rem; }
-    .xfader { height: 52px; position: relative; touch-action: none; cursor: ew-resize; }
-    .xfader .rail { position: absolute; top: 50%; left: 4px; right: 4px; height: 6px; transform: translateY(-50%);
-      background: var(--well); border-radius: 3px; border: 1px solid var(--line); }
-    .xfader .notch { position: absolute; top: 50%; left: 50%; width: 2px; height: 16px; transform: translate(-50%, -50%); background: #ffffff2a; }
-    .xfader .cap {
-      position: absolute; top: 50%; width: 30px; height: 44px; transform: translate(-50%, -50%); left: 50%;
-      background: linear-gradient(90deg, #3a3a4c 0%, #23232f 45%, #17171f 55%, #23232f 100%);
-      border: 1px solid #ffffff1c; border-radius: 7px; box-shadow: 0 6px 16px -5px #000;
+    /* ── library ────────────────────────────────────── */
+    .lib { padding: .7rem .7rem 0; gap: .5rem; }
+    .lib-head { display: flex; gap: .7rem; align-items: center; }
+    .lib-head input {
+      flex: 1; min-width: 0; background: var(--well); color: var(--ink); border: 1px solid var(--line); border-radius: 10px;
+      padding: .5rem .8rem; font: inherit; user-select: text; -webkit-user-select: text; outline: none;
     }
-    .xfader .cap::after { content: ""; position: absolute; top: 6px; bottom: 6px; left: 50%; width: 2px; transform: translateX(-50%); background: #fff; border-radius: 1px; box-shadow: 0 0 6px #ffffff66; }
-    .xf-ends { display: flex; justify-content: space-between; font-size: .72rem; font-weight: 800; padding: .15rem .4rem 0; }
-    .xf-ends .ea { color: var(--a); } .xf-ends .eb { color: var(--b); }
+    .lib-head input:focus { border-color: #ffffff30; }
+    .lib-prog { color: var(--dim); font-size: .7rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .lib-list { position: relative; height: max(260px, calc(100dvh - 450px)); overflow-y: auto; margin: 0 -.7rem; }
+    .lib table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    .lib th {
+      position: sticky; top: 0; z-index: 1; background: var(--panel); text-align: left; color: var(--dim);
+      font-weight: 600; font-size: .62rem; letter-spacing: .14em; text-transform: uppercase; padding: .45rem .7rem; cursor: pointer; white-space: nowrap;
+    }
+    .lib th.sorted { color: var(--ink); }
+    .lib td { padding: .34rem .7rem; border-top: 1px solid var(--line); white-space: nowrap; }
+    .lib td.t { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .lib .n { color: var(--dim); text-align: right; }
+    .lib tbody tr { cursor: pointer; }
+    .lib tbody tr:hover td { background: #ffffff06; }
+    .lib tr.cur td { background: #ffffff17; }
+    .lib tr.cur td.t { font-weight: 650; }
+    .lib .ok { color: var(--cue); } .lib .near { color: #facc15; }
+    .lib small { font-size: .66rem; margin-left: .35rem; }
+    .lib .tag { font-weight: 800; font-size: .66rem; margin-right: .4rem; }
+    .lib .tag.a { color: var(--a); } .lib .tag.b { color: var(--b); }
+    button.ld {
+      appearance: none; cursor: pointer; border: 1px solid var(--line); background: var(--well); color: var(--dim);
+      font-weight: 800; font-size: .64rem; border-radius: 6px; padding: .2rem .55rem;
+    }
+    button.ld.a:hover { color: var(--a); border-color: var(--a); }
+    button.ld.b:hover { color: var(--b); border-color: var(--b); }
+    #toast { position: fixed; bottom: 1.2rem; left: 50%; transform: translateX(-50%); z-index: 60; background: #7f1d1d; padding: .55rem .9rem; border-radius: 10px; display: none; }
 
     /* ── cue ────────────────────────────────────────── */
     .cue { border-color: #34d39922; }
@@ -220,29 +221,20 @@
   <div class="board">
     <section class="panel deck-a" style="grid-area:a" id="panelA"></section>
 
-    <section class="panel mix" style="grid-area:mix">
-      <h2>Mixer</h2>
-      <div class="mixtop" id="masterTop"></div>
-      <div class="eq-grid">
-        <div class="knob-col" id="eqColA"></div>
-        <div class="meterbank">
-          <div class="mwrap"><div class="meter" id="meterA"><div class="fill"></div><div class="hold"></div></div><span class="mlabel">A</span></div>
-          <div class="mwrap"><div class="meter" id="meterM"><div class="fill"></div><div class="hold"></div></div><span class="mlabel">MST</span></div>
-          <div class="mwrap"><div class="meter" id="meterB"><div class="fill"></div><div class="hold"></div></div><span class="mlabel">B</span></div>
-        </div>
-        <div class="knob-col" id="eqColB"></div>
+    <section class="panel deck-b" style="grid-area:b" id="panelB"></section>
+
+    <section class="panel lib" style="grid-area:lib">
+      <div class="lib-head">
+        <input id="q" placeholder="Filter: words, or a key like 8a" autocomplete="off" spellcheck="false" />
+        <span class="lib-prog" id="libProg"></span>
       </div>
-      <div class="faders">
-        <div><div class="vfader" data-accent="a" id="faderA"><div class="rail"></div><div class="cap"></div></div><div class="flabel" id="faderAL">A · 80</div></div>
-        <div><div class="vfader" data-accent="b" id="faderB"><div class="rail"></div><div class="cap"></div></div><div class="flabel" id="faderBL">B · 80</div></div>
-      </div>
-      <div class="xf">
-        <div class="xfader" id="xfader"><div class="rail"></div><div class="notch"></div><div class="cap"></div></div>
-        <div class="xf-ends"><span class="ea">A</span><span class="eb">B</span></div>
+      <div class="lib-list" id="libList">
+        <table>
+          <thead><tr><th class="n" data-s="i">#</th><th data-s="name">Track</th><th data-s="bpm">BPM</th><th data-s="key">Key</th><th>Load</th></tr></thead>
+          <tbody id="libRows"></tbody>
+        </table>
       </div>
     </section>
-
-    <section class="panel deck-b" style="grid-area:b" id="panelB"></section>
 
     <section class="panel cue" style="grid-area:cue">
       <div class="cue-head">
@@ -262,6 +254,7 @@
       <div class="hint">Decoded &amp; analyzed <b>on this phone</b> by the same Rust DSP the engine runs, compiled to WASM — the waveform and BPM you see here are bit-identical to what the engine will compute.</div>
     </section>
   </div>
+  <div id="toast"></div>
 
   <script type="module">
     import init, { analyze_mono_js } from './pkg/djinn_dsp.js';
@@ -338,7 +331,7 @@
     let ws;
     function connect() {
       ws = new WebSocket(`ws://${location.host}/ws`);
-      ws.onopen = () => { $('conn').classList.add('on'); $('connTxt').textContent = 'live'; };
+      ws.onopen = () => { $('conn').classList.add('on'); $('connTxt').textContent = 'live'; drawnKey = sentView = ''; lib.analysed = -1; };
       ws.onclose = () => { $('conn').classList.remove('on'); $('connTxt').textContent = 'reconnecting'; setTimeout(connect, 1000); };
       ws.onmessage = (e) => { S = JSON.parse(e.data); sAt = performance.now(); onState(); dirty = true; };
     }
@@ -370,24 +363,18 @@
         }
         if (!k.loaded) { wave[d].name = null; wave[d].data = null; wave[d].beats = null; }
 
-        if (!touching.has(`gain${d}`)) faders[d].set(k.gain);
         if (!touching.has(`pitch${d}`)) pitchFaders[d].set(pitch01(k.pitch));
         $(`${d}KeyBtn`).classList.toggle('on', k.keylock);
-        if (!touching.has(`trim${d}`)) knobs[d].trim.set(k.trim);
-        for (const band of ['low', 'mid', 'high'])
-          if (!touching.has(`eq${d}${band}`)) knobs[d][band].set(k.eq[{ low: 0, mid: 1, high: 2 }[band]]);
       }
-      if (!touching.has('masterK')) masterKnob.set(S.master);
-      if (!touching.has('xf')) xfSet(S.xfade);
       if (S.device) $('devBtn').textContent = S.device;
       $('connTxt').textContent = `live · v${S.version}`;
+      libState();
       // Stale page against a newer engine? Reload once per engine build.
       if (S.build && !BUILD.startsWith('__') && S.build !== BUILD
           && sessionStorage.getItem('djinn-build') !== S.build) {
         sessionStorage.setItem('djinn-build', S.build);
         location.reload();
       }
-      meterTarget.a = S.levels.a; meterTarget.b = S.levels.b; meterTarget.m = S.levels.master;
     }
 
     // ═══ canvas helpers ════════════════════════════════
@@ -461,89 +448,8 @@
       ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke(); ctx.setLineDash([]);
     }
 
-    // ═══ knobs (rotary) ════════════════════════════════
-    // Generic rotary: drag ↑↓, double-tap → default, tap the label → kill
-    // toggle (killable knobs). A detent tick marks the default position.
-    const knobs = { a: {}, b: {} };
-    const fmtDb = (v) => v === 0 ? 'KILL' : (v >= 1 ? '+' : '') + (20 * Math.log10(v)).toFixed(1) + ' dB';
-    const fmtPct = (v) => Math.round(v * 100) + '%';
-
-    function makeKnob(parent, id, label, color, opts, onInput) {
-      const { min = 0, max = 2, def = 1, arcFrom = 'def', fmt = fmtDb, killable = false } = opts;
-      const el = document.createElement('div');
-      el.className = 'knob'; el.id = id;
-      el.innerHTML = `<svg viewBox="0 0 54 54"></svg><div class="klabel">${label}</div>`;
-      parent.appendChild(el);
-      const svg = el.querySelector('svg');
-      const lab = el.querySelector('.klabel');
-      let value = def, preKill = def;
-
-      const degOf = (v) => -135 + (v - min) / (max - min) * 270;
-      const polar = (deg, r) => {
-        const a = (deg - 90) * Math.PI / 180;
-        return [27 + r * Math.cos(a), 27 + r * Math.sin(a)];
-      };
-      const arc = (from, to, r) => {
-        if (Math.abs(to - from) < 0.5) return '';
-        const [x1, y1] = polar(from, r), [x2, y2] = polar(to, r);
-        return `M ${x1} ${y1} A ${r} ${r} 0 ${to - from > 180 ? 1 : 0} 1 ${x2} ${y2}`;
-      };
-      function draw() {
-        const deg = degOf(value), defDeg = degOf(def);
-        const a0 = arcFrom === 'min' ? -135 : Math.min(defDeg, deg);
-        const a1 = arcFrom === 'min' ? deg : Math.max(defDeg, deg);
-        const [px, py] = polar(deg, 14);
-        const [d1x, d1y] = polar(defDeg, 19), [d2x, d2y] = polar(defDeg, 24);
-        svg.innerHTML = `
-          <path d="${arc(-135, 135, 21)}" stroke="#ffffff14" stroke-width="4" fill="none" stroke-linecap="round"/>
-          <line x1="${d1x}" y1="${d1y}" x2="${d2x}" y2="${d2y}" stroke="#ffffff55" stroke-width="1.5"/>
-          <path d="${arc(a0, a1, 21)}" stroke="${color}" stroke-width="4" fill="none" stroke-linecap="round"/>
-          <circle cx="27" cy="27" r="16" fill="#1b1b26" stroke="#ffffff1f"/>
-          <line x1="27" y1="27" x2="${px}" y2="${py}" stroke="${killable && value === 0 ? '#ef4444' : '#fff'}" stroke-width="2.5" stroke-linecap="round"/>`;
-        lab.textContent = el.classList.contains('active') ? fmt(value) : (killable && value === 0 ? 'KILL' : label);
-        lab.classList.toggle('killed', killable && value === 0);
-      }
-      function setShown(v) { value = clamp(v, min, max); draw(); }
-
-      let startY = 0, startV = def;
-      el.addEventListener('pointerdown', (e) => {
-        if (killable && e.target === lab) {   // tap label = kill toggle
-          if (value > 0) { preKill = value; setShown(0); } else setShown(preKill || def);
-          onInput(value);
-          return;
-        }
-        el.setPointerCapture(e.pointerId);
-        touching.add(id); el.classList.add('active');
-        startY = e.clientY; startV = value; draw();
-      });
-      el.addEventListener('pointermove', (e) => {
-        if (!touching.has(id)) return;
-        setShown(startV + (startY - e.clientY) * ((max - min) / 160));
-        onInput(value);
-      });
-      const end = () => { touching.delete(id); el.classList.remove('active'); draw(); };
-      el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
-      el.addEventListener('dblclick', () => { setShown(def); onInput(def); });
-
-      draw();
-      return { set: setShown };
-    }
-
-    for (const d of DECKS) {
-      const col = $(`eqCol${d.toUpperCase()}`);
-      knobs[d].trim = makeKnob(col, `trim${d}`, 'trim', ACCENT[d], {},
-        (v) => send({ type: 'trim', deck: d, value: v }));
-      for (const band of ['high', 'mid', 'low'])
-        knobs[d][band] = makeKnob(col, `eq${d}${band}`, band, ACCENT[d], { killable: true },
-          (v) => send({ type: 'eq', deck: d, band, value: v }));
-    }
-    const masterKnob = makeKnob($('masterTop'), 'masterK', 'master', ACCENT.cue,
-      { min: 0, max: 1, def: 0.9, arcFrom: 'min', fmt: fmtPct },
-      (v) => send({ type: 'master', value: v }));
-
     // ═══ vertical faders ═══════════════════════════════
     // Generic: value is 0..1 of physical travel; callers map + format.
-    const faders = {};
     function makeFader(id, key, labelEl, fmt, onInput) {
       const el = $(id), cap = el.querySelector('.cap');
       let value = 0.8;
@@ -566,9 +472,6 @@
       requestAnimationFrame(() => setShown(value));
       return { set: setShown };
     }
-    faders.a = makeFader('faderA', 'gaina', 'faderAL', (v) => `A · ${Math.round(v * 100)}`, (v) => send({ type: 'gain', deck: 'a', value: v }));
-    faders.b = makeFader('faderB', 'gainb', 'faderBL', (v) => `B · ${Math.round(v * 100)}`, (v) => send({ type: 'gain', deck: 'b', value: v }));
-
     // pitch faders: ±8% varispeed, center detent, double-tap to zero
     const PITCH_RANGE = 0.08;
     const pitch01 = (p) => clamp(p / (2 * PITCH_RANGE) + 0.5, 0, 1);
@@ -582,40 +485,8 @@
       $(`${d}KeyBtn`).onclick = () => send({ type: 'keylock', deck: d, on: !S?.decks[d].keylock });
     }
 
-    // ═══ crossfader ════════════════════════════════════
-    const xfEl = $('xfader'), xfCap = xfEl.querySelector('.cap');
-    function xfSet(v) { xfCap.style.left = `${4 + clamp(v, 0, 1) * (xfEl.clientWidth - 8 - 30) + 15}px`; }
-    function xfFrom(clientX) {
-      const r = xfEl.getBoundingClientRect();
-      return clamp((clientX - r.left - 19) / (r.width - 38), 0, 1);
-    }
-    xfEl.addEventListener('pointerdown', (e) => { xfEl.setPointerCapture(e.pointerId); touching.add('xf'); const v = xfFrom(e.clientX); xfSet(v); send({ type: 'xfade', value: v }); });
-    xfEl.addEventListener('pointermove', (e) => { if (touching.has('xf')) { const v = xfFrom(e.clientX); xfSet(v); send({ type: 'xfade', value: v }); } });
-    const xfEnd = () => touching.delete('xf');
-    xfEl.addEventListener('pointerup', xfEnd); xfEl.addEventListener('pointercancel', xfEnd);
-    requestAnimationFrame(() => xfSet(0.5));
-
-    // ═══ meters (60 fps decay + peak hold) ═════════════
-    const meterTarget = { a: 0, b: 0, m: 0 };
-    const meterShown = { a: 0, b: 0, m: 0 };
-    const meterHold = { a: { v: 0, at: 0 }, b: { v: 0, at: 0 }, m: { v: 0, at: 0 } };
-    function meterStep(now) {
-      for (const k of ['a', 'b', 'm']) {
-        const db = meterTarget[k] > 0 ? 20 * Math.log10(meterTarget[k]) : -96;
-        const pct = clamp((db + 48) / 48 * 100, 0, 100);
-        meterShown[k] = pct > meterShown[k] ? pct : Math.max(pct, meterShown[k] - 1.6);
-        const h = meterHold[k];
-        if (meterShown[k] >= h.v) { h.v = meterShown[k]; h.at = now; }
-        else if (now - h.at > 1200) h.v = Math.max(meterShown[k], h.v - 0.8);
-        const el = $(`meter${k.toUpperCase()}`);
-        el.querySelector('.fill').style.height = meterShown[k] + '%';
-        el.querySelector('.hold').style.bottom = h.v + '%';
-      }
-    }
-
     // ═══ render loop ═══════════════════════════════════
     function frame(now) {
-      meterStep(now);
       const anyMotion = S && (S.decks.a.playing || S.decks.b.playing);
       if (S && (dirty || anyMotion)) {
         for (const d of DECKS) {
@@ -740,6 +611,112 @@
       const at = clamp((e.clientX - r.left) / r.width, 0, 1) * cueDur;
       if (cuePlaying) { stopCueSource(); startCue(at); } else { cueOffset = at; drawCue(); }
     });
+
+    // ═══ library ═══════════════════════════════════════
+    // The browse knobs walk the rows in the order shown here, so the page
+    // tells the engine which rows it shows.
+    let lib = { cursor: -1, analysed: -1, tracks: [] }, libFetching = false;
+    let sort = 'i', asc = true, drawnKey = '', shownCursor = -1, sentView = '';
+
+    // Camelot: "8A" → [8, 'A']. Compatible: same, ±1 same letter, same number other letter.
+    const cam = (k) => { const m = /^(\d+)([AB])$/.exec(k || ''); return m ? [+m[1], m[2]] : null; };
+    function keyMatch(a, b) {
+      const x = cam(a), y = cam(b);
+      if (!x || !y) return false;
+      if (x[1] === y[1]) { const d = (x[0] - y[0] + 12) % 12; return d === 0 || d === 1 || d === 11; }
+      return x[0] === y[0];
+    }
+    // Off by this share, counting half and double time.
+    function bpmOff(bpm, ref) {
+      let best = Infinity;
+      for (const m of [0.5, 1, 2]) { const o = bpm * m / ref - 1; if (Math.abs(o) < Math.abs(best)) best = o; }
+      return best;
+    }
+    // The deck to mix into: the one playing; both, the one not synced.
+    function reference() {
+      const ds = DECKS.map((d) => S.decks[d]).filter((k) => k.loaded && k.playing && k.bpm);
+      const k = ds.find((x) => !x.sync) || ds[0];
+      return k ? { bpm: k.bpm * (1 + k.pitch), camelot: k.camelot } : null;
+    }
+    const bare = (name) => name.replace(/\.[^.]+$/, '');
+
+    function libState() {
+      const L = S.library;
+      if (!L) { $('libProg').textContent = 'no library: start djinn with --library DIR'; return; }
+      if (L.analysed !== lib.analysed && !libFetching) {
+        libFetching = true;
+        fetch('/api/library').then((r) => r.json()).then((j) => { lib = j; libDraw(); }).catch(() => {}).finally(() => libFetching = false);
+      }
+      lib.cursor = L.cursor;
+      libDraw();
+    }
+
+    function libDraw() {
+      if (!S) return;
+      const q = $('q').value.toLowerCase().split(/\s+/).filter(Boolean);
+      const ref = reference();
+      const names = DECKS.map((d) => S.decks[d].loaded ? bare(S.decks[d].name) : null);
+      const key = JSON.stringify([q, sort, asc, lib.analysed, lib.tracks.length, ref && [ref.bpm.toFixed(1), ref.camelot], names]);
+      if (key !== drawnKey) { drawnKey = key; libRows(q, ref, names); }
+      if (lib.cursor !== shownCursor) { shownCursor = lib.cursor; libMark(true); }
+    }
+
+    function libRows(q, ref, names) {
+      const rows = lib.tracks.map((t, i) => ({ i, name: t[0], bpm: t[1], camelot: t[2], key: t[3] }))
+        .filter((r) => q.every((w) => r.name.toLowerCase().includes(w) || r.camelot.toLowerCase() === w));
+      const camKey = (r) => { const c = cam(r.camelot); return c ? c[0] * 2 + (c[1] === 'B') : 99; };
+      const by = { i: (r) => r.i, name: (r) => r.name.toLowerCase(), bpm: (r) => r.bpm || 999, key: camKey }[sort];
+      rows.sort((x, y) => (by(x) < by(y) ? -1 : by(x) > by(y) ? 1 : x.i - y.i) * (asc ? 1 : -1));
+      const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      $('libRows').innerHTML = rows.map((r) => {
+        const off = ref && r.bpm ? bpmOff(r.bpm, ref.bpm) : null;
+        const bc = off == null ? '' : Math.abs(off) <= 0.03 ? 'ok' : Math.abs(off) <= 0.08 ? 'near' : '';
+        const kc = ref && keyMatch(r.camelot, ref.camelot) ? 'ok' : '';
+        const tags = DECKS.filter((d, j) => names[j] === r.name).map((d) => `<span class="tag ${d}">${d.toUpperCase()}</span>`).join('');
+        const bpm = r.bpm ? r.bpm.toFixed(1) + (bc ? `<small>${off >= 0 ? '+' : ''}${(off * 100).toFixed(1)}%</small>` : '') : '…';
+        return `<tr data-i="${r.i}"><td class="n">${r.i + 1}</td><td class="t">${tags}${esc(r.name)}</td>` +
+          `<td class="${bc}">${bpm}</td><td class="${kc}" title="${esc(r.key)}">${r.camelot}</td>` +
+          `<td><button class="ld a" data-d="a">A</button> <button class="ld b" data-d="b">B</button></td></tr>`;
+      }).join('');
+      document.querySelectorAll('.lib th').forEach((th) => th.classList.toggle('sorted', th.dataset.s === sort));
+      const n = lib.tracks.length;
+      $('libProg').textContent = lib.analysed < n ? `analysing ${lib.analysed}/${n}` : rows.length < n ? `${rows.length} of ${n}` : `${n} tracks`;
+      const view = rows.map((r) => r.i).join(',');
+      if (view !== sentView) { sentView = view; fetch('/api/library/view', { method: 'POST', body: view }).catch(() => {}); }
+      libMark(false);
+    }
+
+    // Highlights the cursor's row, and scrolls the list to it.
+    function libMark(scroll) {
+      document.querySelectorAll('#libRows tr.cur').forEach((r) => r.classList.remove('cur'));
+      const row = document.querySelector(`#libRows tr[data-i="${lib.cursor}"]`);
+      if (!row) return;
+      row.classList.add('cur');
+      if (!scroll) return;
+      const box = $('libList'), head = box.querySelector('thead').offsetHeight;
+      const top = row.offsetTop, bot = top + row.offsetHeight;
+      if (top - head < box.scrollTop) box.scrollTop = top - head;
+      else if (bot > box.scrollTop + box.clientHeight) box.scrollTop = bot - box.clientHeight;
+    }
+
+    $('libRows').addEventListener('click', async (e) => {
+      const tr = e.target.closest('tr'); if (!tr) return;
+      const d = e.target.dataset.d;
+      lib.cursor = shownCursor = +tr.dataset.i; libMark(false);
+      const r = await fetch(`/api/library?i=${tr.dataset.i}${d ? '&deck=' + d : ''}`, { method: 'POST' });
+      if (!r.ok) toast(await r.text());
+    });
+    document.querySelector('.lib thead').addEventListener('click', (e) => {
+      const s = e.target.dataset.s; if (!s) return;
+      asc = sort === s ? !asc : true; sort = s; libDraw();
+    });
+    $('q').addEventListener('input', libDraw);
+    $('q').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = ''; libDraw(); } });
+
+    function toast(msg) {
+      const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+      clearTimeout(toast.h); toast.h = setTimeout(() => (t.style.display = 'none'), 2500);
+    }
 
     // ═══ output device picker ══════════════════════════
     let devMenu = null;

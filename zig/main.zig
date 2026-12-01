@@ -5,6 +5,8 @@ const std = @import("std");
 const djinn = @import("djinn");
 const output = @import("output.zig");
 const Server = @import("server.zig").Server;
+const Rane = @import("rane.zig").Rane;
+const Library = @import("library.zig").Library;
 const Io = std.Io;
 
 const usage =
@@ -25,8 +27,19 @@ const usage =
     \\  --beats DIR      where tracks' beats and downbeats are kept, found by
     \\                   djinn-beats (zig build beats) when missing (default
     \\                   ~/.cache/djinn/beats); the analysis' beats when it fails
+    \\  --rane           controller mode: a Rane ONE MKII plays the decks, each on
+    \\                   its own outputs (1-2, 3-4) for its mixer; the output
+    \\                   defaults to it, 128-frame periods
+    \\  --library DIR    the audio files to pick from (default ~/Music)
     \\
 ;
+
+/// Set by SIGINT or SIGTERM in controller mode.
+var interrupted: std.atomic.Value(bool) = .init(false);
+
+fn onSignal(_: std.posix.SIG) callconv(.c) void {
+    interrupted.store(true, .release);
+}
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -49,10 +62,16 @@ pub fn main(init: std.process.Init) !void {
         stems_path = try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn/stems" });
         beats_path = try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn/beats" });
     }
+    var rane = false;
+    var library_path: ?[]const u8 = if (init.environ_map.get("HOME")) |h| try std.fs.path.join(init.arena.allocator(), &.{ h, "Music" }) else null;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        if (eql(a, "--list-devices")) {
+        if (eql(a, "--rane")) {
+            rane = true;
+        } else if (eql(a, "--library")) {
+            library_path = try value(args, &i);
+        } else if (eql(a, "--list-devices")) {
             const r = output.list({}, printDevice);
             if (r != 0) {
                 std.log.err("audio output: {s}", .{output.errorText(r)});
@@ -84,6 +103,11 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    if (rane) {
+        if (cfg.device == null) cfg.device = @import("rane.zig").name;
+        if (cfg.period_frames == 0) cfg.period_frames = 128;
+    }
+
     var engine: djinn.engine.Engine = .init(gpa, io);
     const out = try output.Output.open(gpa, io, &engine, cfg);
     defer out.close();
@@ -96,6 +120,29 @@ pub fn main(init: std.process.Init) !void {
 
     var server = try Server.init(gpa, io, &engine, out, marks_path, stems, beats);
     defer server.deinit();
+
+    var library: ?Library = null;
+    defer if (library) |*l| l.deinit(io);
+    var controller: Rane = .{ .gpa = gpa, .io = io, .engine = &engine, .server = &server, .library = null, .interrupted = &interrupted };
+    if (library_path) |p| {
+        library = Library.scan(gpa, io, p) catch |err| blk: {
+            std.log.warn("library {s}: {t}", .{ p, err });
+            break :blk null;
+        };
+        if (library) |*l| {
+            std.log.info("library: {d} tracks in {s}", .{ l.paths.len, p });
+            controller.library = l;
+            server.library = l;
+            if (init.environ_map.get("HOME")) |h| l.analyse(gpa, io, try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn/library.tsv" }));
+        }
+    }
+    if (rane) {
+        const act: std.posix.Sigaction = .{ .handler = .{ .handler = onSignal }, .mask = std.posix.sigemptyset(), .flags = 0 };
+        std.posix.sigaction(.INT, &act, null);
+        std.posix.sigaction(.TERM, &act, null);
+        try controller.start();
+    }
+    defer if (rane) controller.stop();
     var host_buf: [std.posix.HOST_NAME_MAX]u8 = undefined;
     const host = std.posix.gethostname(&host_buf) catch "localhost";
     // macOS and Avahi answer for <hostname>.local on the LAN.
@@ -132,4 +179,5 @@ fn usageError() error{Usage} {
 
 test {
     _ = @import("server.zig");
+    _ = @import("library.zig");
 }

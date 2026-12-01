@@ -56,6 +56,11 @@ pub fn build(b: *std.Build) void {
     web.addOption([]const []const u8, "files", &web_files);
     host_mod.addOptions("web", web);
     for (web_files) |f| host_mod.addAnonymousImport(b.fmt("web/{s}", .{f}), .{ .root_source_file = b.path(b.fmt("web/{s}", .{f})) });
+    if (target.result.os.tag == .macos) {
+        // Controller mode (--rane) talks MIDI through CoreMIDI.
+        host_mod.linkFramework("CoreMIDI", .{});
+        host_mod.linkFramework("CoreFoundation", .{});
+    }
     const host = b.addExecutable(.{ .name = "djinn", .root_module = host_mod });
     b.installArtifact(host);
     const run_host = b.addRunArtifact(host);

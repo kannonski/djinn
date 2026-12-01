@@ -7,6 +7,9 @@
 //!   GET  /api/status    one state message
 //!   GET  /api/devices   output devices and the open one
 //!   POST /api/device    {"device": name} → switch output
+//!   GET  /api/library   the library: cursor, and each track's name, bpm, key
+//!   POST /api/library?i=N[&deck=a|b]  → cursor to N, loaded onto the deck
+//!   POST /api/library/view  "3,1,2": the rows a page shows, which the browse knobs walk
 //!   GET  /*             the web app, embedded at build time
 
 const std = @import("std");
@@ -14,6 +17,7 @@ const djinn = @import("djinn");
 const output = @import("output.zig");
 const stemcache = @import("stemcache.zig");
 const beatcache = @import("beatcache.zig");
+const Library = @import("library.zig").Library;
 const web_files = @import("web").files;
 const Io = std.Io;
 const http = std.http;
@@ -46,6 +50,8 @@ pub const Server = struct {
     split_lock: Io.Mutex = .init,
     /// How each deck's stems are coming along. Guarded by `engine.lock`.
     split: [2]Split = @splat(.{}),
+    /// What a controller browses, if any.
+    library: ?*Library = null,
 
     const Kept = struct { id: u64, saved: djinn.marks.Saved };
     const Split = struct { id: u64 = 0, state: enum { none, splitting, ready, failed, unavailable } = .none };
@@ -138,6 +144,9 @@ pub const Server = struct {
         if (get and eql(path, "/api/status")) return s.status(req);
         if (get and eql(path, "/api/devices")) return s.devices(req);
         if (post and eql(path, "/api/device")) return s.setDevice(req);
+        if (get and eql(path, "/api/library")) return s.libraryList(req);
+        if (post and eql(path, "/api/library")) return s.libraryPick(req, target[path.len..]);
+        if (post and eql(path, "/api/library/view")) return s.libraryView(req);
         if (get and std.mem.startsWith(u8, path, "/track/")) return s.track(req, deckOf(path["/track/".len..]) orelse return badDeck(req));
         if (post and std.mem.startsWith(u8, path, "/upload/")) return s.upload(req, deckOf(path["/upload/".len..]) orelse return badDeck(req));
         if (get or req.head.method == .HEAD) return s.file(req, if (path.len <= 1) "index.html" else path[1..]);
@@ -252,6 +261,12 @@ pub const Server = struct {
         const v = value orelse return error.MissingValue;
         if (!(v >= 1 and v <= djinn.engine.hot_cues)) return error.BadSlot;
         return @intFromFloat(v - 1);
+    }
+
+    /// Decodes, analyses and loads `path` onto deck `d`, in the background.
+    pub fn loadFile(s: *Server, d: u1, path: []const u8) void {
+        const p = s.gpa.dupe(u8, path) catch return;
+        s.tasks.concurrent(s.io, loadPath, .{ s, d, p }) catch s.gpa.free(p);
     }
 
     fn loadPath(s: *Server, d: u1, path: []u8) void {
@@ -500,8 +515,11 @@ pub const Server = struct {
             .quantize = e.quantize.load(.monotonic),
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
             .decks = .{ .a = decks[0], .b = decks[1] },
+            .library = if (s.library) |l| @as(?LibraryMsg, .{ .cursor = l.cursor.load(.monotonic), .analysed = l.analysed.load(.monotonic) }) else null,
         });
     }
+
+    const LibraryMsg = struct { cursor: usize, analysed: usize };
 
     fn markSecs(t: ?*const djinn.engine.Track, mark: ?*const std.atomic.Value(u64)) ?f32 {
         const v = (mark orelse return null).load(.monotonic);
@@ -514,6 +532,58 @@ pub const Server = struct {
         var w: Io.Writer = .fixed(&buf);
         try s.writeState(&w);
         try respondJson(req, w.buffered());
+    }
+
+    // Library
+
+    fn libraryList(s: *Server, req: *Request) !void {
+        const lib = s.library orelse return text(req, .not_found, "no library");
+        var out: Io.Writer.Allocating = .init(s.gpa);
+        defer out.deinit();
+        var js: std.json.Stringify = .{ .writer = &out.writer };
+        try js.beginObject();
+        try js.objectField("cursor");
+        try js.write(lib.cursor.load(.monotonic));
+        try js.objectField("analysed");
+        try js.write(lib.analysed.load(.monotonic));
+        try js.objectField("tracks");
+        try js.beginArray();
+        for (lib.meta, 0..) |*m, i| {
+            const ready = m.ready.load(.acquire);
+            try js.beginArray();
+            try js.write(lib.name(i));
+            try js.print("{d:.1}", .{if (ready) m.bpm else 0});
+            try js.write(if (ready) Library.trim(&m.camelot) else "");
+            try js.write(if (ready) Library.trim(&m.key) else "");
+            try js.endArray();
+        }
+        try js.endArray();
+        try js.endObject();
+        try respondJson(req, out.written());
+    }
+
+    fn libraryPick(s: *Server, req: *Request, query: []const u8) !void {
+        const lib = s.library orelse return text(req, .not_found, "no library");
+        const i = std.fmt.parseInt(usize, queryParam(query, "i") orelse return text(req, .bad_request, "i?"), 10) catch return text(req, .bad_request, "i?");
+        if (i >= lib.paths.len) return text(req, .bad_request, "no such track");
+        lib.cursor.store(i, .monotonic);
+        if (queryParam(query, "deck")) |name| {
+            const d = deckOf(name) orelse return badDeck(req);
+            if (s.engine.decks[d].playing.load(.monotonic)) return text(req, .conflict, "deck is playing: stop it to load");
+            log.info("deck {c} ← {s}", .{ @as(u8, 'a') + d, lib.name(i) });
+            s.loadFile(d, lib.paths[i]);
+        }
+        try text(req, .ok, "ok");
+    }
+
+    fn libraryView(s: *Server, req: *Request) !void {
+        const lib = s.library orelse return text(req, .not_found, "no library");
+        var buf: [1024]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        const body = r.allocRemaining(s.gpa, .limited(16 << 20)) catch return text(req, .payload_too_large, "body too large");
+        defer s.gpa.free(body);
+        lib.setView(s.io, body) catch |err| return text(req, .bad_request, @errorName(err));
+        try text(req, .ok, "ok");
     }
 
     // Tracks
@@ -740,6 +810,16 @@ fn headerParam(head: []const u8, key: []const u8) ?[]const u8 {
     const i = (std.mem.find(u8, head, key) orelse return null) + key.len;
     const end = std.mem.findScalarPos(u8, head, i, '"') orelse return null;
     return head[i..end];
+}
+
+/// `key`'s value in "?a=1&b=2".
+fn queryParam(query: []const u8, key: []const u8) ?[]const u8 {
+    var it = std.mem.tokenizeAny(u8, query, "?&");
+    while (it.next()) |kv| {
+        const eq = std.mem.findScalar(u8, kv, '=') orelse continue;
+        if (std.mem.eql(u8, kv[0..eq], key)) return kv[eq + 1 ..];
+    }
+    return null;
 }
 
 fn eql(a: []const u8, b: []const u8) bool {
