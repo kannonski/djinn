@@ -61,13 +61,49 @@ pub const Track = struct {
 /// Drums, bass and vocals split from a track, as long as it and at its rate;
 /// the rest of it is everything else.
 pub const Stems = struct {
-    samples: [3][]f32,
+    parts: [3]Pcm16,
 
     pub fn destroy(st: *Stems, gpa: Allocator) void {
-        for (st.samples) |x| gpa.free(x);
+        for (st.parts) |x| gpa.free(x.samples);
         gpa.destroy(st);
     }
 };
+
+/// Samples at 16 bits, each worth `unit`: half the memory of floats. Stems
+/// are cached at 16 bits, and only heard when one is turned.
+pub const Pcm16 = struct {
+    samples: []i16,
+    unit: f32,
+};
+
+/// `x` at 16 bits, scaled to its loudest sample.
+pub fn quantize(gpa: Allocator, x: []const f32) !Pcm16 {
+    var peak: f32 = 0;
+    for (x) |v| peak = @max(peak, @abs(v));
+    const unit = @max(peak, 1e-9) / 32767;
+    const q = try gpa.alloc(i16, x.len);
+    for (q, x) |*o, v| o.* = @intFromFloat(std.math.clamp(@round(v / unit), -32767, 32767));
+    return .{ .samples = q, .unit = unit };
+}
+
+pub fn dequantize(gpa: Allocator, x: Pcm16) ![]f32 {
+    const y = try gpa.alloc(f32, x.samples.len);
+    for (y, x.samples) |*o, v| o.* = @as(f32, @floatFromInt(v)) * x.unit;
+    return y;
+}
+
+/// Stereo `x` at rate `to` instead of `from`, made `len` samples long.
+pub fn resampleStem(gpa: Allocator, io: std.Io, x: Pcm16, from: u32, to: u32, len: usize) !Pcm16 {
+    const y = try dequantize(gpa, x);
+    defer gpa.free(y);
+    const z = try resample.resampleStereo(gpa, io, y, from, to);
+    defer gpa.free(z);
+    const q = try quantize(gpa, z);
+    return .{ .samples = fitted(gpa, q.samples, len) catch |err| {
+        gpa.free(q.samples);
+        return err;
+    }, .unit = q.unit };
+}
 
 pub const Stem = enum { drums, bass, vocals, other };
 
@@ -217,7 +253,7 @@ const fx_defaults = blk: {
 };
 
 /// `x` cut or padded with silence to `len` samples.
-pub fn fitted(gpa: Allocator, x: []f32, len: usize) ![]f32 {
+pub fn fitted(gpa: Allocator, x: anytype, len: usize) !@TypeOf(x) {
     if (x.len == len) return x;
     const y = try gpa.realloc(x, len);
     if (len > x.len) @memset(y[x.len..], 0);
@@ -396,10 +432,10 @@ pub const Engine = struct {
         errdefer next.destroy(e.gpa);
         for (p.tracks, &p.heads) |maybe, *head| if (maybe) |t| if (t.sample_rate != sample_rate) {
             const samples = try resample.resampleStereo(e.gpa, e.io, t.samples, t.sample_rate, sample_rate);
-            if (t.stems.load(.monotonic)) |st| for (&st.samples) |*x| {
-                const y = try resample.resampleStereo(e.gpa, e.io, x.*, t.sample_rate, sample_rate);
-                e.gpa.free(x.*);
-                x.* = fitted(e.gpa, y, samples.len) catch y;
+            if (t.stems.load(.monotonic)) |st| for (&st.parts) |*x| {
+                const y = try resampleStem(e.gpa, e.io, x.*, t.sample_rate, sample_rate, samples.len);
+                e.gpa.free(x.samples);
+                x.* = y;
             };
             const ratio = @as(f64, @floatFromInt(sample_rate)) / @as(f64, @floatFromInt(t.sample_rate));
             e.gpa.free(t.samples);
@@ -1125,7 +1161,9 @@ pub const Proc = struct {
             p.stem_g[d] = g1;
             const ones: V4 = @splat(1);
             if (@reduce(.Or, g0 != ones) or @reduce(.Or, g1 != ones)) mix = .{
-                .src = .{ t.samples, st.samples[0], st.samples[1], st.samples[2] },
+                .track = t.samples,
+                .stems = .{ st.parts[0].samples, st.parts[1].samples, st.parts[2].samples },
+                .unit = .{ st.parts[0].unit, st.parts[1].unit, st.parts[2].unit },
                 .g0 = g0,
                 .step = (g1 - g0) / @as(V4, @splat(@floatFromInt(m))),
                 .g1 = g1,
@@ -1160,13 +1198,13 @@ pub const Proc = struct {
             const h = p.heads[d];
             const coef = if (mix) |*x| x.at(j) else undefined;
             if (heard and h < end) {
-                if (need_dry) y = if (mix) |*x| p.kernel.readMix(x.src, coef, h) else p.kernel.read(t.samples, h);
+                if (need_dry) y = if (mix) |*x| p.kernel.readMix(x.track, x.stems, coef, h) else p.kernel.read(t.samples, h);
                 p.heads[d] = advance(h, rate);
             }
             if (fade0 != null) {
                 var o: [2]f32 = .{ 0, 0 };
                 if (fh) |*x| if (x.* < end) {
-                    if (need_dry) o = if (mix) |*a| p.kernel.readMix(a.src, coef, x.*) else p.kernel.read(t.samples, x.*);
+                    if (need_dry) o = if (mix) |*a| p.kernel.readMix(a.track, a.stems, coef, x.*) else p.kernel.read(t.samples, x.*);
                     x.* = advance(x.*, rate);
                 };
                 const g = p.share(done + j);
@@ -1210,9 +1248,9 @@ pub const Proc = struct {
     fn stretchOne(p: *Proc, d: u1, which: u1, t: *const Track, stems: ?StemMix, log_decay: f64, from: u64, to: u64, cursor: *?i64, out: []f32, m: usize, r: f64) void {
         const s = &p.stretch[d][which];
         const mix: ?stretch.Mix = if (stems) |x| .{
-            .stems = .{ x.src[1], x.src[2], x.src[3] },
-            .now = coefficients(x.g1),
-            .target = coefficients(x.target),
+            .stems = x.stems,
+            .now = x.weights(x.g1),
+            .target = x.weights(x.target),
             .head = frameOf(to),
             .log_decay = log_decay,
         } else null;
@@ -1235,15 +1273,23 @@ pub const Proc = struct {
 /// A chunk of a deck with its stems mixed in: the levels move from `g0` to
 /// `g1` across it, toward `target`.
 const StemMix = struct {
-    /// The track, drums, bass, vocals.
-    src: [4][]const f32,
+    track: []const f32,
+    /// Drums, bass, vocals, each sample worth its `unit`.
+    stems: [3][]const i16,
+    unit: [3]f32,
     g0: V4,
     step: V4,
     g1: V4,
     target: V4,
 
     inline fn at(x: *const StemMix, j: usize) [4]f32 {
-        return coefficients(x.g0 + x.step * @as(V4, @splat(@floatFromInt(j + 1))));
+        return x.weights(x.g0 + x.step * @as(V4, @splat(@floatFromInt(j + 1))));
+    }
+
+    /// Weights of the track and of each stem's samples.
+    inline fn weights(x: *const StemMix, g: V4) [4]f32 {
+        const c = coefficients(g);
+        return .{ c[0], c[1] * x.unit[0], c[2] * x.unit[1], c[3] * x.unit[2] };
     }
 };
 
@@ -2054,11 +2100,12 @@ fn toneTrack(gpa: Allocator, secs: f32, leave_out: ?usize, stems: bool) !*Track 
         x[2 * i], x[2 * i + 1] = .{ sum, sum };
     }
     const t = try testTrack(gpa, x);
+    defer for (parts) |q| gpa.free(q);
     if (stems) {
         const st = try gpa.create(Stems);
-        st.* = .{ .samples = parts };
+        for (&st.parts, parts) |*q, part| q.* = try quantize(gpa, part);
         t.stems.store(st, .monotonic);
-    } else for (parts) |q| gpa.free(q);
+    }
     return t;
 }
 

@@ -18,12 +18,33 @@ comptime {
     std.debug.assert(builtin.cpu.arch.endian() == .little);
 }
 
-/// Drums, bass and vocals, interleaved stereo at `rate`.
+/// Drums, bass and vocals, interleaved stereo at `rate`, 16-bit as kept.
 pub const Set = struct {
-    samples: [3][]f32,
+    samples: [3][]i16,
+    /// What each sample is worth.
+    unit: f32,
 
     pub fn deinit(s: *Set, gpa: Allocator) void {
         for (s.samples) |x| gpa.free(x);
+    }
+
+    /// `x`, freed, at 16 bits scaled to the loudest sample of the three
+    /// (or to 1, if none is louder).
+    fn quantize(gpa: Allocator, x: *const [3][]f32) !Set {
+        var peak: f32 = 1;
+        for (x) |y| for (y) |v| {
+            peak = @max(peak, @abs(v));
+        };
+        var set: Set = .{ .samples = undefined, .unit = peak / 32767 };
+        var got: usize = 0;
+        errdefer for (set.samples[0..got]) |y| gpa.free(y);
+        for (&set.samples, x) |*q, y| {
+            q.* = try gpa.alloc(i16, y.len);
+            got += 1;
+            for (q.*, y) |*o, v| o.* = @intFromFloat(@round(std.math.clamp(v / peak, -1, 1) * 32767));
+        }
+        for (x) |y| gpa.free(y);
+        return set;
     }
 };
 
@@ -60,20 +81,13 @@ pub const Cache = struct {
         if (!std.mem.eql(u8, head[0..8], magic)) return error.BadStemsFile;
         const frames = std.mem.readInt(u64, head[8..16], .little);
         const scale: f32 = @bitCast(std.mem.readInt(u32, head[16..20], .little));
-        var set: Set = undefined;
+        var set: Set = .{ .samples = undefined, .unit = scale / 32767 };
         var got: usize = 0;
         errdefer for (set.samples[0..got]) |x| gpa.free(x);
-        var q: [4096]i16 = undefined;
         for (&set.samples) |*x| {
-            x.* = try gpa.alloc(f32, 2 * frames);
+            x.* = try gpa.alloc(i16, 2 * frames);
             got += 1;
-            var at: usize = 0;
-            while (at < x.len) {
-                const n = @min(q.len, x.len - at);
-                try in.readSliceAll(std.mem.sliceAsBytes(q[0..n]));
-                for (x.*[at..][0..n], q[0..n]) |*v, s| v.* = @as(f32, @floatFromInt(s)) * (scale / 32767);
-                at += n;
-            }
+            try in.readSliceAll(std.mem.sliceAsBytes(x.*));
         }
         return set;
     }
@@ -115,9 +129,9 @@ pub const Cache = struct {
 
         var out = try c.dir.openDir(io, out_name, .{});
         defer out.close(io);
-        var set: Set = undefined;
+        var floats: [3][]f32 = undefined;
         var got: usize = 0;
-        errdefer for (set.samples[0..got]) |x| gpa.free(x);
+        errdefer for (floats[0..got]) |x| gpa.free(x);
         inline for (names, 0..) |n, k| {
             const bytes = try out.readFileAlloc(io, n ++ ".wav", gpa, .unlimited);
             defer gpa.free(bytes);
@@ -126,9 +140,11 @@ pub const Cache = struct {
                 w.deinit(gpa);
                 return error.BadStems;
             }
-            set.samples[k] = w.samples;
+            floats[k] = w.samples;
             got += 1;
         }
+        const set = try Set.quantize(gpa, &floats);
+        got = 0;
         c.save(io, id, set) catch |err| log.warn("stems not kept: {t}", .{err});
         c.evict(gpa, io);
         return set;
@@ -141,25 +157,12 @@ pub const Cache = struct {
         var buf: [1 << 16]u8 = undefined;
         var w = f.file.writer(io, &buf);
         const out = &w.interface;
-        var peak: f32 = 1;
-        for (set.samples) |x| for (x) |v| {
-            peak = @max(peak, @abs(v));
-        };
         var head: [24]u8 = @splat(0);
         @memcpy(head[0..8], magic);
         std.mem.writeInt(u64, head[8..16], set.samples[0].len / 2, .little);
-        std.mem.writeInt(u32, head[16..20], @bitCast(peak), .little);
+        std.mem.writeInt(u32, head[16..20], @bitCast(set.unit * 32767), .little);
         try out.writeAll(&head);
-        var q: [4096]i16 = undefined;
-        for (set.samples) |x| {
-            var at: usize = 0;
-            while (at < x.len) {
-                const n = @min(q.len, x.len - at);
-                for (q[0..n], x[at..][0..n]) |*s, v| s.* = @intFromFloat(@round(std.math.clamp(v / peak, -1, 1) * 32767));
-                try out.writeAll(std.mem.sliceAsBytes(q[0..n]));
-                at += n;
-            }
-        }
+        for (set.samples) |x| try out.writeAll(std.mem.sliceAsBytes(x));
         try out.flush();
         try f.replace(io);
     }
@@ -196,14 +199,16 @@ fn fileName(buf: *[32]u8, id: u64, ext: []const u8) []const u8 {
     return std.fmt.bufPrint(buf, "{x:0>16}{s}", .{ id, ext }) catch unreachable;
 }
 
-/// `stereo` at `rate` made into a stem for a track of `frames` frames at
+/// Stem `k` of `set` made into one for a track of `frames` frames at
 /// `to_rate`.
-pub fn fit(gpa: Allocator, io: Io, stereo: []const f32, to_rate: u32, frames: usize) ![]f32 {
-    const x = if (to_rate == rate) try gpa.dupe(f32, stereo) else try djinn.resample.resampleStereo(gpa, io, stereo, rate, to_rate);
-    return djinn.engine.fitted(gpa, x, 2 * frames) catch |err| {
-        gpa.free(x);
+pub fn fit(gpa: Allocator, io: Io, set: Set, k: usize, to_rate: u32, frames: usize) !djinn.engine.Pcm16 {
+    const x: djinn.engine.Pcm16 = .{ .samples = set.samples[k], .unit = set.unit };
+    if (to_rate != rate) return djinn.engine.resampleStem(gpa, io, x, rate, to_rate, 2 * frames);
+    const y = try gpa.dupe(i16, x.samples);
+    return .{ .samples = djinn.engine.fitted(gpa, y, 2 * frames) catch |err| {
+        gpa.free(y);
         return err;
-    };
+    }, .unit = x.unit };
 }
 
 test "stems survive the cache, within 16 bits" {
@@ -212,16 +217,24 @@ test "stems survive the cache, within 16 bits" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const c: Cache = .{ .dir = tmp.dir, .path = "", .tool = "" };
-    var set: Set = undefined;
-    for (&set.samples, 0..) |*x, k| {
+    var floats: [3][]f32 = undefined;
+    var want: [3][]f32 = undefined;
+    for (&floats, &want, 0..) |*x, *y, k| {
         x.* = try gpa.alloc(f32, 2 * 10000);
         for (x.*, 0..) |*v, i| v.* = 1.3 * @sin(@as(f32, @floatFromInt(i * (k + 1))) * 0.001);
+        y.* = try gpa.dupe(f32, x.*);
     }
+    defer for (want) |y| gpa.free(y);
+    var set = try Set.quantize(gpa, &floats);
     defer set.deinit(gpa);
     try c.save(io, 7, set);
     try std.testing.expect(c.has(io, 7));
     var back = (try c.load(gpa, io, 7)).?;
     defer back.deinit(gpa);
-    for (set.samples, back.samples) |a, b| for (a, b) |u, v| try std.testing.expectApproxEqAbs(u, v, 1.3 / 32767.0);
+    try std.testing.expectEqual(set.unit, back.unit);
+    for (set.samples, back.samples, want) |a, b, w| {
+        try std.testing.expectEqualSlices(i16, a, b);
+        for (b, w) |q, v| try std.testing.expectApproxEqAbs(v, @as(f32, @floatFromInt(q)) * back.unit, 1.3 / 32767.0);
+    }
     try std.testing.expect(try c.load(gpa, io, 8) == null);
 }

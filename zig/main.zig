@@ -43,7 +43,7 @@ fn onSignal(_: std.posix.SIG) callconv(.c) void {
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
-    const gpa = init.gpa;
+    const gpa: std.mem.Allocator = .{ .ptr = undefined, .vtable = &split_heap };
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var cfg: output.Config = .{};
     var port: u16 = 8080;
@@ -150,6 +150,7 @@ pub fn main(init: std.process.Init) !void {
     try server.serve(try .parse("0.0.0.0", port));
 }
 
+
 fn printDevice(_: void, d: output.Device) void {
     std.debug.print("{s} {s}\n", .{ if (d.default) "*" else " ", d.name });
 }
@@ -180,4 +181,43 @@ fn usageError() error{Usage} {
 test {
     _ = @import("server.zig");
     _ = @import("library.zig");
+}
+
+/// malloc for small blocks, the OS's pages for large ones: macOS malloc keeps
+/// freed large blocks resident (3.4 GB once 314 tracks were analysed, with
+/// no track loaded), and no call hands them back.
+const split_heap: std.mem.Allocator.VTable = .{ .alloc = SplitHeap.alloc, .resize = SplitHeap.resize, .remap = SplitHeap.remap, .free = SplitHeap.free };
+
+const SplitHeap = struct {
+    const Alignment = std.mem.Alignment;
+    const large = 1 << 20;
+
+    fn of(len: usize) std.mem.Allocator {
+        return if (len >= large) std.heap.page_allocator else std.heap.c_allocator;
+    }
+    fn alloc(_: *anyopaque, len: usize, a: Alignment, ra: usize) ?[*]u8 {
+        return of(len).rawAlloc(len, a, ra);
+    }
+    fn resize(_: *anyopaque, m: []u8, a: Alignment, len: usize, ra: usize) bool {
+        if ((m.len >= large) != (len >= large)) return false;
+        return of(len).rawResize(m, a, len, ra);
+    }
+    fn remap(_: *anyopaque, m: []u8, a: Alignment, len: usize, ra: usize) ?[*]u8 {
+        if ((m.len >= large) != (len >= large)) return null;
+        return of(len).rawRemap(m, a, len, ra);
+    }
+    fn free(_: *anyopaque, m: []u8, a: Alignment, ra: usize) void {
+        of(m.len).rawFree(m, a, ra);
+    }
+};
+
+test "blocks moving between malloc and the OS's pages are freed by the one that gave them" {
+    const gpa: std.mem.Allocator = .{ .ptr = undefined, .vtable = &split_heap };
+    var b = try gpa.alloc(u8, 100);
+    b[0] = 7;
+    b = try gpa.realloc(b, SplitHeap.large * 2);
+    b = try gpa.realloc(b, SplitHeap.large * 3);
+    b = try gpa.realloc(b, 10);
+    try std.testing.expectEqual(@as(u8, 7), b[0]);
+    gpa.free(b);
 }

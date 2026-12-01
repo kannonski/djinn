@@ -53,6 +53,13 @@ pub fn main(init: std.process.Init) !void {
     var best_mix: f64 = std.math.inf(f64);
     for (0..3) |_| best_mix = @min(best_mix, try mix(c));
     try c.out.print("mix   {d:.1} ns/frame (rust {d}), {d:.0}× realtime\n", .{ best_mix, rust_mix_ns, 1e9 / @as(f64, sr) / best_mix });
+    for ([_]bool{ false, true }) |kl| {
+        var best: [2]f64 = @splat(std.math.inf(f64));
+        for (0..3) |_| for (&best, [_]bool{ true, false }) |*b, with| {
+            b.* = @min(b.*, try stemMix(c, kl, with));
+        };
+        try c.out.print("stems {d:.1} ns/frame (none {d:.1}): one deck at +4%, vocals at half{s}\n", .{ best[0], best[1], if (kl) ", key lock" else "" });
+    }
     try out.interface.flush();
 }
 
@@ -179,6 +186,41 @@ fn mix(c: Ctx) !f64 {
         std.mem.doNotOptimizeAway(&buf);
     }
     return @as(f64, @floatFromInt(render_ns)) / @as(f64, @floatFromInt(blocks * block));
+}
+
+/// One deck at +4% with its vocals at half (stems at 0.2, 0.4 and 0.6 of the
+/// track), key lock on or off; returns render ns per frame.
+fn stemMix(c: Ctx, keylock: bool, stems: bool) !f64 {
+    var e: engine.Engine = .init(c.gpa, c.io);
+    const proc = try engine.Proc.create(c.gpa, sr);
+    defer proc.destroy(c.gpa);
+    defer e.deinit(proc);
+    e.sample_rate.store(sr, .monotonic);
+    const t = try loadWav(c, "a", sr);
+    if (stems) {
+        const st = try c.gpa.create(engine.Stems);
+        for (&st.parts, 0..) |*q, k| {
+            const x = try c.gpa.dupe(f32, t.samples);
+            defer c.gpa.free(x);
+            for (x) |*v| v.* *= 0.2 * @as(f32, @floatFromInt(k + 1));
+            q.* = try engine.quantize(c.gpa, x);
+        }
+        t.stems.store(st, .monotonic);
+    }
+    try e.load(0, t);
+    e.decks[0].setPitch(0.04);
+    e.decks[0].keylock.store(keylock, .monotonic);
+    e.decks[0].setStem(.vocals, 0.5);
+    e.play(0, true);
+    var buf: [block * 2]f32 = undefined;
+    for (0..20) |_| proc.render(&e, &buf, 2);
+    const blocks = 400;
+    const t0 = Io.Timestamp.now(c.io, .awake);
+    for (0..blocks) |_| {
+        proc.render(&e, &buf, 2);
+        std.mem.doNotOptimizeAway(&buf);
+    }
+    return @as(f64, @floatFromInt(t0.untilNow(c.io, .awake).toNanoseconds())) / (blocks * block);
 }
 
 fn blockOf(line: []const u8) usize {

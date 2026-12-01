@@ -125,12 +125,15 @@ Differences from the Rust engine:
   (`zig build stems`; macOS): ready 5.6 s after loading a 6-minute track,
   at once from the cache. The deck plays the track plus each stem times its
   level less the level of `other`, which is the track less the three: at
-  full levels it plays the file as it is, sample for sample. Levels move
-  in 10 ms. Under key lock the stretcher is fed 120 ms ahead, so it is fed
+  full levels it plays the file as it is, sample for sample. Stems are
+  held at 16 bits, as cached (each scaled to its loudest sample): half the
+  memory of floats, the rounding 96 dB down, and heard only when a stem
+  is turned. Levels move in 10 ms. Under key lock the stretcher is fed 120 ms ahead, so it is fed
   the levels each frame will be heard with, and starts over from the
   playhead (a 5 ms crossfade) when a level is turned: a stem turned off is
-  gone in 2 ms, not 120. One deck at +4%: 38 ns a frame with stems instead
-  of 27; key-locked, 72 instead of 68.
+  gone in 2 ms, not 120. One deck at +4% with a stem turned (`zig build
+  bench`): 40 ns a frame instead of 27 without stems (37 with float stems);
+  key-locked, 71 instead of 67.
 - Jumps, loop seams, starts and stops fade across 5 ms, also under key lock
   (a second stretcher per deck takes the new stream). A loop fades before
   its end, so the beat at its start plays whole; at a seam that turns a
@@ -155,6 +158,13 @@ Zig's own math and the changes above, so outputs differ in the last bits
   tracks if the rate changes; the Rust engine reopens with the old tracks.
   The page's build stamp is a hash of the embedded web files, not a build
   timestamp.
+- The host takes blocks of 1 MB and more straight from the OS's pages, the
+  rest from malloc: macOS malloc keeps freed large blocks resident and no
+  call hands them back. After analysing a 314-track library with no track
+  loaded it held 3.4 GB (now 25 MB); after seven loads with stems, 4.9 GB
+  for two decks (now 0.9 GB, with 16-bit stems). Loads take as long,
+  analyses agree. The library's analysis mixes each track down in place and
+  hands back the rest before analysing it: peak 1.4 GB, 2 tracks at a time.
 
 Not ported yet: mDNS (the host prints `<hostname>.local`, which macOS and
 Avahi already answer), WASM build.

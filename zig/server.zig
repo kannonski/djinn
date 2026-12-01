@@ -365,15 +365,15 @@ pub const Server = struct {
                     if (t.id != id or t.stems.load(.monotonic) != null) break :blk null;
                     break :blk .{ t.sample_rate, t.frames };
                 } orelse break;
-                var st: [3][]f32 = undefined;
+                var st: [3]djinn.engine.Pcm16 = undefined;
                 var made: usize = 0;
-                errdefer for (st[0..made]) |x| s.gpa.free(x);
-                for (&st, set.samples) |*x, y| {
-                    x.* = try stemcache.fit(s.gpa, s.io, y, want[0], want[1]);
+                errdefer for (st[0..made]) |x| s.gpa.free(x.samples);
+                for (&st, 0..) |*x, k| {
+                    x.* = try stemcache.fit(s.gpa, s.io, set, k, want[0], want[1]);
                     made += 1;
                 }
                 const stems = try s.gpa.create(djinn.engine.Stems);
-                stems.* = .{ .samples = st };
+                stems.* = .{ .parts = st };
                 s.engine.lock.lockUncancelable(s.io);
                 defer s.engine.lock.unlock(s.io);
                 const t = s.engine.loaded[d] orelse {

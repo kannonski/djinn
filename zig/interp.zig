@@ -48,25 +48,25 @@ pub const Kernel = struct {
         const idx: usize = @intCast(fp >> 32);
         const frac: u32 = @truncate(fp);
         if (frac == 0) return if (idx < frames) .{ s[2 * idx], s[2 * idx + 1] } else .{ 0, 0 };
-        return channels(window(s, idx) * k.coeffs(frac));
+        return channels(window(f32, s, idx) * k.coeffs(frac));
     }
 
-    /// The same read of `s[0] * g[0] + s[1] * g[1] + ...`, all as long.
-    pub inline fn readMix(k: *const Kernel, s: [4][]const f32, g: [4]f32, fp: u64) [2]f32 {
-        const frames = s[0].len / 2;
+    /// The same read of `t * g[0] + s[0] * g[1] + ...`, all as long.
+    pub inline fn readMix(k: *const Kernel, t: []const f32, s: [3][]const i16, g: [4]f32, fp: u64) [2]f32 {
+        const frames = t.len / 2;
         const idx: usize = @intCast(fp >> 32);
         const frac: u32 = @truncate(fp);
         if (frac == 0) {
             if (idx >= frames) return .{ 0, 0 };
-            var y: [2]f32 = .{ 0, 0 };
-            inline for (s, g) |x, w| {
-                y[0] += x[2 * idx] * w;
-                y[1] += x[2 * idx + 1] * w;
+            var y: [2]f32 = .{ t[2 * idx] * g[0], t[2 * idx + 1] * g[0] };
+            inline for (s, g[1..]) |x, w| {
+                y[0] += @as(f32, @floatFromInt(x[2 * idx])) * w;
+                y[1] += @as(f32, @floatFromInt(x[2 * idx + 1])) * w;
             }
             return y;
         }
-        var w: V = @splat(0);
-        inline for (s, g) |x, v| w += window(x, idx) * @as(V, @splat(v));
+        var w: V = window(f32, t, idx) * @as(V, @splat(g[0]));
+        inline for (s, g[1..]) |x, v| w += window(i16, x, idx) * @as(V, @splat(v));
         return channels(w * k.coeffs(frac));
     }
 
@@ -78,17 +78,24 @@ pub const Kernel = struct {
 };
 
 /// The taps around frame `idx` of `s`, silence beyond its ends.
-inline fn window(s: []const f32, idx: usize) V {
+inline fn window(comptime T: type, s: []const T, idx: usize) V {
     const frames = s.len / 2;
-    if (idx >= taps / 2 - 1 and idx + taps / 2 < frames) return s[2 * (idx + 1 - taps / 2) ..][0..lanes].*;
+    if (idx >= taps / 2 - 1 and idx + taps / 2 < frames) {
+        const x: @Vector(lanes, T) = s[2 * (idx + 1 - taps / 2) ..][0..lanes].*;
+        return if (T == f32) x else @floatFromInt(x);
+    }
     var a: [lanes]f32 = undefined;
     for (0..taps) |j| {
         const f = @as(isize, @intCast(idx + j)) - (taps / 2 - 1);
         const inside = f >= 0 and f < frames;
-        a[2 * j] = if (inside) s[2 * @as(usize, @intCast(f))] else 0;
-        a[2 * j + 1] = if (inside) s[2 * @as(usize, @intCast(f)) + 1] else 0;
+        a[2 * j] = if (inside) toF32(s[2 * @as(usize, @intCast(f))]) else 0;
+        a[2 * j + 1] = if (inside) toF32(s[2 * @as(usize, @intCast(f)) + 1]) else 0;
     }
     return a;
+}
+
+fn toF32(v: anytype) f32 {
+    return if (@TypeOf(v) == f32) v else @floatFromInt(v);
 }
 
 inline fn channels(y: V) [2]f32 {

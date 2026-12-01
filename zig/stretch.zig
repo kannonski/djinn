@@ -50,7 +50,9 @@ pub const Source = struct {
         const k = 2 * @as(usize, @intCast(f)) + c;
         const m = s.mix orelse return s.samples[k];
         const g = m.gains(f);
-        return s.samples[k] * g[0] + m.stems[0][k] * g[1] + m.stems[1][k] * g[2] + m.stems[2][k] * g[3];
+        var y = s.samples[k] * g[0];
+        inline for (m.stems, g[1..]) |x, w| y += @as(f32, @floatFromInt(x[k])) * w;
+        return y;
     }
 };
 
@@ -59,7 +61,8 @@ pub const Source = struct {
 /// up to frame `head`, which plays now, then on toward `target` by
 /// `log_decay` a frame, as long as the target holds.
 pub const Mix = struct {
-    stems: [3][]const f32,
+    /// Each sample times its gain, unit included.
+    stems: [3][]const i16,
     now: [4]f32,
     target: [4]f32,
     head: f64,

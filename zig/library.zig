@@ -161,11 +161,29 @@ pub const Library = struct {
     fn analyseOne(l: *Library, gpa: Allocator, io: Io, i: usize) !void {
         var d = try djinn.decode.file(gpa, io, l.paths[i]);
         defer d.deinit(gpa);
-        var a = try djinn.analysis.analyzeInterleaved(gpa, io, d.samples, d.channels, d.sample_rate, .{ .waveform_buckets = 1 });
+        // Mixed down in place, the rest handed back before the analysis
+        // takes its own memory: a third less at its peak.
+        const mono = downmix(d.samples, d.channels);
+        if (gpa.resize(d.samples, mono.len)) d.samples.len = mono.len;
+        var a = try djinn.analysis.analyzeMono(gpa, io, mono, d.sample_rate, .{ .waveform_buckets = 1 });
         defer a.deinit(gpa);
         var key_buf: [24]u8 = undefined;
         const key = std.fmt.bufPrint(&key_buf, "{s} {s}", .{ a.key.tonic, a.key.mode }) catch "";
         l.set(i, a.bpm, a.key.camelot, key);
+    }
+
+    /// The channels' mean, over the first frames of `x`; as
+    /// analysis.analyzeInterleaved has it.
+    fn downmix(x: []f32, channels: u16) []f32 {
+        const ch: usize = @max(channels, 1);
+        const n = x.len / ch;
+        if (ch == 1) return x;
+        for (0..n) |f| {
+            var acc: f32 = 0;
+            for (0..ch) |c| acc += x[f * ch + c];
+            x[f] = acc / @as(f32, @floatFromInt(ch));
+        }
+        return x[0..n];
     }
 
     fn save(l: *Library, gpa: Allocator, io: Io, cache: []const u8) void {
