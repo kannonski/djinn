@@ -4,6 +4,7 @@ pub const engine = @import("engine.zig");
 pub const fft = @import("fft.zig");
 pub const fx = @import("fx.zig");
 pub const interp = @import("interp.zig");
+pub const keynet = @import("keynet.zig");
 pub const marks = @import("marks.zig");
 pub const mixer = @import("mixer.zig");
 pub const resample = @import("resample.zig");

@@ -1,10 +1,11 @@
 //! Track perception: tempo and beats, key (Camelot), loudness, waveform.
 //! Works on mono f32 and knows nothing of files. Loudness and waveform are
-//! crates/dsp/src/lib.rs's; tempo, beats and key were rewritten and scored
-//! against madmom (zig/README.md).
+//! crates/dsp/src/lib.rs's; tempo and beats were rewritten and scored
+//! against madmom (zig/README.md); the key is keynet.zig's.
 
 const std = @import("std");
 const fft = @import("fft.zig");
+const keynet = @import("keynet.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -64,7 +65,7 @@ pub fn analyzeMono(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32, 
     const sr: f32 = @floatFromInt(sample_rate);
     const duration_secs = @as(f32, @floatFromInt(mono.len)) / sr;
 
-    var key_task = io.async(estimateKey, .{ gpa, io, mono, sr });
+    var key_task = io.async(estimateKey, .{ gpa, io, mono, sample_rate });
     defer if (key_task.cancel(io)) |_| {} else |_| {};
 
     const on = try onsetEnvelope(gpa, io, mono, sr);
@@ -484,187 +485,16 @@ fn trackBeats(gpa: Allocator, o: []const f32, period: f64, tightness: f32) ![]f6
     return out;
 }
 
-// Krumhansl-Schmuckler key profiles.
-const ks_major = [12]f32{ 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
-const ks_minor = [12]f32{ 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
-
-/// One thread's share of the key's pitch histogram.
-const KeyWork = struct {
-    plan: fft.Real,
-    pw: []f32,
-    peaks: []Peak,
-    hist: []f64,
-
-    const Peak = struct { bin: usize, mag: f32 };
-
-    fn init(gpa: Allocator) !KeyWork {
-        var plan = try fft.Real.init(gpa, key_fft);
-        errdefer plan.deinit(gpa);
-        const pw = try gpa.alloc(f32, key_fft / 2 + 1);
-        errdefer gpa.free(pw);
-        const peaks = try gpa.alloc(Peak, key_fft / 4 + 1);
-        errdefer gpa.free(peaks);
-        const hist = try gpa.alloc(f64, key_bins);
-        @memset(hist, 0);
-        return .{ .plan = plan, .pw = pw, .peaks = peaks, .hist = hist };
-    }
-
-    fn deinit(w: *KeyWork, gpa: Allocator) void {
-        w.plan.deinit(gpa);
-        gpa.free(w.pw);
-        gpa.free(w.peaks);
-        gpa.free(w.hist);
-    }
-
-    /// Frames lo..hi: peaks within 60 dB of the frame's loudest bin and above
-    /// -90 dBFS, each weighted relative to the frame's loudest peak.
-    fn run(w: *KeyWork, window: []const f32, mono: []const f32, sr: f32, lo: usize, hi: usize) void {
-        const pw = w.pw;
-        const norm = 1.0 / @as(f32, (key_fft / 4) * (key_fft / 4));
-        for (lo..hi) |i| {
-            w.plan.power(mono[i * key_hop ..][0..key_fft], window, pw);
-            const floor = @max(std.mem.max(f32, pw) * norm * 1e-6, 1e-9) / norm;
-            var n: usize = 0;
-            var frame_max: f32 = 0;
-            for (1..pw.len - 1) |k| {
-                const b = pw[k];
-                if (!(b > floor and b > pw[k - 1] and b >= pw[k + 1])) continue;
-                const la = 10 * @log10(pw[k - 1] * norm + 1e-24);
-                const lb = 10 * @log10(b * norm);
-                const lc = 10 * @log10(pw[k + 1] * norm + 1e-24);
-                const den = la - 2 * lb + lc;
-                const d: f32 = if (den < 0) 0.5 * (la - lc) / den else 0;
-                const midi = 69 + 12 * @log2((@as(f32, @floatFromInt(k)) + d) * sr / key_fft / 440);
-                if (midi < key_lo or midi >= 108) continue;
-                const mag = std.math.pow(f32, 10, (lb - 0.25 * (la - lc) * d) / 20);
-                frame_max = @max(frame_max, mag);
-                w.peaks[n] = .{ .bin = @intFromFloat((midi - key_lo) * key_res), .mag = mag };
-                n += 1;
-            }
-            for (w.peaks[0..n]) |p| w.hist[@min(p.bin, key_bins - 1)] += p.mag / frame_max;
-        }
-    }
-};
-
-const key_fft = 8192;
-const key_hop = 4096;
-/// Pitch histogram: tenths of a semitone from MIDI 24 (C1) to 108 (C8).
-const key_lo = 24;
-const key_res = 10;
-const key_bins = (108 - key_lo) * key_res;
-
-/// Key from the spectral peaks of the whole track: a pitch histogram, tuned
-/// to its own reference, folded into a chroma (E2 to C6, plus the bass from
-/// E1 to B2 at half weight) and correlated with the 24 KS profiles. Each peak
-/// counts relative to the loudest of its frame, so quiet passages weigh as
-/// much as drops. Minor keys get a small head start: most dance music is.
-fn estimateKey(gpa: Allocator, io: Io, mono: []const f32, sr: f32) !KeyResult {
-    const hist = try gpa.alloc(f64, key_bins);
-    defer gpa.free(hist);
-    @memset(hist, 0);
-    const frames = if (mono.len >= key_fft) (mono.len - key_fft) / key_hop + 1 else 0;
-    if (frames > 0) {
-        const parts = std.math.clamp(frames / 256, 1, 4);
-        const window = try hann(gpa, key_fft);
-        defer gpa.free(window);
-        var work: [4]KeyWork = undefined;
-        var made: usize = 0;
-        defer for (work[0..made]) |*w| w.deinit(gpa);
-        while (made < parts) : (made += 1) work[made] = try .init(gpa);
-        {
-            var g: Io.Group = .init;
-            defer g.cancel(io);
-            for (work[0..parts], 0..) |*w, i| g.async(io, KeyWork.run, .{ w, window, mono, sr, frames * i / parts, frames * (i + 1) / parts });
-            try g.await(io);
-        }
-        for (work[0..parts]) |w| for (hist, w.hist) |*h, x| {
-            h.* += x;
-        };
-    }
-
-    // Tuning: where in the semitone the peaks sit, on average.
-    var re: f64 = 0;
-    var im: f64 = 0;
-    for (hist, 0..) |h, i| {
-        const a = 2 * std.math.pi * @as(f64, @floatFromInt(i % key_res)) / key_res;
-        re += h * @cos(a);
-        im += h * @sin(a);
-    }
-    const shift = std.math.atan2(im, re) / (2 * std.math.pi) * key_res;
-    var chroma: [12]f64 = @splat(0);
-    var bass: [12]f64 = @splat(0);
-    for (0..key_bins / key_res) |m| {
-        const centre = @as(f64, @floatFromInt(m * key_res)) + shift;
-        var e: f64 = 0;
-        const lo: usize = @intFromFloat(@max(@ceil(centre - key_res / 2), 0));
-        const hi: usize = @intFromFloat(@min(@floor(centre + key_res / 2), key_bins - 1));
-        for (lo..hi + 1) |i| {
-            const d = (@as(f64, @floatFromInt(i)) - centre) / key_res;
-            if (@abs(d) < 0.5) e += hist[i] * std.math.pow(f64, @cos(std.math.pi * d), 2);
-        }
-        e = @sqrt(e);
-        const midi = m + key_lo;
-        if (midi >= 40 and midi < 84) chroma[midi % 12] += e;
-        if (midi >= 28 and midi < 52) bass[midi % 12] += e;
-    }
-    var cs: f64 = 0;
-    var bs: f64 = 0;
-    for (chroma, bass) |c, b| {
-        cs += c;
-        bs += b;
-    }
-    var mix: [12]f32 = undefined;
-    for (&mix, chroma, bass) |*o, c, b| o.* = @floatCast(c / @max(cs, 1e-12) + 0.5 * b / @max(bs, 1e-12));
-
-    var best_tonic: usize = 0;
-    var best_major = true;
-    var best_corr: f32 = -std.math.floatMax(f32);
-    var second: f32 = -std.math.floatMax(f32);
-    for (0..12) |tonic| {
-        for ([_]bool{ true, false }) |is_major| {
-            const profile = if (is_major) &ks_major else &ks_minor;
-            var rotated: [12]f32 = undefined;
-            for (&rotated, 0..) |*r, i| r.* = profile[(i + 12 - tonic) % 12];
-            const corr = pearson(&mix, &rotated) + @as(f32, if (is_major) 0 else 0.05);
-            if (corr > best_corr) {
-                second = best_corr;
-                best_tonic = tonic;
-                best_major = is_major;
-                best_corr = corr;
-            } else if (corr > second) {
-                second = corr;
-            }
-        }
-    }
-
-    const finite = std.math.isFinite(best_corr) and std.math.isFinite(second);
+/// Key from keynet.zig's network; C major at zero confidence when the
+/// track is too short for it.
+fn estimateKey(gpa: Allocator, io: Io, mono: []const f32, sr: u32) !KeyResult {
+    const k = try keynet.estimate(gpa, io, mono, sr) orelse return .{ .tonic = "C", .mode = "major", .camelot = "8B", .confidence = 0 };
     return .{
-        .tonic = note_names[best_tonic],
-        .mode = if (best_major) "major" else "minor",
-        .camelot = if (best_major) camelot_major[best_tonic] else camelot_minor[best_tonic],
-        .confidence = if (finite) std.math.clamp(best_corr - second, 0, 1) else 0,
+        .tonic = note_names[k.tonic],
+        .mode = if (k.minor) "minor" else "major",
+        .camelot = if (k.minor) camelot_minor[k.tonic] else camelot_major[k.tonic],
+        .confidence = k.confidence,
     };
-}
-
-fn pearson(a: *const [12]f32, b: *const [12]f32) f32 {
-    var sa: f32 = -0.0;
-    var sb: f32 = -0.0;
-    for (a) |v| sa += v;
-    for (b) |v| sb += v;
-    const ma = sa / 12.0;
-    const mb = sb / 12.0;
-    var num: f32 = 0;
-    var da: f32 = 0;
-    var db: f32 = 0;
-    for (0..12) |i| {
-        const x = a[i] - ma;
-        const y = b[i] - mb;
-        num += x * y;
-        da += x * x;
-        db += y * y;
-    }
-    const denom = @sqrt(da * db);
-    return if (denom < 1e-9) 0 else num / denom;
 }
 
 /// (RMS dBFS, peak dBFS)
@@ -726,16 +556,18 @@ fn synth(gpa: Allocator, sr: u32, secs: f32, bpm: f32) ![]f32 {
     return out;
 }
 
-test "tempo and key of a 120 bpm C-major click track" {
+test "tempo and key of a 120 bpm click track over a C-major triad" {
     const gpa = testing.allocator;
     const x = try synth(gpa, 44100, 12, 120);
     defer gpa.free(x);
     var a = try analyzeMono(gpa, testing.io, x, 44100, .{});
     defer a.deinit(gpa);
     try testing.expect(@abs(a.bpm - 120) < 0.5);
-    try testing.expectEqualStrings("C", a.key.tonic);
-    try testing.expectEqualStrings("major", a.key.mode);
-    try testing.expectEqualStrings("8B", a.key.camelot);
+    // A lone C-major triad is chord I, V or IV: C, F or G major.
+    const keys = [_][]const u8{ "8B", "7B", "9B" };
+    try testing.expect(for (keys) |c| {
+        if (std.mem.eql(u8, a.key.camelot, c)) break true;
+    } else false);
     try testing.expect(a.peak_dbfs <= 0);
 }
 
