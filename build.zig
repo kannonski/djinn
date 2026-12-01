@@ -77,6 +77,17 @@ pub fn build(b: *std.Build) void {
         mod.linkSystemLibrary("mlxc", .{});
         const stems = b.addExecutable(.{ .name = "djinn-stems", .root_module = mod });
         b.step("stems", "Build djinn-stems (needs mlx-c: brew install mlx-c)").dependOn(&b.addInstallArtifact(stems, .{}).step);
+        const beats_mod = b.createModule(.{
+            .root_source_file = b.path("zig/stems/beats.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{ .name = "djinn", .module = fast }},
+            .link_libc = true,
+        });
+        beats_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
+        beats_mod.linkSystemLibrary("mlxc", .{});
+        const beats = b.addExecutable(.{ .name = "djinn-beats", .root_module = beats_mod });
+        b.step("beats", "Build djinn-beats, Beat This! on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(beats, .{}).step);
     }
 }
 

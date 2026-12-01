@@ -69,6 +69,12 @@ extern fn mlx_fast_layer_norm(r: *Array, x: Array, w: Array, b: Array, eps: f32,
 extern fn mlx_fast_scaled_dot_product_attention(r: *Array, q: Array, k: Array, v: Array, scale: f32, mask_mode: [*:0]const u8, mask: Array, sinks: Array, force_fused: bool, s: Stream) c_int;
 extern fn mlx_fft_rfft(r: *Array, a: Array, n: c_int, axis: c_int, norm: c_int, s: Stream) c_int;
 extern fn mlx_fft_irfft(r: *Array, a: Array, n: c_int, axis: c_int, norm: c_int, s: Stream) c_int;
+extern fn mlx_matmul(r: *Array, a: Array, b: Array, s: Stream) c_int;
+extern fn mlx_sqrt(r: *Array, a: Array, s: Stream) c_int;
+extern fn mlx_log1p(r: *Array, a: Array, s: Stream) c_int;
+extern fn mlx_fast_rms_norm(r: *Array, x: Array, w: Array, eps: f32, s: Stream) c_int;
+const OptionalFloat = extern struct { value: f32, has_value: bool };
+extern fn mlx_fast_rope(r: *Array, x: Array, dims: c_int, traditional: bool, base: OptionalFloat, scale: f32, offset: c_int, freqs: Array, s: Stream) c_int;
 
 pub const Error = error{Mlx} || Allocator.Error;
 
@@ -338,6 +344,24 @@ pub const Ctx = struct {
     }
     pub fn irfft(ctx: *Ctx, a: Array, n: c_int, axis: c_int) Error!Array {
         return ctx.op(mlx_fft_irfft, .{ a, n, axis, fft_norm_backward });
+    }
+    pub fn matmul(ctx: *Ctx, a: Array, b: Array) Error!Array {
+        return ctx.op(mlx_matmul, .{ a, b });
+    }
+    pub fn sqrt(ctx: *Ctx, a: Array) Error!Array {
+        return ctx.op(mlx_sqrt, .{a});
+    }
+    pub fn log1p(ctx: *Ctx, a: Array) Error!Array {
+        return ctx.op(mlx_log1p, .{a});
+    }
+    /// x / sqrt(mean(x², last axis) + eps) * w
+    pub fn rmsNorm(ctx: *Ctx, x: Array, w: Array, eps: f32) Error!Array {
+        return ctx.op(mlx_fast_rms_norm, .{ x, w, eps });
+    }
+    /// Rotary embedding of the last axis over the second to last, positions
+    /// from 0; `traditional` rotates adjacent pairs rather than halves.
+    pub fn rope(ctx: *Ctx, x: Array, dims: c_int, traditional: bool, base: f32) Error!Array {
+        return ctx.op(mlx_fast_rope, .{ x, dims, traditional, OptionalFloat{ .value = base, .has_value = true }, @as(f32, 1), @as(c_int, 0), Array{} });
     }
 
     /// a[..., start:stop, ...] on one axis.

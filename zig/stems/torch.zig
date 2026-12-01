@@ -1,6 +1,7 @@
 //! The tensors of a PyTorch checkpoint in torch.save's zip format, as demucs
-//! saves its models: a pickled dict whose "state" maps parameter names to
-//! tensors stored uncompressed beside the pickle. The unpickler runs the
+//! and PyTorch Lightning save models: a pickled dict whose "state" (demucs) or
+//! "state_dict" (Lightning) maps parameter names to tensors stored
+//! uncompressed beside the pickle. Integer tensors (batch counters) are skipped. The unpickler runs the
 //! opcodes torch.save emits and builds values only as far as finding the
 //! tensors needs; anything else in the pickle becomes an opaque object.
 
@@ -68,7 +69,7 @@ pub const Checkpoint = struct {
         }
         var vm: Unpickler = .{ .a = a, .files = &files, .prefix = prefix };
         const root = try vm.run(pickle orelse return error.BadCheckpoint);
-        const state = (root.get("state") orelse return error.BadCheckpoint).asDict() orelse return error.BadCheckpoint;
+        const state = (root.get("state") orelse (root.get("state_dict") orelse return error.BadCheckpoint)).asDict() orelse return error.BadCheckpoint;
         for (state.items) |kv| {
             if (kv.k == .str and kv.v == .tensor) try c.tensors.put(a, kv.k.str, kv.v.tensor);
         }
@@ -341,6 +342,8 @@ const Unpickler = struct {
             .{ .bfloat16, 2 }
         else if (std.mem.eql(u8, storage, "FloatStorage"))
             .{ .float32, 4 }
+        else if (std.mem.eql(u8, storage, "LongStorage"))
+            return .object
         else {
             std.log.err("checkpoint: unsupported tensor storage {s}", .{storage});
             return error.BadCheckpoint;

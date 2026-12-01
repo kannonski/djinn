@@ -237,3 +237,30 @@ M5 Pro, 7.3-minute track: 112x real time (4.1 s end to end), 0.5 GB of RAM,
 Against Meta's PyTorch model (float32, MPS) the stems differ by 43-59 dB
 (float16) and 49-61 dB (float32) below the signal, and the four stems sum
 back to the input within about -40 dB.
+
+## Beats and downbeats (macOS)
+
+`djinn-beats` finds beats and downbeats with Beat This! (Foscarin, Schlüter
+and Widmer 2024, CPJKU, MIT) on the GPU through MLX (`zig/stems/beatthis.zig`),
+reading the authors' checkpoint as is. Not yet used by the engine, whose beats
+still come from the analysis above.
+
+```sh
+curl -fL --create-dirs -o ~/.cache/djinn/beat_this-final0.ckpt \
+  https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt
+zig build beats                        # zig-out/bin/djinn-beats
+djinn-beats track.mp3 ...              # path, beats, downbeats (s), ms
+```
+
+- Same spectrogram, model, 30 s chunking and peak picking as the authors'
+  `File2Beats` (no DBN). With `MLX_ENABLE_TF32=0` its frame logits match
+  PyTorch's within 0.0006 on GTZAN clips. MLX's default on M5 is TF32
+  matrix products, which move logits by up to 0.2 and change one downbeat
+  hit in GTZAN; that default is kept, about 20% faster.
+- GTZAN (998 clips, Marchand's beat and downbeat annotations, ±70 ms
+  F-measure): beats 0.887, downbeats 0.782, tempo neither halved nor doubled
+  83%, as in PyTorch; the analysis above scores 0.754 on beats and 71% on
+  tempo, and madmom's downbeat tracker 0.857 / 0.643 / 79%. The checkpoint
+  was trained without GTZAN.
+- M5 Pro, 6.5-minute track: about 0.65 s, decoding excluded. `small0.ckpt`
+  (2 M parameters instead of 20 M) also loads: 0.882 / 0.766 / 83%.
