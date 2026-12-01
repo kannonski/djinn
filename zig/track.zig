@@ -7,6 +7,7 @@ const resample = @import("resample.zig");
 const sync = @import("sync.zig");
 const marks = @import("marks.zig");
 const engine = @import("engine.zig");
+const netbeats = @import("netbeats.zig");
 const Track = engine.Track;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -21,13 +22,22 @@ pub const Decoded = struct {
     }
 };
 
-/// CPU-heavy: call off the audio thread. Analysis, the kick envelope and
-/// resampling run concurrently on `io`.
-pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_sr: u32) !*Track {
+/// Beats found elsewhere (djinn-beats) for a track, given its audio and its
+/// id; null keeps the analysis' own. Owned by the caller.
+pub const BeatSource = struct {
+    ctx: *anyopaque,
+    get: *const fn (ctx: *anyopaque, gpa: Allocator, io: Io, decoded: Decoded, id: u64) ?netbeats.NetBeats,
+};
+
+/// CPU-heavy: call off the audio thread. Analysis, the kick envelope,
+/// resampling and `beats` run concurrently on `io`.
+pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_sr: u32, beats_from: ?BeatSource) !*Track {
     var an_task = io.async(analysis.analyzeInterleaved, .{ gpa, io, decoded.samples, decoded.channels, decoded.sample_rate, .{} });
     var kick_task = io.async(sync.KickEnvelope.init, .{ gpa, decoded.samples, decoded.channels, decoded.sample_rate });
-    var id_task = io.async(marks.trackId, .{ decoded.samples, decoded.channels, decoded.sample_rate });
-    defer _ = id_task.await(io);
+    const id = marks.trackId(decoded.samples, decoded.channels, decoded.sample_rate);
+    var net_task = if (beats_from) |src| io.async(fetchBeats, .{ src, gpa, io, decoded, id }) else null;
+    var net_done = false;
+    defer if (!net_done) if (net_task) |*f| if (f.cancel(io)) |n| n.deinit(gpa);
     defer if (kick_task.await(io)) |k| {
         var kk = k;
         kk.deinit(gpa);
@@ -42,6 +52,13 @@ pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_
     errdefer gpa.free(samples);
     var an = try an_task.await(io);
     errdefer an.deinit(gpa);
+    if (net_task) |*f| {
+        net_done = true;
+        if (f.await(io)) |n| {
+            defer n.deinit(gpa);
+            try an.useBeats(gpa, n);
+        }
+    }
 
     const kicks = try kick_task.await(io);
     const beats = try sync.onKicks(gpa, kicks, an.beats, an.steady);
@@ -58,9 +75,13 @@ pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_
         .analysis = an,
         .grid = grid,
         .marks = .{ .cue = .init(@as(u64, firstSound(samples)) << engine.fp_shift) },
-        .id = id_task.await(io),
+        .id = id,
     };
     return t;
+}
+
+fn fetchBeats(src: BeatSource, gpa: Allocator, io: Io, decoded: Decoded, id: u64) ?netbeats.NetBeats {
+    return src.get(src.ctx, gpa, io, decoded, id);
 }
 
 /// The first frame above -60 dBFS, where the cue point starts.

@@ -6,6 +6,7 @@
 const std = @import("std");
 const fft = @import("fft.zig");
 const keynet = @import("keynet.zig");
+const netbeats = @import("netbeats.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -31,6 +32,9 @@ pub const Analysis = struct {
     /// track's drift and `bpm` is the average.
     steady: bool,
     beats: []f32,
+    /// Indices into `beats` of the bars' first beats, when djinn-beats found
+    /// them (`useBeats`); empty otherwise.
+    downbeats: []u32 = &.{},
     key: KeyResult,
     loudness_dbfs: f32,
     peak_dbfs: f32,
@@ -38,9 +42,141 @@ pub const Analysis = struct {
 
     pub fn deinit(a: *Analysis, gpa: Allocator) void {
         gpa.free(a.beats);
+        gpa.free(a.downbeats);
         gpa.free(a.waveform);
     }
+
+    /// Takes djinn-beats' beats and downbeats (Beat This!) instead of its
+    /// own. Steady by `drifts`' test, the beats become a constant
+    /// grid over the whole track, fitted with each beat numbered by whole
+    /// periods so that one missed in a break does not bend it, and the bars
+    /// every 3 or 4 beats from where most downbeats fall. Otherwise the beats
+    /// are kept, gaps of whole periods filled, each downbeat on its nearest
+    /// beat. Fewer than 16 beats: nothing changes.
+    pub fn useBeats(a: *Analysis, gpa: Allocator, net: netbeats.NetBeats) !void {
+        const b = net.beats;
+        if (b.len < 16) return;
+        const p0 = try medianStep(gpa, b);
+        if (!(p0 > 0)) return;
+        // Times are whole 20 ms frames, so p0 can be 2% off: each beat is
+        // numbered from the last one that fell on the grid, not from the first.
+        const idx = try gpa.alloc(f64, b.len);
+        defer gpa.free(idx);
+        const on = try gpa.alloc(bool, b.len);
+        defer gpa.free(on);
+        var at = b[0];
+        var at_k: f64 = 0;
+        for (idx, on, b) |*k, *o, t| {
+            const x = at_k + (t - at) / p0;
+            k.* = @round(x);
+            o.* = @abs(x - k.*) < 0.25;
+            if (o.*) {
+                at = t;
+                at_k = k.*;
+            }
+        }
+        var n: f64 = 0;
+        var sx: f64 = 0;
+        var sy: f64 = 0;
+        var sxx: f64 = 0;
+        var sxy: f64 = 0;
+        for (idx, b, on) |x, y, o| {
+            if (!o) continue;
+            n += 1;
+            sx += x;
+            sy += y;
+            sxx += x * x;
+            sxy += x * y;
+        }
+        const period = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+        const icpt = (sy - period * sx) / n;
+        if (!(period > 0)) return;
+        // `drifts`' 15 ms, plus the 10 ms a 20 ms frame can put a beat off.
+        var far: usize = 0;
+        for (idx, b) |x, y| {
+            if (@abs(y - icpt - period * x) > 0.025) far += 1;
+        }
+        const steady = far * 10 <= b.len;
+
+        var beats: std.ArrayList(f32) = .empty;
+        errdefer beats.deinit(gpa);
+        if (steady) {
+            const offset = @mod(icpt, period);
+            var k: f64 = 0;
+            while (offset + k * period <= a.duration_secs) : (k += 1) try beats.append(gpa, @floatCast(offset + k * period));
+        } else {
+            for (b, 0..) |t, i| {
+                if (i > 0) {
+                    const gap = t - b[i - 1];
+                    const fill = @round(gap / period) - 1;
+                    var j: f64 = 1;
+                    while (j <= fill and gap / (fill + 1) > 0.5 * period) : (j += 1) try beats.append(gpa, @floatCast(b[i - 1] + gap * j / (fill + 1)));
+                }
+                try beats.append(gpa, @floatCast(t));
+            }
+        }
+        if (beats.items.len < 2) {
+            beats.deinit(gpa);
+            return;
+        }
+        const grid = try beats.toOwnedSlice(gpa);
+        errdefer gpa.free(grid);
+        const downs = try downbeatIndices(gpa, grid, net.downbeats, steady);
+        gpa.free(a.beats);
+        gpa.free(a.downbeats);
+        a.beats = grid;
+        a.downbeats = downs;
+        a.steady = steady;
+        a.bpm = @floatCast(60 / period);
+        a.beat_offset_secs = grid[0];
+    }
 };
+
+/// Median of the steps between successive times.
+fn medianStep(gpa: Allocator, t: []const f64) !f64 {
+    const d = try gpa.alloc(f64, t.len - 1);
+    defer gpa.free(d);
+    for (d, 0..) |*x, i| x.* = t[i + 1] - t[i];
+    std.mem.sort(f64, d, {}, std.sort.asc(f64));
+    return d[d.len / 2];
+}
+
+/// The index of the beat nearest each downbeat; with a steady grid, instead
+/// every 3rd or 4th beat (whichever spacing the downbeats mostly have) from
+/// the index most of them fall on.
+fn downbeatIndices(gpa: Allocator, beats: []const f32, downbeats: []const f64, steady: bool) ![]u32 {
+    var near: std.ArrayList(u32) = .empty;
+    errdefer near.deinit(gpa);
+    for (downbeats) |t| {
+        var lo: usize = 0;
+        var hi: usize = beats.len;
+        while (lo < hi) {
+            const mid = (lo + hi) / 2;
+            if (beats[mid] < t) lo = mid + 1 else hi = mid;
+        }
+        var k = @min(lo, beats.len - 1);
+        if (k > 0 and @abs(beats[k - 1] - t) < @abs(beats[k] - t)) k -= 1;
+        if (near.items.len == 0 or near.items[near.items.len - 1] != k) try near.append(gpa, @intCast(k));
+    }
+    if (!steady or near.items.len < 2) return near.toOwnedSlice(gpa);
+    defer near.deinit(gpa);
+    var spacing: [5]usize = @splat(0);
+    for (near.items[1..], near.items[0 .. near.items.len - 1]) |x, y| {
+        if (x - y == 3 or x - y == 4) spacing[x - y] += 1;
+    }
+    const bar: u32 = if (spacing[3] > spacing[4]) 3 else 4;
+    var phase: [4]usize = @splat(0);
+    for (near.items) |x| phase[x % bar] += 1;
+    var first: u32 = 0;
+    for (0..bar) |p| {
+        if (phase[p] > phase[first]) first = @intCast(p);
+    }
+    var out: std.ArrayList(u32) = .empty;
+    errdefer out.deinit(gpa);
+    var k = first;
+    while (k < beats.len) : (k += bar) try out.append(gpa, k);
+    return out.toOwnedSlice(gpa);
+}
 
 pub const Options = struct {
     waveform_buckets: usize = 6000,
@@ -650,4 +786,27 @@ test "beats that follow a drifting tempo" {
         }
     }
     try testing.expect(near >= 190);
+}
+
+test "network beats on 20 ms frames, one missed and one stray: the 122 bpm grid and its bars" {
+    const gpa = testing.allocator;
+    const period = 60.0 / 122.0;
+    var beats: std.ArrayList(f64) = .empty;
+    defer beats.deinit(gpa);
+    var downs: std.ArrayList(f64) = .empty;
+    defer downs.deinit(gpa);
+    for (0..680) |k| {
+        const t = @round((0.2 + @as(f64, @floatFromInt(k)) * period) * 50) / 50;
+        if (k % 4 == 1) try downs.append(gpa, t);
+        if (k != 300) try beats.append(gpa, t);
+        if (k == 500) try beats.append(gpa, t + 0.26);
+    }
+    var a: Analysis = .{ .sample_rate = 44100, .duration_secs = 334, .bpm = 0, .beat_offset_secs = 0, .steady = false, .beats = &.{}, .key = undefined, .loudness_dbfs = 0, .peak_dbfs = 0, .waveform = &.{} };
+    defer a.deinit(gpa);
+    try a.useBeats(gpa, .{ .beats = beats.items, .downbeats = downs.items });
+    try testing.expect(a.steady);
+    try testing.expectApproxEqAbs(122, a.bpm, 0.01);
+    try testing.expectApproxEqAbs(0.2 + 600 * period, a.beats[600], 0.005);
+    try testing.expectEqualSlices(u32, &.{ 1, 5, 9 }, a.downbeats[0..3]);
+    try testing.expectEqual(677, a.downbeats[a.downbeats.len - 1]);
 }

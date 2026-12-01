@@ -19,6 +19,8 @@ const usage =
     \\  --batch N        30 s chunks per forward pass, 1 to 64 (default: 4)
     \\  --logits DIR     also write each file's frame logits, 50 a second, to
     \\                   DIR/<name>.f32: all beat logits, then all downbeat ones
+    \\  --out-dir DIR    also keep each file's beats in DIR/<name>.beats
+    \\  --out FILE       keep the beats of the one FILE given there (for the host)
     \\
 ;
 
@@ -34,6 +36,8 @@ pub fn main(init: std.process.Init) !void {
     var files: std.ArrayList([]const u8) = .empty;
     var weights: ?[]const u8 = null;
     var logits_dir: ?[]const u8 = null;
+    var out_dir: ?[]const u8 = null;
+    var out_file: ?[]const u8 = null;
     var batch: usize = 4;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -42,6 +46,10 @@ pub fn main(init: std.process.Init) !void {
             weights = try value(args, &i);
         } else if (eql(a, "--logits")) {
             logits_dir = try value(args, &i);
+        } else if (eql(a, "--out-dir")) {
+            out_dir = try value(args, &i);
+        } else if (eql(a, "--out")) {
+            out_file = try value(args, &i);
         } else if (eql(a, "--batch")) {
             batch = try std.fmt.parseInt(usize, try value(args, &i), 10);
             if (batch == 0 or batch > 64) return usageError();
@@ -51,7 +59,7 @@ pub fn main(init: std.process.Init) !void {
             try files.append(arena, a);
         }
     }
-    if (files.items.len == 0) return usageError();
+    if (files.items.len == 0 or (out_file != null and files.items.len != 1)) return usageError();
     const path = weights orelse blk: {
         const home = init.environ_map.get("HOME") orelse return usageError();
         for ([_][]const u8{ ".cache/djinn", ".cache/torch/hub/checkpoints" }) |dir| {
@@ -90,6 +98,18 @@ pub fn main(init: std.process.Init) !void {
         for (b.downbeats, 0..) |x, k| try w.print("{s}{d:.2}", .{ if (k > 0) "," else "", x });
         try w.print("\t{d:.0}\n", .{ms});
         try w.flush();
+        if (out_dir) |dir| {
+            const name = try std.fmt.allocPrint(gpa, "{s}.beats", .{std.fs.path.basename(file)});
+            defer gpa.free(name);
+            var d = try Io.Dir.cwd().openDir(io, dir, .{});
+            defer d.close(io);
+            try djinn.netbeats.write(io, d, name, b.beats, b.downbeats);
+        }
+        if (out_file) |p| {
+            var d = try Io.Dir.cwd().openDir(io, std.fs.path.dirname(p) orelse ".", .{});
+            defer d.close(io);
+            try djinn.netbeats.write(io, d, std.fs.path.basename(p), b.beats, b.downbeats);
+        }
         if (logits_dir) |dir| {
             const name = try std.fmt.allocPrint(gpa, "{s}/{s}.f32", .{ dir, std.fs.path.basename(file) });
             defer gpa.free(name);

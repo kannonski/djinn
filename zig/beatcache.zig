@@ -1,0 +1,81 @@
+//! Beats for the host: djinn-beats' beats and downbeats (Beat This!) of each
+//! track, kept on disk under the hash of its audio, found with djinn-beats
+//! when they are not there. A track takes it about a second on the GPU the
+//! first time; without djinn-beats or its weights, the analysis' own beats
+//! are used.
+
+const std = @import("std");
+const djinn = @import("djinn");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.beats);
+
+pub const Cache = struct {
+    dir: Io.Dir,
+    /// The directory's path, for djinn-beats.
+    path: []const u8,
+    /// djinn-beats, as found next to the host or on PATH.
+    tool: []const u8,
+
+    pub fn source(c: *Cache) djinn.track.BeatSource {
+        return .{ .ctx = c, .get = get };
+    }
+
+    fn get(ctx: *anyopaque, gpa: Allocator, io: Io, d: djinn.track.Decoded, id: u64) ?djinn.netbeats.NetBeats {
+        const c: *Cache = @ptrCast(@alignCast(ctx));
+        return c.fetch(gpa, io, d, id) catch |err| {
+            if (err != error.Canceled) log.warn("analysis beats instead: {t}", .{err});
+            return null;
+        };
+    }
+
+    fn fetch(c: *Cache, gpa: Allocator, io: Io, d: djinn.track.Decoded, id: u64) !djinn.netbeats.NetBeats {
+        var name_buf: [32]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buf, "{x:0>16}.beats", .{id}) catch unreachable;
+        if (try djinn.netbeats.read(gpa, io, c.dir, name)) |n| return n;
+
+        // Mono is all djinn-beats uses (Beat This! averages the channels).
+        var in_buf: [32]u8 = undefined;
+        const in_name = std.fmt.bufPrint(&in_buf, "{x:0>16}.in.wav", .{id}) catch unreachable;
+        {
+            const ch: usize = @max(d.channels, 1);
+            const frames = d.samples.len / ch;
+            var f = try c.dir.createFile(io, in_name, .{});
+            defer f.close(io);
+            var buf: [1 << 16]u8 = undefined;
+            var w = f.writer(io, &buf);
+            try w.interface.writeAll(&try djinn.wav.headerF32(1, d.sample_rate, frames));
+            var block: [4096]f32 = undefined;
+            var at: usize = 0;
+            while (at < frames) {
+                const n = @min(block.len, frames - at);
+                for (block[0..n], at..) |*m, k| {
+                    var s: f32 = 0;
+                    for (d.samples[k * ch ..][0..ch]) |x| s += x;
+                    m.* = s / @as(f32, @floatFromInt(ch));
+                }
+                try w.interface.writeAll(std.mem.sliceAsBytes(block[0..n]));
+                at += n;
+            }
+            try w.interface.flush();
+        }
+        defer c.dir.deleteFile(io, in_name) catch {};
+        const in_path = try std.fs.path.join(gpa, &.{ c.path, in_name });
+        defer gpa.free(in_path);
+        const out_path = try std.fs.path.join(gpa, &.{ c.path, name });
+        defer gpa.free(out_path);
+        var child = std.process.spawn(io, .{
+            .argv = &.{ c.tool, "--out", out_path, in_path },
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .inherit,
+        }) catch |err| switch (err) {
+            error.FileNotFound => return error.NoDjinnBeats,
+            else => return err,
+        };
+        defer child.kill(io);
+        const term = try child.wait(io);
+        if (!term.success()) return error.DjinnBeatsFailed;
+        return try djinn.netbeats.read(gpa, io, c.dir, name) orelse error.DjinnBeatsFailed;
+    }
+};

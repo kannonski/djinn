@@ -7,6 +7,7 @@ pub const interp = @import("interp.zig");
 pub const keynet = @import("keynet.zig");
 pub const marks = @import("marks.zig");
 pub const mixer = @import("mixer.zig");
+pub const netbeats = @import("netbeats.zig");
 pub const resample = @import("resample.zig");
 pub const stretch = @import("stretch.zig");
 pub const sync = @import("sync.zig");

@@ -88,7 +88,7 @@ pub fn main(init: std.process.Init) !void {
     try w.flush();
 
     const t1 = Io.Timestamp.now(io, .awake);
-    const track = try djinn.track.build(gpa, io, decoded, std.fs.path.basename(file), info.sample_rate);
+    const track = try djinn.track.build(gpa, io, decoded, std.fs.path.basename(file), info.sample_rate, null);
     const an = track.analysis;
     try w.print("track   {s}, {d}ch {d} Hz, ", .{ track.name, decoded.channels, decoded.sample_rate });
     try printTime(w, track.durationSecs());

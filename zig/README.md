@@ -162,7 +162,8 @@ Avahi already answer), WASM build.
 ## Analysis
 
 `zig build eval` builds `djinn-eval FILE...`, which prints each file's
-analysis as TSV (`DJ_BEATS=DIR` also writes its beats). Scored against
+analysis as TSV (`DJ_BEATS=DIR` also writes its beats, bars, and beats
+moved onto the kicks; `DJ_NET=DIR` takes djinn-beats' from DIR). Scored against
 madmom on 400 house and disco tracks from DJ mixes; madmom is a reference,
 not ground truth, and its models (CC BY-NC-SA) are not used here.
 
@@ -242,15 +243,36 @@ back to the input within about -40 dB.
 
 `djinn-beats` finds beats and downbeats with Beat This! (Foscarin, Schlüter
 and Widmer 2024, CPJKU, MIT) on the GPU through MLX (`zig/stems/beatthis.zig`),
-reading the authors' checkpoint as is. Not yet used by the engine, whose beats
-still come from the analysis above.
+reading the authors' checkpoint as is. The host runs it on each track it
+loads, alongside the analysis, and keeps the result under `--beats`
+(default `~/.cache/djinn/beats`), so only a track's first load waits for it,
+about 0.9 s longer. Without djinn-beats or its weights, or when it fails,
+the analysis' beats are used and there are no bars.
 
 ```sh
 curl -fL --create-dirs -o ~/.cache/djinn/beat_this-final0.ckpt \
   https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt
 zig build beats                        # zig-out/bin/djinn-beats
 djinn-beats track.mp3 ...              # path, beats, downbeats (s), ms
+djinn-beats --out-dir DIR track.mp3 …  # DIR/<name>.beats (--out FILE for one track)
 ```
+
+- `Analysis.useBeats` makes them the track's beats. They become a constant
+  grid when 9 beats in 10 lie within 25 ms of a straight line (the
+  analysis' 15 ms plus the 10 ms a 20 ms frame can put a beat off), with a
+  bar every 3 or 4 beats from where most downbeats fall. Otherwise the beats
+  are kept as found, gaps of whole periods filled, and each downbeat goes to
+  its nearest beat. Either way they are then moved onto the kicks, as the
+  analysis' are. Bars (`downbeats`, indices into `beats`) reach the web app
+  with the track; sync, loops and cues do not use them yet.
+- On the 400 DJ-mix tracks above, against madmom:
+  - tempo within 2% on 92% (analysis 93%);
+  - a constant grid on 59% (analysis 60%, madmom 70%);
+  - the beats the engine plays agree with the analysis' within 10 ms on a
+    median 95% of beats, and on all of them where both find a constant grid;
+  - a median 90% of madmom's downbeats have a bar start within 70 ms. On
+    28% of tracks, fewer than half do, mostly half a bar apart (our bars
+    start on madmom's third beat). Which of the two is right is unmeasured.
 
 - Same spectrogram, model, 30 s chunking and peak picking as the authors'
   `File2Beats` (no DBN). With `MLX_ENABLE_TF32=0` its frame logits match

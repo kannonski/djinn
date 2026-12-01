@@ -149,7 +149,7 @@ fn loadWav(c: Ctx, name: []const u8, rate: u32) !*engine.Track {
     defer c.gpa.free(bytes);
     var decoded = try djinn.wav.decode(c.gpa, bytes);
     defer decoded.deinit(c.gpa);
-    return djinn.track.build(c.gpa, c.io, decoded, name, rate);
+    return djinn.track.build(c.gpa, c.io, decoded, name, rate, null);
 }
 
 /// Plays the scenario; returns render ns per frame.

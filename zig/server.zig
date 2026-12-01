@@ -13,6 +13,7 @@ const std = @import("std");
 const djinn = @import("djinn");
 const output = @import("output.zig");
 const stemcache = @import("stemcache.zig");
+const beatcache = @import("beatcache.zig");
 const web_files = @import("web").files;
 const Io = std.Io;
 const http = std.http;
@@ -40,6 +41,7 @@ pub const Server = struct {
     /// `engine.lock`.
     baseline: [2]?Kept = .{ null, null },
     stems: ?stemcache.Cache = null,
+    beats: ?beatcache.Cache = null,
     /// One split at a time: each takes over a GB of GPU memory.
     split_lock: Io.Mutex = .init,
     /// How each deck's stems are coming along. Guarded by `engine.lock`.
@@ -48,8 +50,9 @@ pub const Server = struct {
     const Kept = struct { id: u64, saved: djinn.marks.Saved };
     const Split = struct { id: u64 = 0, state: enum { none, splitting, ready, failed, unavailable } = .none };
     pub const StemsConfig = struct { path: []const u8, tool: []const u8 };
+    pub const BeatsConfig = StemsConfig;
 
-    pub fn init(gpa: Allocator, io: Io, engine: *Engine, out: *output.Output, marks_path: ?[]const u8, stems: ?StemsConfig) !Server {
+    pub fn init(gpa: Allocator, io: Io, engine: *Engine, out: *output.Output, marks_path: ?[]const u8, stems: ?StemsConfig, beats: ?BeatsConfig) !Server {
         var h = std.hash.Wyhash.init(0);
         for (assets) |a| h.update(a.data);
         var build: [16]u8 = undefined;
@@ -64,6 +67,12 @@ pub const Server = struct {
             log.warn("no stems: {s}: {t}", .{ c.path, err });
             break :blk null;
         } else null;
+        const beat_cache: ?beatcache.Cache = if (beats) |c| if (Io.Dir.cwd().createDirPathOpen(io, c.path, .{})) |dir|
+            .{ .dir = dir, .path = c.path, .tool = c.tool }
+        else |err| blk: {
+            log.warn("analysis beats only: {s}: {t}", .{ c.path, err });
+            break :blk null;
+        } else null;
         return .{
             .gpa = gpa,
             .io = io,
@@ -73,6 +82,7 @@ pub const Server = struct {
             .index_html = try std.mem.replaceOwned(u8, gpa, asset("index.html").?.data, "__BUILD__", &build),
             .marks_dir = marks_dir,
             .stems = cache,
+            .beats = beat_cache,
         };
     }
 
@@ -81,6 +91,7 @@ pub const Server = struct {
         s.flushMarks();
         if (s.marks_dir) |d| d.close(s.io);
         if (s.stems) |c| c.dir.close(s.io);
+        if (s.beats) |c| c.dir.close(s.io);
         s.gpa.free(s.index_html);
     }
 
@@ -255,7 +266,7 @@ pub const Server = struct {
     /// another load replaces it, so read it under `engine.lock` only.
     fn load(s: *Server, d: u1, decoded: djinn.track.Decoded, name: []const u8) !*djinn.engine.Track {
         while (true) {
-            const t = try djinn.track.build(s.gpa, s.io, decoded, name, s.engine.sample_rate.load(.monotonic));
+            const t = try djinn.track.build(s.gpa, s.io, decoded, name, s.engine.sample_rate.load(.monotonic), if (s.beats) |*c| c.source() else null);
             if (s.marks_dir) |dir| if (djinn.marks.load(s.gpa, s.io, dir, t.id)) |saved| saved.apply(t);
             // What the deck held keeps its last changes.
             s.flushMarks();
