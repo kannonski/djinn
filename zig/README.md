@@ -24,8 +24,18 @@ Differences from the Rust engine:
 
 - FFTs use [PFFFT](https://github.com/marton78/pffft) (real transforms, NEON/SSE),
   pinned in `build.zig.zon` and compiled from C by `zig build`.
-- Loading runs analysis and resampling concurrently: key detection beside
-  onset/tempo, each stereo channel resampled on its own task.
+- A file streams onto its deck (`zig/streamload.zig`): the deck gets the
+  first 1.5 s as soon as they decode and plays silence past what is in,
+  the rest coming 6 s at a time, resampled on six tasks while the next
+  piece decodes and hashed as it comes. Once it is all in, the hash brings
+  its saved marks (the deck goes to the saved cue point if nothing moved
+  it) and its stems; then the analysis (tempo, beats, key, waveform)
+  arrives, and until then the deck has no grid: no sync, quantize or bars.
+  A 6.6-minute MP3 is on the deck 2 ms after the request, all in at 200 ms
+  and analysed at 470 ms (M5 Pro; 0.5 s before, all of it before the deck
+  got it). Files miniaudio cannot decode, or whose length it does not
+  know, and uploads still decode whole first; there analysis and
+  resampling run concurrently, each stereo channel on its own task.
 - The mixer processes both decks' left and right channels as one 4-lane
   vector.
 - Seek, load and play/pause go through a command queue; the audio thread owns
@@ -479,7 +489,7 @@ and Widmer 2024, CPJKU, MIT) on the GPU through MLX (`zig/stems/beatthis.zig`),
 reading the authors' checkpoint as is. The host runs it on each track it
 loads, alongside the analysis, and keeps the result under `--beats`
 (default the library's `.djinn/beats`), so only a track's first load waits for it,
-about 0.9 s longer. Without djinn-beats or its weights, or when it fails,
+about 0.9 s longer: for its grid, as the deck plays it already. Without djinn-beats or its weights, or when it fails,
 the analysis' beats are used and there are no bars.
 
 ```sh

@@ -121,6 +121,15 @@ pub const Picker = struct {
         return .{ .lo = @intFromFloat(@floor(p.index(a))), .hi = @as(i64, @intFromFloat(@floor(p.index(b)))) + sinc_len + 2 };
     }
 
+    /// How many output frames the first `frames` input frames make.
+    pub fn upTo(p: Picker, frames: u64) u64 {
+        const in: i64 = @intCast(frames);
+        var b: u64 = @intFromFloat(@max(0, (@as(f64, @floatFromInt(frames)) - (sinc_len / 2 + 3)) * p.ratio));
+        while (b > 0 and p.reach(0, b).hi > in) b -= 1;
+        while (p.reach(0, b + 1).hi <= in) b += 1;
+        return b;
+    }
+
     /// Output frames from `a` on, one channel, into `out`, from `src`: that
     /// channel's input frames reach(a, a + out.len) from its `lo` on.
     pub fn read(p: Picker, src: []const f32, lo: i64, a: u64, out: []f32) void {

@@ -46,7 +46,22 @@ pub const Saved = struct {
     pub fn eql(a: Saved, b: Saved) bool {
         return std.meta.eql(a, b);
     }
+
+    /// Equal but for the rounding of a rate switch.
+    pub fn near(a: Saved, b: Saved) bool {
+        if (a.bar_shift != b.bar_shift) return false;
+        const xs = [_]?f64{ a.cue, a.loop_in, a.loop_out } ++ a.hot;
+        const ys = [_]?f64{ b.cue, b.loop_in, b.loop_out } ++ b.hot;
+        for (xs, ys) |x, y| if (!nearMark(x, y)) return false;
+        return true;
+    }
 };
+
+/// Equal but for the rounding of a rate switch.
+pub fn nearMark(x: ?f64, y: ?f64) bool {
+    if (x == null or y == null) return x == null and y == null;
+    return @abs(x.? - y.?) <= 1e-6;
+}
 
 fn secs(t: *const Track, v: u64) ?f64 {
     if (v == engine.unset) return null;
@@ -114,4 +129,16 @@ test "marks survive a save and a load, without the ones past the track's end" {
     try std.testing.expect(again.hot[7] == null);
     try std.testing.expectApproxEqAbs(@as(f64, 4), again.loop_out.?, 1e-9);
     try std.testing.expectEqual(2, again.bar_shift);
+}
+
+test "near: equal but for a rate switch's rounding" {
+    const a: Saved = .{ .cue = 1.5, .hot = .{ 2.0, null, null, null, null, null, null, null } };
+    var b = a;
+    b.cue = 1.5 + 1e-9;
+    try std.testing.expect(a.near(b));
+    b.hot[0] = null;
+    try std.testing.expect(!a.near(b));
+    b = a;
+    b.cue = 1.501;
+    try std.testing.expect(!a.near(b));
 }

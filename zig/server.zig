@@ -28,6 +28,7 @@ const djinn = @import("djinn");
 const output = @import("output.zig");
 const stemcache = @import("stemcache.zig");
 const Stream = @import("stemstream.zig").Stream;
+const streamload = @import("streamload.zig");
 const beatcache = @import("beatcache.zig");
 const Library = @import("library.zig").Library;
 const lib_none = @import("library.zig").none;
@@ -70,6 +71,9 @@ pub const Server = struct {
     loads: [2]std.atomic.Value(u32) = @splat(.init(0)),
     /// Loads asked of each deck so far: the last asked goes on it.
     asked: [2]std.atomic.Value(u64) = @splat(.init(0)),
+    /// Changes whenever a deck's track or its analysis does: the page then
+    /// asks for its waveform.
+    tracks_shown: [2]std.atomic.Value(u32) = @splat(.init(0)),
     deck_locks: [2]Io.Mutex = @splat(.init),
     lists: ?*Lists = null,
 
@@ -307,14 +311,51 @@ pub const Server = struct {
 
     fn loadPath(s: *Server, d: u1, gen: u64, path: []u8) void {
         defer s.gpa.free(path);
+        const streamed = streamload.load(s, d, gen, path) catch |err| switch (err) {
+            error.Replaced => return,
+            else => return log.err("{s}: {t}", .{ path, err }),
+        };
+        if (streamed) return;
         var decoded = djinn.decode.file(s.gpa, s.io, path) catch |err| return log.err("{s}: {t}", .{ path, err });
         defer decoded.deinit(s.gpa);
         _ = s.load(d, gen, decoded, std.fs.path.basename(path)) catch |err| switch (err) {
             error.Replaced => return,
             else => return log.err("{s}: {t}", .{ path, err }),
         };
-        s.lib_ids[d].store(if (s.library) |l| l.find(path) orelse lib_none else lib_none, .monotonic);
+        s.landed(d, path);
+    }
+
+    /// Deck `d` got the file at `path` (null: uploaded).
+    pub fn landed(s: *Server, d: u1, path: ?[]const u8) void {
+        const lib = if (path) |p| if (s.library) |l| l.find(p) orelse lib_none else lib_none else lib_none;
+        s.lib_ids[d].store(lib, .monotonic);
         _ = s.loads[d].fetchAdd(1, .monotonic);
+    }
+
+    pub fn shown(s: *Server, d: u1) void {
+        _ = s.tracks_shown[d].fetchAdd(1, .monotonic);
+    }
+
+    /// Puts `t` on deck `d` for load `gen`, the marks of what it held kept:
+    /// error.Replaced (`t` destroyed) when a later load was asked,
+    /// error.SampleRateChanged (`t` still the caller's) when the output
+    /// switched rate.
+    pub fn place(s: *Server, d: u1, gen: u64, t: *djinn.engine.Track) !void {
+        s.deck_locks[d].lockUncancelable(s.io);
+        defer s.deck_locks[d].unlock(s.io);
+        if (s.asked[d].load(.monotonic) != gen) {
+            t.destroy(s.gpa);
+            return error.Replaced;
+        }
+        s.flushMarks();
+        {
+            s.engine.lock.lockUncancelable(s.io);
+            defer s.engine.lock.unlock(s.io);
+            // A track still streaming in has no id yet.
+            s.baseline[d] = if (t.id != 0) .{ .id = t.id, .saved = .of(t) } else null;
+        }
+        try s.engine.load(d, t);
+        s.shown(d);
     }
 
     /// Builds the track at the engine's rate and loads it, rebuilding if the
@@ -332,22 +373,12 @@ pub const Server = struct {
         const t = while (true) {
             const t = try djinn.track.build(s.gpa, s.io, decoded, name, s.engine.sample_rate.load(.monotonic), if (s.beats) |*c| c.source() else null);
             if (saved) |v| v.apply(t);
-            s.deck_locks[d].lockUncancelable(s.io);
-            defer s.deck_locks[d].unlock(s.io);
-            if (s.asked[d].load(.monotonic) != gen) {
-                t.destroy(s.gpa);
-                return error.Replaced;
-            }
-            // What the deck held keeps its last changes.
-            s.flushMarks();
-            {
-                s.engine.lock.lockUncancelable(s.io);
-                defer s.engine.lock.unlock(s.io);
-                s.baseline[d] = .{ .id = t.id, .saved = .of(t) };
-            }
-            s.engine.load(d, t) catch {
-                t.destroy(s.gpa);
-                continue;
+            s.place(d, gen, t) catch |err| switch (err) {
+                error.SampleRateChanged => {
+                    t.destroy(s.gpa);
+                    continue;
+                },
+                else => return err,
             };
             break t;
         };
@@ -462,6 +493,8 @@ pub const Server = struct {
         stems: []const u8,
         stem_levels: struct { drums: f32, bass: f32, vocals: f32, other: f32 },
         loaded: bool,
+        /// Changes with the track or its analysis.
+        track: u32,
         name: []const u8,
         position_secs: f32,
         /// How fast the position moves, for a display to move it on.
@@ -515,6 +548,7 @@ pub const Server = struct {
                 .stems = if (t) |x| s.stemsState(@intCast(d), x.id) else "none",
                 .stem_levels = .{ .drums = k.stems[0].load(.monotonic), .bass = k.stems[1].load(.monotonic), .vocals = k.stems[2].load(.monotonic), .other = k.stems[3].load(.monotonic) },
                 .loaded = t != null,
+                .track = s.tracks_shown[d].load(.monotonic),
                 .name = if (t) |x| x.name else "",
                 .position_secs = e.positionSecs(d),
                 .rate = k.rate.load(.monotonic),
@@ -784,8 +818,7 @@ pub const Server = struct {
                 error.Replaced => return text(req, .conflict, "replaced by another load"),
                 else => return err,
             };
-            s.lib_ids[d].store(lib_none, .monotonic);
-            _ = s.loads[d].fetchAdd(1, .monotonic);
+            s.landed(d, null);
             s.engine.lock.lockUncancelable(s.io);
             defer s.engine.lock.unlock(s.io);
             // Another upload may have replaced it already.
@@ -998,4 +1031,5 @@ test writeJson {
 
 test {
     _ = stemcache;
+    _ = streamload;
 }

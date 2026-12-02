@@ -12,6 +12,7 @@ const Dec = opaque {};
 extern fn djinn_dec_open(path: ?[*:0]const u8, data: ?[*]const u8, len: usize, out: **Dec, channels: *u32, rate: *u32) c_int;
 extern fn djinn_dec_read(d: *Dec, out: [*]f32, frames: u64, read: *u64) c_int;
 extern fn djinn_dec_close(d: *Dec) void;
+extern fn djinn_dec_length(d: *Dec) u64;
 
 const ma_does_not_exist = -7;
 const ma_at_end = -17;
@@ -53,6 +54,47 @@ pub fn memory(gpa: Allocator, io: Io, bytes: []const u8, name: []const u8) !Deco
     defer Io.Dir.cwd().deleteFile(io, path) catch {};
     return ffmpeg(gpa, io, path);
 }
+
+/// A file decoded a piece at a time, for one miniaudio decodes and knows the
+/// length of.
+pub const Stream = struct {
+    d: *Dec,
+    channels: u16,
+    sample_rate: u32,
+    /// Frames, as the file says; the stream may end a little off it.
+    frames: u64,
+
+    /// Null when the file needs ffmpeg or its length is unknown.
+    pub fn open(gpa: Allocator, path: []const u8) Error!?Stream {
+        const z = try gpa.dupeSentinel(u8, path, 0);
+        defer gpa.free(z);
+        var d: *Dec = undefined;
+        var channels: u32 = 0;
+        var rate: u32 = 0;
+        const r = djinn_dec_open(z, null, 0, &d, &channels, &rate);
+        if (r == ma_does_not_exist) return error.FileNotFound;
+        if (r != 0) return null;
+        const frames = djinn_dec_length(d);
+        if (channels == 0 or channels > 64 or rate == 0 or frames == 0) {
+            djinn_dec_close(d);
+            return null;
+        }
+        return .{ .d = d, .channels = @intCast(channels), .sample_rate = rate, .frames = frames };
+    }
+
+    pub fn close(s: *Stream) void {
+        djinn_dec_close(s.d);
+    }
+
+    /// Up to `out.len / channels` frames into `out`, finite; 0 at the end.
+    pub fn read(s: *Stream, out: []f32) error{DecodeFailed}!usize {
+        var n: u64 = 0;
+        const r = djinn_dec_read(s.d, out.ptr, out.len / s.channels, &n);
+        if (r != 0 and r != ma_at_end) return error.DecodeFailed;
+        _ = finite(out[0 .. n * s.channels]);
+        return @intCast(n);
+    }
+};
 
 fn readAll(gpa: Allocator, d: *Dec, channels: u32, rate: u32) Error!Decoded {
     if (channels == 0 or rate == 0) return error.DecodeFailed;

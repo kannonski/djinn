@@ -80,12 +80,83 @@ pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_
     return t;
 }
 
+/// A track's analysis and beats, made apart from its samples.
+pub const Analysed = struct {
+    analysis: analysis.Analysis,
+    /// Seconds.
+    beats: []f64,
+
+    pub fn deinit(a: *Analysed, gpa: Allocator) void {
+        a.analysis.deinit(gpa);
+        gpa.free(a.beats);
+    }
+};
+
+/// The analysis of `decoded`, track `id`, its beats from `beats_from` when
+/// it has them. CPU-heavy.
+pub fn analyse(gpa: Allocator, io: Io, decoded: Decoded, id: u64, beats_from: ?BeatSource) !Analysed {
+    var an_task = io.async(analysis.analyzeInterleaved, .{ gpa, io, decoded.samples, decoded.channels, decoded.sample_rate, .{} });
+    var kick_task = io.async(sync.KickEnvelope.init, .{ gpa, decoded.samples, decoded.channels, decoded.sample_rate });
+    var net_task = if (beats_from) |src| io.async(fetchBeats, .{ src, gpa, io, decoded, id }) else null;
+    var net_done = false;
+    defer if (!net_done) if (net_task) |*f| if (f.cancel(io)) |n| n.deinit(gpa);
+    defer if (kick_task.await(io)) |k| {
+        var kk = k;
+        kk.deinit(gpa);
+    } else |_| {};
+    var an = try an_task.await(io);
+    errdefer an.deinit(gpa);
+    if (net_task) |*f| {
+        net_done = true;
+        if (f.await(io)) |n| {
+            defer n.deinit(gpa);
+            try an.useBeats(gpa, n);
+        }
+    }
+    const kicks = try kick_task.await(io);
+    return .{ .analysis = an, .beats = try sync.onKicks(gpa, kicks, an.beats, an.steady) };
+}
+
+/// An analysis of nothing yet, for a track streaming in.
+pub fn unanalysed(sample_rate: u32, duration_secs: f32) analysis.Analysis {
+    return .{ .sample_rate = sample_rate, .duration_secs = duration_secs, .bpm = 0, .beat_offset_secs = 0, .steady = true, .beats = &.{}, .key = .{ .tonic = "", .mode = "", .camelot = "", .confidence = 0 }, .loudness_dbfs = 0, .peak_dbfs = 0, .waveform = &.{} };
+}
+
+/// A track of `frames` silent frames at `engine_sr`, its audio to come:
+/// see `Track.paged` and `Track.analysed`.
+pub fn silent(gpa: Allocator, name: []const u8, frames: usize, engine_sr: u32, src_sr: u32) !*Track {
+    const samples = try std.heap.page_allocator.alloc(f32, 2 * frames);
+    errdefer std.heap.page_allocator.free(samples);
+    const t = try gpa.create(Track);
+    errdefer gpa.destroy(t);
+    t.* = .{
+        .samples = samples,
+        .frames = frames,
+        .sample_rate = engine_sr,
+        .name = try gpa.dupe(u8, name),
+        .analysis = unanalysed(src_sr, @as(f32, @floatFromInt(frames)) / @as(f32, @floatFromInt(engine_sr))),
+        .paged = true,
+        .analysed = .init(false),
+    };
+    return t;
+}
+
+/// Puts `a` on `t`, which streamed in, at its rate now; takes `a`'s
+/// analysis. Call with `Engine.lock`, once.
+pub fn publish(gpa: Allocator, t: *Track, a: *Analysed) !void {
+    t.grid = try sync.Grid.init(gpa, a.beats, t.sample_rate);
+    t.analysis.deinit(gpa);
+    t.analysis = a.analysis;
+    a.analysis = unanalysed(0, 0);
+    t.analysed.store(true, .release);
+}
+
 fn fetchBeats(src: BeatSource, gpa: Allocator, io: Io, decoded: Decoded, id: u64) ?netbeats.NetBeats {
     return src.get(src.ctx, gpa, io, decoded, id);
 }
 
 /// The first frame above -60 dBFS, where the cue point starts.
-fn firstSound(samples: []const f32) usize {
+pub fn firstSound(samples: []const f32) usize {
     for (samples, 0..) |x, i| if (@abs(x) > 1e-3) return i / 2;
     return 0;
 }

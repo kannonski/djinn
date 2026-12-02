@@ -429,7 +429,7 @@
     // playheads on at each deck's rate between messages (a held record: 0).
     let S = null;                 // last server state
     let sAt = 0;                  // performance.now() when S arrived
-    const wave = { a: { name: null, data: null, beats: null, downs: null }, b: { name: null, data: null, beats: null, downs: null } };
+    const wave = { a: { track: null, data: null, beats: null, downs: null }, b: { track: null, data: null, beats: null, downs: null } };
     const touching = new Set();   // controls the user is holding (don't overwrite)
     let dirty = true;
 
@@ -504,13 +504,13 @@
         $(`${d}Key`).style.color = keyColor(k.camelot);
         $(`${d}Dur`).textContent = mmss(k.duration_secs);
 
-        if (k.loaded && k.name !== wave[d].name) {
-          wave[d].name = k.name;
+        if (k.loaded && k.track !== wave[d].track) {
+          wave[d].track = k.track;
           fetch(`/track/${d}`).then(r => r.ok ? r.json() : null).then(j => {
             if (j) { wave[d].data = j.analysis.waveform; wave[d].beats = j.analysis.beats; wave[d].downs = j.analysis.downbeats; dirty = true; }
           });
         }
-        if (!k.loaded) { wave[d].name = null; wave[d].data = null; wave[d].beats = null; wave[d].downs = null; }
+        if (!k.loaded) { wave[d].track = null; wave[d].data = null; wave[d].beats = null; wave[d].downs = null; }
 
         if (!touching.has(`pitch${d}`)) pitchFaders[d].set(pitch01(k.pitch));
         $(`${d}KeyBtn`).classList.toggle('on', k.keylock);
@@ -543,7 +543,7 @@
       const [ctx, w, h] = ctx2d($(`${d}Zoom`));
       ctx.clearRect(0, 0, w, h);
       const wv = wave[d].data, k = S?.decks[d];
-      if (!wv || !k?.loaded) { drawIdle(ctx, w, h); return; }
+      if (!wv?.length || !k?.loaded) { drawIdle(ctx, w, h); return; }
       const dur = k.duration_secs, p = pos(d);
       const t0 = p - ZOOM_SPAN / 2, pps = w / ZOOM_SPAN, n = wv.length, mid = h / 2;
       const color = ACCENT[d];
@@ -582,7 +582,7 @@
     function drawOverview(canvas, wv, color, frac) {
       const [ctx, w, h] = ctx2d(canvas);
       ctx.clearRect(0, 0, w, h);
-      if (!wv) { drawIdle(ctx, w, h); return; }
+      if (!wv?.length) { drawIdle(ctx, w, h); return; }
       const n = wv.length, mid = h / 2;
       for (let px = 0; px < w; px++) {
         const b = wv[clamp((px / w * n) | 0, 0, n - 1)];
@@ -644,6 +644,7 @@
 
     // ═══ render loop ═══════════════════════════════════
     function frame(now) {
+      requestAnimationFrame(frame);
       const anyMotion = S && (S.decks.a.rate || S.decks.b.rate);
       if (S && (dirty || anyMotion)) {
         for (const d of DECKS) {
@@ -655,7 +656,6 @@
         }
         dirty = false;
       }
-      requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
 

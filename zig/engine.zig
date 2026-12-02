@@ -29,6 +29,8 @@ pub const eq_low = 0;
 pub const eq_mid = 1;
 pub const eq_high = 2;
 
+const no_grid: sync.Grid = .{};
+
 /// A decoded track: interleaved stereo f32 at the engine rate.
 pub const Track = struct {
     samples: []f32,
@@ -39,19 +41,45 @@ pub const Track = struct {
     /// The analysed beats at `sample_rate`.
     grid: sync.Grid = .{},
     marks: Marks = .{},
-    /// A hash of the decoded audio, which its marks are saved under.
+    /// A hash of the decoded audio, which its marks are saved under; 0 while
+    /// a track streams in, until it is all decoded.
     id: u64 = 0,
+    /// `samples` are from `std.heap.page_allocator`: zeros as mapped, for a
+    /// track played while it streams in.
+    paged: bool = false,
+    /// Whether `analysis` and `grid` are in. A track streaming in gets them
+    /// once, under `Engine.lock`; the audio side reads them only after.
+    analysed: std.atomic.Value(bool) = .init(true),
+    /// Set by whoever made it to know it again: a freed Track's address
+    /// comes back.
+    serial: u64 = 0,
+    /// Times `rerate` made `samples` over.
+    remade: u32 = 0,
     /// Set under `Engine.lock` when the host starts filling them; dropped by
     /// `rerate` while still filling.
     stems: std.atomic.Value(?*Stems) = .init(null),
 
     pub fn destroy(t: *Track, gpa: Allocator) void {
         if (t.stems.load(.monotonic)) |st| st.destroy(gpa);
-        gpa.free(t.samples);
+        t.freeSamples(gpa);
         gpa.free(t.name);
         t.analysis.deinit(gpa);
         t.grid.deinit(gpa);
         gpa.destroy(t);
+    }
+
+    fn freeSamples(t: *Track, gpa: Allocator) void {
+        if (t.paged) std.heap.page_allocator.free(t.samples) else gpa.free(t.samples);
+    }
+
+    /// Its beats, none until analysed: for the audio side.
+    pub fn beatGrid(t: *const Track) *const sync.Grid {
+        return if (t.analysed.load(.acquire)) &t.grid else &no_grid;
+    }
+
+    /// Its tempo, 0 until analysed: for the audio side.
+    pub fn bpm(t: *const Track) f64 {
+        return if (t.analysed.load(.acquire)) t.analysis.bpm else 0;
     }
 
     pub fn durationSecs(t: *const Track) f32 {
@@ -68,6 +96,7 @@ pub const Track = struct {
     /// Where grid beat `beat` is in its bar, bar 1 moved by `Marks.bar_shift`;
     /// null without bars.
     pub fn inBar(t: *const Track, beat: f64) ?Bar {
+        if (!t.analysed.load(.acquire)) return null;
         const d = t.analysis.downbeats;
         if (d.len < 2) return null;
         const b = beat - @as(f64, @floatFromInt(t.marks.bar_shift.load(.monotonic)));
@@ -366,6 +395,9 @@ pub const Cmd = union(enum) {
     loop_out: u1,
     reloop: u1,
     bar_shift: struct { deck: u1, by: i8 },
+    /// The cue point of a track streaming in moved from `from` to `to`: the
+    /// deck goes along if it holds the track, stopped at `from`.
+    recue: struct { deck: u1, track: *Track, from: u64, to: u64 },
 };
 
 pub const Engine = struct {
@@ -435,6 +467,13 @@ pub const Engine = struct {
         if (track.sample_rate != e.sample_rate.load(.monotonic)) return error.SampleRateChanged;
         e.loaded[deck] = track;
         e.sendLocked(.{ .load = .{ .deck = deck, .track = track } });
+    }
+
+    /// With the lock held: track `t`'s cue point moved from `from` to `to`
+    /// (both fixed-point) while it streamed in.
+    pub fn recueLocked(e: *Engine, deck: u1, t: *Track, from: u64, to: u64) void {
+        if (e.loaded[deck] != t or from == to) return;
+        e.sendLocked(.{ .recue = .{ .deck = deck, .track = t, .from = from, .to = to } });
     }
 
     pub fn play(e: *Engine, deck: u1, on: bool) void {
@@ -539,10 +578,12 @@ pub const Engine = struct {
                 x.* = y;
             };
             const ratio = @as(f64, @floatFromInt(sample_rate)) / @as(f64, @floatFromInt(t.sample_rate));
-            e.gpa.free(t.samples);
+            t.freeSamples(e.gpa);
+            t.paged = false;
             t.samples = samples;
             t.frames = samples.len / 2;
             t.sample_rate = sample_rate;
+            t.remade +%= 1;
             head.* = @min(@as(u64, @intFromFloat(@as(f64, @floatFromInt(head.*)) * ratio)), t.frames << fp_shift);
             over.* *= ratio;
             t.grid.rescale(ratio);
@@ -752,6 +793,7 @@ pub const Proc = struct {
                 p.previewing[c.deck] = false;
             },
             .seek => |c| if (p.tracks[c.deck]) |t| p.seek(c.deck, t, @min(c.frame, t.frames) << fp_shift),
+            .recue => |c| if (p.tracks[c.deck] == c.track and !p.playing[c.deck] and p.heads[c.deck] == c.from) p.seek(c.deck, c.track, c.to),
             .play => |c| {
                 p.previewing[c.deck] = false;
                 p.setPlaying(c.deck, c.on);
@@ -856,7 +898,7 @@ pub const Proc = struct {
     /// Jumps to `to`, or with quantize to the point nearest it that is as
     /// far into its beat as the deck is now, so that the beat goes on.
     fn moveTo(p: *Proc, d: u1, t: *Track, to: u64, q: bool) void {
-        const g = t.grid;
+        const g = t.beatGrid();
         if (!q or !g.ok() or !p.playing[d]) return p.seek(d, t, to);
         const now = g.at(frameOf(p.heads[d]));
         var beat = g.at(frameOf(to));
@@ -870,8 +912,9 @@ pub const Proc = struct {
 
     /// The nearest beat to `h` with quantize, else `h`.
     fn onBeat(t: *const Track, h: u64, q: bool) u64 {
-        if (!q or !t.grid.ok()) return h;
-        const f = t.grid.frameAt(@round(t.grid.at(frameOf(h))));
+        const g = t.beatGrid();
+        if (!q or !g.ok()) return h;
+        const f = g.frameAt(@round(g.at(frameOf(h))));
         return if (f < 0) h else fixed(f);
     }
 
@@ -921,7 +964,7 @@ pub const Proc = struct {
 
     fn autoLoop(p: *Proc, d: u1, beats: f32, q: bool) void {
         const t = p.tracks[d] orelse return;
-        const g = t.grid;
+        const g = t.beatGrid();
         if (!g.ok() or !(beats > 0)) return;
         const mk = &t.marks;
         const n: f64 = beats;
@@ -948,7 +991,7 @@ pub const Proc = struct {
         const t = p.tracks[d] orelse return;
         const a = t.marks.loop_in.load(.monotonic);
         if (a == unset) return;
-        const g = t.grid;
+        const g = t.beatGrid();
         var b = frameOf(p.heads[d]);
         if (q and g.ok()) {
             const in = g.at(frameOf(a));
@@ -994,7 +1037,8 @@ pub const Proc = struct {
         if (!mk.looping.load(.monotonic)) return;
         const a = mk.loop_in.load(.monotonic);
         const b = mk.loop_out.load(.monotonic);
-        const half: u64 = if (t.grid.ok()) fixed(t.grid.period(t.grid.at(frameOf(a))) / 2) else 0;
+        const g = t.beatGrid();
+        const half: u64 = if (g.ok()) fixed(g.period(g.at(frameOf(a))) / 2) else 0;
         if (to >= b or to + half < a) mk.looping.store(false, .monotonic);
     }
 
@@ -1010,7 +1054,8 @@ pub const Proc = struct {
         if (h < a or h + reach < b) return;
         const len = wholeFrames(0, b - a);
         const to = h -| ((h + reach - b) / len + 1) * len;
-        if (t.grid.ok()) p.unrolled[d] += t.grid.at(frameOf(h)) - t.grid.at(frameOf(to));
+        const g = t.beatGrid();
+        if (g.ok()) p.unrolled[d] += g.at(frameOf(h)) - g.at(frameOf(to));
         p.jump(d, to);
     }
 
@@ -1122,12 +1167,13 @@ pub const Proc = struct {
         const f = p.place(d);
         var beat: f64 = undefined;
         var period: f64 = undefined;
-        if (t.grid.ok()) {
-            beat = t.grid.at(f);
-            period = t.grid.period(beat);
+        const g = t.beatGrid();
+        if (g.ok()) {
+            beat = g.at(f);
+            period = g.period(beat);
             beat += p.unrolled[d];
         } else {
-            const bpm: f64 = if (t.analysis.bpm > 0) t.analysis.bpm else 120;
+            const bpm: f64 = if (t.bpm() > 0) t.bpm() else 120;
             period = @as(f64, @floatFromInt(t.sample_rate)) * 60 / bpm;
             beat = f / period;
         }
@@ -1153,9 +1199,9 @@ pub const Proc = struct {
         const l = 1 - f;
         const ft = p.tracks[f] orelse return p.unlock(out);
         const lt = p.tracks[l] orelse return p.unlock(out);
-        if (!par.playing[f] or !par.playing[l] or !ft.grid.ok() or !lt.grid.ok()) return p.unlock(out);
-        const fg = ft.grid;
-        const lg = lt.grid;
+        const fg = ft.beatGrid();
+        const lg = lt.beatGrid();
+        if (!par.playing[f] or !par.playing[l] or !fg.ok() or !lg.ok()) return p.unlock(out);
 
         // Where each deck is on its grid, and in beats played: counting the
         // beats its loops and jumps took it back.
@@ -1168,8 +1214,8 @@ pub const Proc = struct {
         const l_rate: f64 = if (p.vin[l]) 1 + par.pitch[l] else 1 + p.s_pitch[l].current;
         // The follower's rate per the leader's: whole-track tempi when known,
         // as a beat tracker's stray beats would swing a motor.
-        const span: f64 = if (lt.analysis.bpm > 0 and ft.analysis.bpm > 0)
-            lt.analysis.bpm / ft.analysis.bpm
+        const span: f64 = if (lt.bpm() > 0 and ft.bpm() > 0)
+            lt.bpm() / ft.bpm()
         else
             fg.period(pos[f]) / lg.period(pos[l]);
         if (!p.locked) {

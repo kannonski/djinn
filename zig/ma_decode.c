@@ -33,3 +33,11 @@ void djinn_dec_close(djinn_dec* d) {
     ma_decoder_uninit(&d->dec);
     free(d);
 }
+
+// Frames in the stream, when the decoder knows (MP3 from its Xing header or a
+// scan of the frame headers, FLAC and WAV from theirs); else 0.
+ma_uint64 djinn_dec_length(djinn_dec* d) {
+    ma_uint64 n = 0;
+    if (ma_decoder_get_length_in_pcm_frames(&d->dec, &n) != MA_SUCCESS) return 0;
+    return n;
+}
