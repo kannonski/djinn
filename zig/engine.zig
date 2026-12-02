@@ -41,7 +41,8 @@ pub const Track = struct {
     marks: Marks = .{},
     /// A hash of the decoded audio, which its marks are saved under.
     id: u64 = 0,
-    /// Set once, under `Engine.lock`, when the host has them.
+    /// Set under `Engine.lock` when the host starts filling them; dropped by
+    /// `rerate` while still filling.
     stems: std.atomic.Value(?*Stems) = .init(null),
 
     pub fn destroy(t: *Track, gpa: Allocator) void {
@@ -84,13 +85,66 @@ pub const Track = struct {
 };
 
 /// Drums, bass and vocals split from a track, as long as it and at its rate;
-/// the rest of it is everything else.
+/// the rest of it is everything else. Stems still being split come in
+/// blocks, and are mixed only where every block read is in.
 pub const Stems = struct {
     parts: [3]Pcm16,
+    /// A bit per `block` frames, set once they are in; empty when complete.
+    ready: []std.atomic.Value(u64) = &.{},
+    complete: std.atomic.Value(bool) = .init(true),
+
+    pub const block = 4096;
+
+    /// Stems `frames` long with none of their blocks in (nor zeroed).
+    pub fn incomplete(gpa: Allocator, n: usize, unit: f32) !*Stems {
+        const st = try gpa.create(Stems);
+        errdefer gpa.destroy(st);
+        st.* = .{ .parts = undefined, .complete = .init(false) };
+        var made: usize = 0;
+        errdefer for (st.parts[0..made]) |x| gpa.free(x.samples);
+        for (&st.parts) |*x| {
+            x.* = .{ .samples = try gpa.alloc(i16, 2 * n), .unit = unit };
+            made += 1;
+        }
+        st.ready = try gpa.alloc(std.atomic.Value(u64), (blocks(n) + 63) / 64);
+        @memset(st.ready, .init(0));
+        return st;
+    }
 
     pub fn destroy(st: *Stems, gpa: Allocator) void {
         for (st.parts) |x| gpa.free(x.samples);
+        gpa.free(st.ready);
         gpa.destroy(st);
+    }
+
+    pub fn len(st: *const Stems) usize {
+        return st.parts[0].samples.len / 2;
+    }
+
+    pub fn blocks(n: usize) usize {
+        return (n + block - 1) / block;
+    }
+
+    pub fn has(st: *const Stems, k: usize) bool {
+        return st.ready[k / 64].load(.acquire) & (@as(u64, 1) << @intCast(k % 64)) != 0;
+    }
+
+    /// Block `k` is in: its samples are written.
+    pub fn put(st: *Stems, k: usize) void {
+        _ = st.ready[k / 64].fetchOr(@as(u64, 1) << @intCast(k % 64), .release);
+    }
+
+    /// Every block is in.
+    pub fn finish(st: *Stems) void {
+        st.complete.store(true, .release);
+    }
+
+    /// Whether frames [from, to) are all in.
+    pub fn covers(st: *const Stems, from: u64, to: u64) bool {
+        if (st.complete.load(.acquire)) return true;
+        const n = st.len();
+        for (@min(from, n) / block..blocks(@min(to, n))) |k| if (!st.has(k)) return false;
+        return true;
     }
 };
 
@@ -474,6 +528,11 @@ pub const Engine = struct {
         errdefer next.destroy(e.gpa);
         for (p.tracks, &p.heads, &p.over) |maybe, *head, *over| if (maybe) |t| if (t.sample_rate != sample_rate) {
             const samples = try resample.resampleStereo(e.gpa, e.io, t.samples, t.sample_rate, sample_rate);
+            // Stems still coming: their host starts them over at this rate.
+            if (t.stems.load(.monotonic)) |st| if (!st.complete.load(.acquire)) {
+                t.stems.store(null, .monotonic);
+                st.destroy(e.gpa);
+            };
             if (t.stems.load(.monotonic)) |st| for (&st.parts) |*x| {
                 const y = try resampleStem(e.gpa, e.io, x.*, t.sample_rate, sample_rate, samples.len);
                 e.gpa.free(x.samples);
@@ -1266,12 +1325,21 @@ pub const Proc = struct {
         if (heard) p.wrap(d, t, m, if (turn) |r| r.r1 else follow_rate orelse 1 + p.s_pitch[d].current);
         var mix: ?StemMix = null;
         if (t.stems.load(.acquire)) |st| {
-            const target = par.stems[d];
+            // Stems still coming are mixed only where the frames read are in.
+            const ones: V4 = @splat(1);
+            const reach = 1 << 15;
+            const at: u64 = @intFromFloat(frameOf(p.heads[d]));
+            var usable = st.covers(at -| reach, at + reach + 8 * m);
+            if (p.fade[d]) |f| if (f.head) |x| {
+                const old: u64 = @intFromFloat(frameOf(x));
+                usable = usable and st.covers(old -| reach, old + reach + 8 * m);
+            };
+            if (!usable) p.stem_g[d] = ones;
+            const target = if (usable) par.stems[d] else ones;
             const g0 = p.stem_g[d];
             var g1 = target + (g0 - target) * @as(V4, @splat(std.math.pow(f32, p.stem_decay, @floatFromInt(m))));
             if (@reduce(.Max, @abs(g1 - target)) < 1e-4) g1 = target;
             p.stem_g[d] = g1;
-            const ones: V4 = @splat(1);
             if (@reduce(.Or, g0 != ones) or @reduce(.Or, g1 != ones)) mix = .{
                 .track = t.samples,
                 .stems = .{ st.parts[0].samples, st.parts[1].samples, st.parts[2].samples },
@@ -2351,6 +2419,7 @@ fn toneTrack(gpa: Allocator, secs: f32, leave_out: ?usize, stems: bool) !*Track 
     defer for (parts) |q| gpa.free(q);
     if (stems) {
         const st = try gpa.create(Stems);
+        st.* = .{ .parts = undefined };
         for (&st.parts, parts) |*q, part| q.* = try quantize(gpa, part);
         t.stems.store(st, .monotonic);
     }
@@ -2431,6 +2500,43 @@ test "stems at full play the track as it is; one turned down leaves the rest" {
             }
         }
     }
+}
+
+test "stems still coming are heard only once in where the deck plays" {
+    const gpa = std.testing.allocator;
+    const t = try toneTrack(gpa, 4, null, true);
+    const st = t.stems.load(.monotonic).?;
+    st.ready = try gpa.alloc(std.atomic.Value(u64), (Stems.blocks(st.len()) + 63) / 64);
+    @memset(st.ready, .init(0));
+    st.complete.store(false, .monotonic);
+    const with = try toneEngine(gpa, t, false);
+    defer dropEngine(gpa, with);
+    const plain = try toneEngine(gpa, try toneTrack(gpa, 4, null, false), false);
+    defer dropEngine(gpa, plain);
+    const no_vox = try toneEngine(gpa, try toneTrack(gpa, 4, 2, false), false);
+    defer dropEngine(gpa, no_vox);
+    gpa.free(try renderSecs(gpa, with.e, with.p, 0.5));
+    gpa.free(try renderSecs(gpa, plain.e, plain.p, 0.5));
+    gpa.free(try renderSecs(gpa, no_vox.e, no_vox.p, 0.5));
+
+    // Vocals down with none of them in: the whole track still.
+    with.e.decks[0].setStem(.vocals, 0);
+    const a = try renderSecs(gpa, with.e, with.p, 0.5);
+    defer gpa.free(a);
+    const b = try renderSecs(gpa, plain.e, plain.p, 0.5);
+    defer gpa.free(b);
+    try std.testing.expectEqualSlices(f32, b, a);
+    gpa.free(try renderSecs(gpa, no_vox.e, no_vox.p, 0.5));
+
+    // In: they go.
+    for (0..Stems.blocks(st.len())) |k| st.put(k);
+    const c = try renderSecs(gpa, with.e, with.p, 1);
+    defer gpa.free(c);
+    const d = try renderSecs(gpa, no_vox.e, no_vox.p, 1);
+    defer gpa.free(d);
+    var worst: f32 = 0;
+    for (c[2 * 22050 ..], d[2 * 22050 ..]) |u, v| worst = @max(worst, @abs(u - v));
+    try std.testing.expect(worst < 1e-5);
 }
 
 test "a stem turned off goes at once, under key lock too" {

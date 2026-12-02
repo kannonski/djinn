@@ -1,5 +1,5 @@
 //! Stems for the host: each track's drums, bass and vocals kept on disk under
-//! the hash of its audio, split with djinn-stems when they are not there.
+//! the hash of its audio, once djinn-stems has split them (stemstream.zig).
 //! The rest of a track is everything else, so a fourth stem is not kept.
 //! Files hold 44.1 kHz stereo, 16-bit, scaled to the loudest sample.
 
@@ -50,8 +50,6 @@ pub const Set = struct {
 
 pub const Cache = struct {
     dir: Io.Dir,
-    /// The directory's path, for djinn-stems.
-    path: []const u8,
     /// djinn-stems, as found next to the host or on PATH.
     tool: []const u8,
     /// The oldest files go beyond this.
@@ -92,62 +90,11 @@ pub const Cache = struct {
         return set;
     }
 
-    /// Splits decoded audio `d`, which is track `id`, with djinn-stems, and
-    /// keeps the stems.
-    pub fn split(c: *const Cache, gpa: Allocator, io: Io, id: u64, d: djinn.track.Decoded) !Set {
-        var in_buf: [32]u8 = undefined;
-        var out_buf: [32]u8 = undefined;
-        const in_name = fileName(&in_buf, id, ".in.wav");
-        const out_name = fileName(&out_buf, id, ".out");
-        {
-            var f = try c.dir.createFile(io, in_name, .{});
-            defer f.close(io);
-            var buf: [1 << 16]u8 = undefined;
-            var w = f.writer(io, &buf);
-            try w.interface.writeAll(&try djinn.wav.headerF32(d.channels, d.sample_rate, d.samples.len / d.channels));
-            try w.interface.writeAll(std.mem.sliceAsBytes(d.samples));
-            try w.interface.flush();
-        }
-        defer c.dir.deleteFile(io, in_name) catch {};
-        defer c.dir.deleteTree(io, out_name) catch {};
-        const in_path = try std.fs.path.join(gpa, &.{ c.path, in_name });
-        defer gpa.free(in_path);
-        const out_path = try std.fs.path.join(gpa, &.{ c.path, out_name });
-        defer gpa.free(out_path);
-        var child = std.process.spawn(io, .{
-            .argv = &.{ c.tool, "--out", out_path, in_path },
-            .stdin = .ignore,
-            .stdout = .ignore,
-            .stderr = .inherit,
-        }) catch |err| switch (err) {
-            error.FileNotFound => return error.NoSplitter,
-            else => return err,
-        };
-        defer child.kill(io);
-        const term = try child.wait(io);
-        if (!term.success()) return error.SplitFailed;
-
-        var out = try c.dir.openDir(io, out_name, .{});
-        defer out.close(io);
-        var floats: [3][]f32 = undefined;
-        var got: usize = 0;
-        errdefer for (floats[0..got]) |x| gpa.free(x);
-        inline for (names, 0..) |n, k| {
-            const bytes = try out.readFileAlloc(io, n ++ ".wav", gpa, .unlimited);
-            defer gpa.free(bytes);
-            var w = try djinn.wav.decode(gpa, bytes);
-            if (w.sample_rate != rate or w.channels != 2) {
-                w.deinit(gpa);
-                return error.BadStems;
-            }
-            floats[k] = w.samples;
-            got += 1;
-        }
-        const set = try Set.quantize(gpa, &floats);
-        got = 0;
-        c.save(io, id, set) catch |err| log.warn("stems not kept: {t}", .{err});
+    /// Keeps the stems of track `id`, letting go of the files used longest
+    /// ago beyond `max_bytes`.
+    pub fn keep(c: *const Cache, gpa: Allocator, io: Io, id: u64, set: Set) !void {
+        try c.save(io, id, set);
         c.evict(gpa, io);
-        return set;
     }
 
     fn save(c: *const Cache, io: Io, id: u64, set: Set) !void {
@@ -199,24 +146,12 @@ fn fileName(buf: *[32]u8, id: u64, ext: []const u8) []const u8 {
     return std.fmt.bufPrint(buf, "{x:0>16}{s}", .{ id, ext }) catch unreachable;
 }
 
-/// Stem `k` of `set` made into one for a track of `frames` frames at
-/// `to_rate`.
-pub fn fit(gpa: Allocator, io: Io, set: Set, k: usize, to_rate: u32, frames: usize) !djinn.engine.Pcm16 {
-    const x: djinn.engine.Pcm16 = .{ .samples = set.samples[k], .unit = set.unit };
-    if (to_rate != rate) return djinn.engine.resampleStem(gpa, io, x, rate, to_rate, 2 * frames);
-    const y = try gpa.dupe(i16, x.samples);
-    return .{ .samples = djinn.engine.fitted(gpa, y, 2 * frames) catch |err| {
-        gpa.free(y);
-        return err;
-    }, .unit = x.unit };
-}
-
 test "stems survive the cache, within 16 bits" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const c: Cache = .{ .dir = tmp.dir, .path = "", .tool = "" };
+    const c: Cache = .{ .dir = tmp.dir, .tool = "" };
     var floats: [3][]f32 = undefined;
     var want: [3][]f32 = undefined;
     for (&floats, &want, 0..) |*x, *y, k| {

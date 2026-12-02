@@ -5,13 +5,15 @@ const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const htdemucs = @import("htdemucs.zig");
+const serve = @import("serve.zig");
 const Io = std.Io;
 
-const checkpoint = "955717e8-8726e21a.th";
+pub const checkpoint = "955717e8-8726e21a.th";
 const checkpoint_url = "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/";
 
 const usage =
     \\usage: djinn-stems [options] FILE
+    \\       djinn-stems [options] --serve
     \\
     \\  --out DIR        output directory (default: stems)
     \\  --weights FILE   Meta's htdemucs checkpoint, 955717e8-8726e21a.th (default:
@@ -22,6 +24,10 @@ const usage =
     \\  --no-compile     run the graph eagerly instead of compiling it
     \\  --float32        float32 throughout (default: float16 weights and
     \\                   activations, redone in float32 if they overflow)
+    \\  --from SECS      separate segment by segment from SECS on, then back
+    \\                   (as --serve does)
+    \\  --serve          no FILE: tracks come on stdin and stems go to stdout
+    \\                   piece by piece, the frames wanted first (see serve.zig)
     \\
 ;
 
@@ -37,6 +43,7 @@ pub fn main(init: std.process.Init) !void {
     var path: ?[]const u8 = null;
     var run: Run = .{ .io = io, .gpa = gpa, .weights = undefined };
     var weights: ?[]const u8 = null;
+    var serving = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -54,13 +61,19 @@ pub fn main(init: std.process.Init) !void {
             run.compile = false;
         } else if (eql(a, "--float32")) {
             run.dtype = .float32;
+        } else if (eql(a, "--serve")) {
+            serving = true;
+        } else if (eql(a, "--from")) {
+            const v = try std.fmt.parseFloat(f64, try value(args, &i));
+            if (!(v >= 0)) return usageError();
+            run.from = @intFromFloat(v * htdemucs.sample_rate);
         } else if ((a.len > 0 and a[0] == '-') or path != null) {
             return usageError();
         } else {
             path = a;
         }
     }
-    const file = path orelse return usageError();
+    if (serving == (path != null)) return usageError();
     run.weights = weights orelse blk: {
         const home = init.environ_map.get("HOME") orelse return usageError();
         for ([_][]const u8{ ".cache/djinn", ".cache/torch/hub/checkpoints" }) |dir| {
@@ -72,6 +85,8 @@ pub fn main(init: std.process.Init) !void {
     };
 
     mlx.init();
+    if (serving) return serve.run(gpa, io, run.weights, run.overlap());
+    const file = path.?;
     const t0 = Io.Timestamp.now(io, .awake);
     const stereo = try decodeStereo44k(gpa, io, file);
     defer gpa.free(stereo);
@@ -101,6 +116,12 @@ const Run = struct {
     dtype: mlx.Dtype = .float16,
     compile: bool = true,
     opts: htdemucs.Options = .{},
+    /// Segment by segment from this frame, as served.
+    from: ?usize = null,
+
+    fn overlap(r: Run) f32 {
+        return r.opts.overlap;
+    }
 
     /// Loads the model and writes the stems; seconds spent loading, warming up, separating.
     fn separate(r: Run, stereo: []const f32) !struct { load: f64, warm_up: f64, separate: f64 } {
@@ -132,7 +153,9 @@ const Run = struct {
             try fw.interface.writeAll(&try djinn.wav.headerF32(2, htdemucs.sample_rate, stereo.len / 2));
         }
         mlx.resetPeakMemory();
-        htdemucs.separate(model, r.gpa, c, stereo, r.opts, .{ .ptr = &out, .write = Output.write }) catch |err| return mlxFailed(err, "separating");
+        if (r.from) |from| {
+            try anyOrder(r.gpa, model, c, stereo, from, r.opts.overlap, &out);
+        } else htdemucs.separate(model, r.gpa, c, stereo, r.opts, .{ .ptr = &out, .write = Output.write }) catch |err| return mlxFailed(err, "separating");
         for (&out.files, &out.writers) |*f, *fw| {
             try fw.interface.flush();
             try f.replace(io);
@@ -159,6 +182,26 @@ const Output = struct {
         for (o.files[0..o.open]) |*f| f.deinit(o.io);
     }
 };
+
+/// Separates as --serve does, segment by segment from `from`, and writes the
+/// pieces in order once all are in.
+fn anyOrder(gpa: std.mem.Allocator, model: *htdemucs.Model, c: ?*const htdemucs.Compiled, stereo: []const f32, from: usize, overlap: f32, out: *Output) !void {
+    const Whole = struct {
+        stems: [4][]f32,
+        fn write(ptr: *anyopaque, start: usize, stems: [4][]const f32) anyerror!void {
+            const w: *@This() = @ptrCast(@alignCast(ptr));
+            for (w.stems, stems) |d, x| @memcpy(d[2 * start ..][0..x.len], x);
+        }
+    };
+    var whole: Whole = .{ .stems = undefined };
+    for (&whole.stems) |*x| x.* = try gpa.alloc(f32, stereo.len);
+    defer for (whole.stems) |x| gpa.free(x);
+    var job = try htdemucs.Job.init(gpa, try gpa.dupe(f32, stereo), overlap);
+    defer job.deinit();
+    job.from = from;
+    while (job.next()) |k| job.run(model, c, k, .{ .ptr = &whole, .write = Whole.write }) catch |err| return mlxFailed(err, "separating");
+    try Output.write(out, 0, .{ whole.stems[0], whole.stems[1], whole.stems[2], whole.stems[3] });
+}
 
 /// Decodes `path` to interleaved stereo at the model's rate, without copies
 /// when the file already is.

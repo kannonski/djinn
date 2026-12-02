@@ -672,6 +672,209 @@ pub fn separate(m: *Model, gpa: Allocator, compiled: ?*const Compiled, stereo: [
     }
 }
 
+/// A track separated one segment at a time, in any order: the frames around
+/// `from` first, for a host that plays them. Each piece of frames between
+/// segment edges goes out as soon as every segment over it is done, as
+/// `separate` would give it (shifts 0, triangular cross-fades).
+pub const Job = struct {
+    gpa: Allocator,
+    /// Interleaved stereo at 44.1 kHz, owned.
+    stereo: []f32,
+    n: usize,
+    mean: f32,
+    sd: f32,
+    inv_sd: f32,
+    stride: usize,
+    /// Each done segment's sources, trimmed to its frames (8 planar rows),
+    /// until every piece over it is out.
+    outs: []?[]f32,
+    done: []bool,
+    /// Piece i is frames [edges[i], edges[i + 1]).
+    edges: []usize,
+    sent: []bool,
+    /// The triangular cross-fade over a segment, as `separate` weighs it.
+    weight: []f32,
+    /// The frame wanted first.
+    from: usize = 0,
+
+    pub fn init(gpa: Allocator, stereo: []f32, overlap: f32) !Job {
+        const n = stereo.len / 2;
+        var sum: f64 = 0;
+        for (0..n) |k| sum += 0.5 * (@as(f64, stereo[2 * k]) + stereo[2 * k + 1]);
+        const mean64 = sum / @as(f64, @floatFromInt(@max(n, 1)));
+        var ss: f64 = 0;
+        for (0..n) |k| {
+            const d = 0.5 * (@as(f64, stereo[2 * k]) + stereo[2 * k + 1]) - mean64;
+            ss += d * d;
+        }
+        const sd64 = @max(@sqrt(ss / @as(f64, @floatFromInt(@max(n, 2) - 1))), 1e-8);
+        const stride: usize = @intFromFloat((1 - std.math.clamp(overlap, 0, 0.9)) * segment);
+        const chunks = @max(1, (n + stride - 1) / stride);
+        var j: Job = .{
+            .gpa = gpa,
+            .stereo = stereo,
+            .n = n,
+            .mean = @floatCast(mean64),
+            .sd = @floatCast(sd64),
+            .inv_sd = @floatCast(1 / sd64),
+            .stride = stride,
+            .outs = undefined,
+            .done = undefined,
+            .edges = undefined,
+            .sent = undefined,
+            .weight = try gpa.alloc(f32, segment),
+        };
+        errdefer gpa.free(j.weight);
+        for (j.weight, 0..) |*x, i| x.* = @as(f32, @floatFromInt(if (i < segment / 2) i + 1 else segment - i)) / (segment / 2);
+        j.outs = try gpa.alloc(?[]f32, chunks);
+        errdefer gpa.free(j.outs);
+        @memset(j.outs, null);
+        j.done = try gpa.alloc(bool, chunks);
+        errdefer gpa.free(j.done);
+        @memset(j.done, false);
+        var edges: std.ArrayList(usize) = .empty;
+        defer edges.deinit(gpa);
+        for (0..chunks) |k| try edges.appendSlice(gpa, &.{ k * stride, @min(k * stride + segment, n) });
+        try edges.append(gpa, n);
+        std.mem.sort(usize, edges.items, {}, std.sort.asc(usize));
+        var u: usize = 0;
+        for (edges.items) |e| if (u == 0 or edges.items[u - 1] != e) {
+            edges.items[u] = e;
+            u += 1;
+        };
+        j.edges = try gpa.dupe(usize, edges.items[0..u]);
+        errdefer gpa.free(j.edges);
+        j.sent = try gpa.alloc(bool, u -| 1);
+        @memset(j.sent, false);
+        return j;
+    }
+
+    pub fn deinit(j: *Job) void {
+        for (j.outs) |o| if (o) |x| j.gpa.free(x);
+        j.gpa.free(j.outs);
+        j.gpa.free(j.done);
+        j.gpa.free(j.edges);
+        j.gpa.free(j.sent);
+        j.gpa.free(j.weight);
+        j.gpa.free(j.stereo);
+    }
+
+    fn off(j: *const Job, k: usize) usize {
+        return k * j.stride;
+    }
+    fn len(j: *const Job, k: usize) usize {
+        return @min(segment, j.n - j.off(k));
+    }
+
+    /// The first segment reaching past frame `f`.
+    fn first(j: *const Job, f: usize) usize {
+        var k = @min(f / j.stride, j.done.len - 1);
+        while (k > 0 and j.off(k - 1) + j.len(k - 1) > f) k -= 1;
+        return k;
+    }
+
+    /// The segment to run next: on from `from`, then back before it.
+    pub fn next(j: *const Job) ?usize {
+        const k0 = j.first(j.from);
+        for (k0..j.done.len) |k| if (!j.done[k]) return k;
+        var k = k0;
+        while (k > 0) {
+            k -= 1;
+            if (!j.done[k]) return k;
+        }
+        return null;
+    }
+
+    /// Whether the `ahead` segments from `from` on are not all done yet.
+    pub fn urgent(j: *const Job, ahead: usize) bool {
+        const k0 = j.first(j.from);
+        for (k0..@min(k0 + ahead, j.done.len)) |k| if (!j.done[k]) return true;
+        return false;
+    }
+
+    pub fn finished(j: *const Job) bool {
+        return std.mem.allEqual(bool, j.sent, true);
+    }
+
+    /// Runs segment `k` and sends every piece it completes to `sink`.
+    pub fn run(j: *Job, m: *Model, compiled: ?*const Compiled, k: usize, sink: Sink) !void {
+        const n = j.n;
+        const o = j.off(k);
+        const l = j.len(k);
+        const trim = (segment - l) / 2;
+        const input = try j.gpa.alloc(f32, 2 * segment);
+        defer j.gpa.free(input);
+        const start = @as(i64, @intCast(o)) - @as(i64, @intCast(trim));
+        for (0..2) |ch| for (input[ch * segment ..][0..segment], 0..) |*d, i| {
+            const at = start + @as(i64, @intCast(i));
+            d.* = if (at >= 0 and at < n) (j.stereo[2 * @as(usize, @intCast(at)) + ch] - j.mean) * j.inv_sd else 0;
+        };
+        var ctx = Ctx.init(j.gpa);
+        defer ctx.deinit();
+        const x = try ctx.fromSlice(f32, input, &.{ 1, 2, segment });
+        const y = if (compiled) |c| try c.apply(&ctx, x) else try m.forward(&ctx, x);
+        try mlx.eval(&.{y});
+        const all = mlx.dataF32(y);
+        if (!allFinite(all)) return error.NonFinite;
+        const out = try j.gpa.alloc(f32, 8 * l);
+        for (0..8) |sc| @memcpy(out[sc * l ..][0..l], all[sc * segment + trim ..][0..l]);
+        j.outs[k] = out;
+        j.done[k] = true;
+        try j.emit(o, o + l, sink);
+    }
+
+    /// Sends the pieces within [a, b) whose segments are all done, then lets
+    /// go of the segments nothing more needs.
+    fn emit(j: *Job, a: usize, b: usize, sink: Sink) !void {
+        var block: std.ArrayList(f32) = .empty;
+        defer block.deinit(j.gpa);
+        for (j.sent, 0..) |*sent, i| {
+            const p0 = j.edges[i];
+            const p1 = j.edges[i + 1];
+            if (sent.* or p1 <= a or p0 >= b) continue;
+            const hi = @min(p0 / j.stride, j.done.len - 1);
+            var lo = hi;
+            while (lo > 0 and j.off(lo - 1) + j.len(lo - 1) >= p1) lo -= 1;
+            if (!std.mem.allEqual(bool, j.done[lo .. hi + 1], true)) continue;
+            const w = p1 - p0;
+            block.clearRetainingCapacity();
+            try block.resize(j.gpa, 8 * w);
+            const acc = block.items;
+            for (0..w) |i_| {
+                const f = p0 + i_;
+                var v: [8]f32 = @splat(0);
+                var ws: f32 = 0;
+                for (lo..hi + 1) |k| {
+                    const at = f - j.off(k);
+                    const wt = j.weight[at];
+                    const l = j.len(k);
+                    for (&v, 0..) |*x, sc| x.* += j.outs[k].?[sc * l + at] * wt;
+                    ws += wt;
+                }
+                // Interleaved per source: s * 2w + 2 * i + ch.
+                for (0..4) |s| for (0..2) |ch| {
+                    acc[s * 2 * w + 2 * i_ + ch] = v[s * 2 + ch] / ws * j.sd + j.mean;
+                };
+            }
+            var stems: [4][]const f32 = undefined;
+            for (&stems, 0..) |*st, s| st.* = acc[s * 2 * w ..][0 .. 2 * w];
+            try sink.write(sink.ptr, p0, stems);
+            sent.* = true;
+        }
+        for (j.outs, 0..) |*out, k| if (out.*) |x| {
+            const o = j.off(k);
+            const e = o + j.len(k);
+            const needed = for (j.sent, 0..) |sent, i| {
+                if (!sent and j.edges[i] < e and j.edges[i + 1] > o) break true;
+            } else false;
+            if (!needed) {
+                j.gpa.free(x);
+                out.* = null;
+            }
+        };
+    }
+};
+
 fn allFinite(x: []const f32) bool {
     const V = @Vector(16, f32);
     var acc: V = @splat(0);

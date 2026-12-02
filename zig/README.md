@@ -130,18 +130,26 @@ Differences from the Rust engine:
   17, flanger 4.4, phaser 7.6, gate 1.8.
 - Stems on the deck are new (command `stem` with `stem` one of `drums`,
   `bass`, `vocals`, `other` and `value` 0-1; the state says `stems`:
-  none, splitting, ready, failed or unavailable). On load the host takes a
-  track's drums, bass and vocals from its cache (`--stems DIR`, default
-  `~/.cache/djinn/stems`; 16-bit at 44.1 kHz under the hash of the audio,
-  the oldest used dropped beyond 20 GB, about 200 MB for a 6-minute track)
-  or has `djinn-stems` split them, one track at a time, in its own process
-  (`zig build stems`; macOS): ready 5.6 s after loading a 6-minute track,
-  at once from the cache. The deck plays the track plus each stem times its
-  level less the level of `other`, which is the track less the three: at
+  none, splitting, ready, failed or unavailable). On load the host asks
+  for the track's drums, bass and vocals from its cue point on: from its
+  cache (`--stems DIR`, default `~/.cache/djinn/stems`; 16-bit at 44.1 kHz
+  under the hash of the audio, the oldest used dropped beyond 20 GB, about
+  200 MB for a 6-minute track), else from `djinn-stems --serve`, which runs
+  beside the host with the model loaded (`zig build stems`; macOS) and
+  splits the track segment by segment from the cue, then from wherever the
+  deck jumps (told at most 250 ms later). The deck gets each 85 ms block at
+  its rate once the frames around it are in, and mixes stems only where
+  every block it reads is in, the track whole elsewhere. M5 Pro, 6.6-minute
+  MP3: stems at the cue as the track lands on the deck (0.4 s after it is
+  decoded), the whole track in 4.9 s; a jump past what is split gets stems
+  there 0.1 s after djinn-stems hears of it. From the cache: at once, whole
+  in 0.9 s. The deck plays the track plus each stem times its level less the
+  level of `other`, which is the track less the three: at
   full levels it plays the file as it is, sample for sample. Stems are
-  held at 16 bits, as cached (each scaled to its loudest sample): half the
-  memory of floats, the rounding 96 dB down, and heard only when a stem
-  is turned. Levels move in 10 ms. Under key lock the stretcher is fed 120 ms ahead, so it is fed
+  held at 16 bits, as cached (scaled to twice the track's loudest sample,
+  as stems run louder than their mix: drums by 1.3 times on a loud track):
+  half the memory of floats, the rounding 90 dB down, and heard only when a
+  stem is turned. Levels move in 10 ms. Under key lock the stretcher is fed 120 ms ahead, so it is fed
   the levels each frame will be heard with, and starts over from the
   playhead (a 5 ms crossfade) when a level is turned: a stem turned off is
   gone in 2 ms, not 120. One deck at +4% with a stem turned (`zig build
@@ -438,7 +446,16 @@ curl -fL --create-dirs -o ~/.cache/djinn/955717e8-8726e21a.th \
 ```sh
 zig build stems                        # zig-out/bin/djinn-stems
 djinn-stems [--out DIR] track.mp3      # DIR/<source>.wav, float32 stereo 44.1 kHz
+djinn-stems --from 200 track.mp3       # segment by segment from 200 s, as served
+djinn-stems --serve                    # for the host: tracks in, pieces out (serve.zig)
 ```
+
+Served, a track is split one 7.8 s segment at a time in the order its host
+wants, each piece of frames sent once every segment over it is done: the
+same stems as the whole-track split, bit for bit (checked on a 6.6-minute
+track from 200 s). One segment a pass, 78x real time against 110x; two
+tracks (one per deck) take turns until each has the 20 s after its cue,
+then the newest goes on. Idle, it holds 0.6 GB.
 
 - float16 by default; a batch that overflows (none seen so far) makes it
   start again in float32. `--float32` forces float32.

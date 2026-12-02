@@ -27,6 +27,7 @@ const std = @import("std");
 const djinn = @import("djinn");
 const output = @import("output.zig");
 const stemcache = @import("stemcache.zig");
+const Stream = @import("stemstream.zig").Stream;
 const beatcache = @import("beatcache.zig");
 const Library = @import("library.zig").Library;
 const lib_none = @import("library.zig").none;
@@ -58,11 +59,9 @@ pub const Server = struct {
     /// `engine.lock`.
     baseline: [2]?Kept = .{ null, null },
     stems: ?stemcache.Cache = null,
+    /// Stems onto the decks, split as they play; from `serve` on.
+    stream: ?Stream = null,
     beats: ?beatcache.Cache = null,
-    /// One split at a time: each takes over a GB of GPU memory.
-    split_lock: Io.Mutex = .init,
-    /// How each deck's stems are coming along. Guarded by `engine.lock`.
-    split: [2]Split = @splat(.{}),
     /// What a controller browses, if any.
     library: ?*Library = null,
     /// The library track each deck holds, if it holds one.
@@ -72,7 +71,6 @@ pub const Server = struct {
     lists: ?*Lists = null,
 
     const Kept = struct { id: u64, saved: djinn.marks.Saved };
-    const Split = struct { id: u64 = 0, state: enum { none, splitting, ready, failed, unavailable } = .none };
     pub const StemsConfig = struct { path: []const u8, tool: []const u8 };
     pub const BeatsConfig = StemsConfig;
 
@@ -86,7 +84,7 @@ pub const Server = struct {
             break :blk null;
         } else null;
         const cache: ?stemcache.Cache = if (stems) |c| if (Io.Dir.cwd().createDirPathOpen(io, c.path, .{})) |dir|
-            .{ .dir = dir, .path = c.path, .tool = c.tool }
+            .{ .dir = dir, .tool = c.tool }
         else |err| blk: {
             log.warn("no stems: {s}: {t}", .{ c.path, err });
             break :blk null;
@@ -112,6 +110,7 @@ pub const Server = struct {
 
     pub fn deinit(s: *Server) void {
         s.tasks.cancel(s.io);
+        if (s.stream) |*x| x.deinit();
         s.flushMarks();
         if (s.marks_dir) |d| d.close(s.io);
         if (s.stems) |c| c.dir.close(s.io);
@@ -121,6 +120,10 @@ pub const Server = struct {
 
     /// Accepts connections until canceled; each runs as its own task.
     pub fn serve(s: *Server, address: Io.net.IpAddress) !void {
+        if (s.stems) |*c| {
+            s.stream = .init(s.gpa, s.io, s.engine, c, c.tool);
+            s.stream.?.start();
+        }
         if (s.marks_dir != null) s.tasks.concurrent(s.io, keepMarks, .{s}) catch log.warn("marks are not kept: no thread", .{});
         s.tasks.concurrent(s.io, freeRetired, .{s}) catch log.warn("replaced tracks are freed only on the next command: no thread", .{});
         if (s.lists != null) s.tasks.concurrent(s.io, keepHistory, .{s}) catch log.warn("no history: no thread", .{});
@@ -304,12 +307,19 @@ pub const Server = struct {
     }
 
     /// Builds the track at the engine's rate and loads it, rebuilding if the
-    /// output switched rate meanwhile. The track may be freed as soon as
-    /// another load replaces it, so read it under `engine.lock` only.
+    /// output switched rate meanwhile. Its stems come meanwhile, from its cue
+    /// on. The track may be freed as soon as another load replaces it, so read
+    /// it under `engine.lock` only.
     fn load(s: *Server, d: u1, decoded: djinn.track.Decoded, name: []const u8) !*djinn.engine.Track {
+        const id = djinn.marks.trackId(decoded.samples, decoded.channels, decoded.sample_rate);
+        const saved: ?djinn.marks.Saved = if (s.marks_dir) |dir| djinn.marks.load(s.gpa, s.io, dir, id) else null;
+        errdefer if (s.stream) |*x| x.unload(d);
+        // Asked for while the track is built.
+        var asking = if (s.stream) |*x| s.io.async(Stream.want, .{ x, d, id, decoded, if (saved) |v| v.cue orelse firstSound(decoded) else firstSound(decoded) }) else null;
+        defer if (asking) |*f| f.await(s.io);
         while (true) {
             const t = try djinn.track.build(s.gpa, s.io, decoded, name, s.engine.sample_rate.load(.monotonic), if (s.beats) |*c| c.source() else null);
-            if (s.marks_dir) |dir| if (djinn.marks.load(s.gpa, s.io, dir, t.id)) |saved| saved.apply(t);
+            if (saved) |v| v.apply(t);
             // What the deck held keeps its last changes.
             s.flushMarks();
             {
@@ -322,105 +332,40 @@ pub const Server = struct {
                 continue;
             };
             log.info("deck {c}: {s}", .{ @as(u8, 'a') + d, name });
-            s.startStems(d, t.id, decoded);
+            if (asking) |*f| {
+                f.await(s.io);
+                asking = null;
+                s.stream.?.attach(d, t);
+            }
             return t;
         }
     }
 
-    // Stems
-
-    fn setSplit(s: *Server, d: u1, id: u64, state: @FieldType(Split, "state")) void {
-        s.engine.lock.lockUncancelable(s.io);
-        defer s.engine.lock.unlock(s.io);
-        s.split[d] = .{ .id = id, .state = state };
+    /// Seconds into `decoded` its sound starts, as the cue point does.
+    fn firstSound(decoded: djinn.track.Decoded) f64 {
+        for (decoded.samples, 0..) |x, i| if (@abs(x) > 1e-3) return @as(f64, @floatFromInt(i / decoded.channels)) / @as(f64, @floatFromInt(decoded.sample_rate));
+        return 0;
     }
 
-    /// Gets track `id`'s stems for deck `d` in the background, from the
-    /// cache or split from `decoded`.
-    fn startStems(s: *Server, d: u1, id: u64, decoded: djinn.track.Decoded) void {
-        const c = if (s.stems) |*c| c else return s.setSplit(d, id, .unavailable);
-        var copy: ?djinn.track.Decoded = null;
-        if (!c.has(s.io, id)) {
-            const samples = s.gpa.dupe(f32, decoded.samples) catch return s.setSplit(d, id, .failed);
-            copy = .{ .samples = samples, .channels = decoded.channels, .sample_rate = decoded.sample_rate };
-        }
-        s.setSplit(d, id, if (copy != null) .splitting else .none);
-        s.tasks.concurrent(s.io, stemsTask, .{ s, d, id, copy }) catch {
-            if (copy) |*x| x.deinit(s.gpa);
-            s.setSplit(d, id, .failed);
-        };
-    }
-
-    fn stemsTask(s: *Server, d: u1, id: u64, decoded: ?djinn.track.Decoded) void {
-        var dec = decoded;
-        defer if (dec) |*x| x.deinit(s.gpa);
-        var set = s.fetchStems(id, dec) catch |err| {
-            if (err == error.Canceled) return;
-            log.warn("deck {c}: no stems: {t}", .{ @as(u8, 'a') + d, err });
-            return s.setSplit(d, id, if (err == error.NoSplitter) .unavailable else .failed);
-        };
-        defer set.deinit(s.gpa);
-        s.attachStems(id, set) catch |err| {
-            log.warn("deck {c}: stems not attached: {t}", .{ @as(u8, 'a') + d, err });
-            s.setSplit(d, id, .failed);
-        };
-    }
-
-    fn fetchStems(s: *Server, id: u64, decoded: ?djinn.track.Decoded) !stemcache.Set {
-        const c = &s.stems.?;
-        if (try c.load(s.gpa, s.io, id)) |set| return set;
-        const d = decoded orelse return error.NotCached;
-        try s.split_lock.lock(s.io);
-        defer s.split_lock.unlock(s.io);
-        // The other deck may have split the same track meanwhile.
-        if (try c.load(s.gpa, s.io, id)) |set| return set;
-        const t0 = Io.Timestamp.now(s.io, .awake);
-        const set = try c.split(s.gpa, s.io, id, d);
-        log.info("split in {d:.1} s", .{@as(f64, @floatFromInt(t0.untilNow(s.io, .awake).toNanoseconds())) / 1e9});
-        return set;
-    }
-
-    /// Onto each deck that holds track `id`, at the deck's rate.
-    fn attachStems(s: *Server, id: u64, set: stemcache.Set) !void {
+    /// Each deck's stems come from where it plays.
+    fn followDecks(s: *Server) void {
+        const x = if (s.stream) |*x| x else return;
         for (0..2) |i| {
             const d: u1 = @intCast(i);
-            while (true) {
-                const want = blk: {
-                    s.engine.lock.lockUncancelable(s.io);
-                    defer s.engine.lock.unlock(s.io);
-                    const t = s.engine.loaded[d] orelse break :blk null;
-                    if (t.id != id or t.stems.load(.monotonic) != null) break :blk null;
-                    break :blk .{ t.sample_rate, t.frames };
-                } orelse break;
-                var st: [3]djinn.engine.Pcm16 = undefined;
-                var made: usize = 0;
-                errdefer for (st[0..made]) |x| s.gpa.free(x.samples);
-                for (&st, 0..) |*x, k| {
-                    x.* = try stemcache.fit(s.gpa, s.io, set, k, want[0], want[1]);
-                    made += 1;
-                }
-                const stems = try s.gpa.create(djinn.engine.Stems);
-                stems.* = .{ .parts = st };
+            const at = blk: {
                 s.engine.lock.lockUncancelable(s.io);
                 defer s.engine.lock.unlock(s.io);
-                const t = s.engine.loaded[d] orelse {
-                    stems.destroy(s.gpa);
-                    break;
-                };
-                if (t.id != id or t.stems.load(.monotonic) != null) {
-                    stems.destroy(s.gpa);
-                    break;
-                }
-                // Resampled for another rate meanwhile: again.
-                if (t.sample_rate != want[0] or t.frames != want[1]) {
-                    stems.destroy(s.gpa);
-                    continue;
-                }
-                t.stems.store(stems, .release);
-                s.split[d] = .{ .id = id, .state = .ready };
-                break;
-            }
+                if (s.engine.loaded[d] == null) break :blk null;
+                break :blk s.engine.positionSecs(d);
+            } orelse continue;
+            x.moved(d, at);
         }
+    }
+
+    fn stemsState(s: *Server, d: u1, id: u64) []const u8 {
+        const x = if (s.stream) |*x| x else return "unavailable";
+        const st = x.state(d);
+        return if (st.id == id) @tagName(st.state) else "none";
     }
 
     // Marks
@@ -431,6 +376,7 @@ pub const Server = struct {
         while (true) {
             s.io.sleep(.fromMilliseconds(250), .awake) catch return;
             s.engine.collect();
+            s.followDecks();
         }
     }
 
@@ -547,7 +493,7 @@ pub const Server = struct {
                 .eq = .{ k.eq[0].load(.monotonic), k.eq[1].load(.monotonic), k.eq[2].load(.monotonic) },
                 .filter = k.filter.load(.monotonic),
                 .fx = fxMsg(k),
-                .stems = if (t != null and s.split[d].id == t.?.id) @tagName(s.split[d].state) else "none",
+                .stems = if (t) |x| s.stemsState(@intCast(d), x.id) else "none",
                 .stem_levels = .{ .drums = k.stems[0].load(.monotonic), .bass = k.stems[1].load(.monotonic), .vocals = k.stems[2].load(.monotonic), .other = k.stems[3].load(.monotonic) },
                 .loaded = t != null,
                 .name = if (t) |x| x.name else "",

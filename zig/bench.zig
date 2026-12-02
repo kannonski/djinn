@@ -199,6 +199,7 @@ fn stemMix(c: Ctx, keylock: bool, stems: bool) !f64 {
     const t = try loadWav(c, "a", sr);
     if (stems) {
         const st = try c.gpa.create(engine.Stems);
+        st.* = .{ .parts = undefined };
         for (&st.parts, 0..) |*q, k| {
             const x = try c.gpa.dupe(f32, t.samples);
             defer c.gpa.free(x);

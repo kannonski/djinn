@@ -23,8 +23,8 @@ const usage =
     \\  --verbose        backend messages
     \\  --marks DIR      where tracks' cue points and loops are kept (default:
     \\                   the library's .djinn/marks)
-    \\  --stems DIR      where tracks' stems are kept, split by djinn-stems
-    \\                   (zig build stems) when missing (default ~/.cache/djinn/stems)
+    \\  --stems DIR      where tracks' stems are kept once djinn-stems --serve
+    \\                   (zig build stems) splits them (default ~/.cache/djinn/stems)
     \\  --beats DIR      where tracks' beats and downbeats are kept, found by
     \\                   djinn-beats (zig build beats) when missing (default:
     \\                   the library's .djinn/beats); the analysis' beats when
@@ -47,6 +47,11 @@ fn onSignal(_: std.posix.SIG) callconv(.c) void {
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
+    // Threads blocked for good (library workers, stems, connections) count
+    // against the pool's limit of a thread per core, past which `io.async`
+    // runs inline: a load's analysis and resampling went one after another.
+    const threaded: *std.Io.Threaded = @ptrCast(@alignCast(io.userdata.?));
+    threaded.setAsyncLimit(.limited((std.Thread.getCpuCount() catch 4) + 24));
     const gpa: std.mem.Allocator = .{ .ptr = undefined, .vtable = &split_heap };
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var cfg: output.Config = .{};

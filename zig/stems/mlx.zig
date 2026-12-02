@@ -36,6 +36,7 @@ extern fn mlx_async_eval(v: VecArray) c_int;
 extern fn mlx_set_error_handler(h: *const fn ([*:0]const u8, ?*anyopaque) callconv(.c) void, data: ?*anyopaque, dtor: ?*const fn (?*anyopaque) callconv(.c) void) void;
 extern fn mlx_get_peak_memory(res: *usize) c_int;
 extern fn mlx_reset_peak_memory() c_int;
+extern fn mlx_clear_cache() c_int;
 extern fn mlx_compile(res: *Closure, fun: Closure, shapeless: bool) c_int;
 extern fn mlx_closure_new_func_payload(fun: *const fn (*VecArray, VecArray, ?*anyopaque) callconv(.c) c_int, payload: ?*anyopaque, dtor: ?*const fn (?*anyopaque) callconv(.c) void) Closure;
 extern fn mlx_closure_apply(res: *VecArray, cls: Closure, input: VecArray) c_int;
@@ -145,6 +146,11 @@ pub fn peakMemory() usize {
 
 pub fn resetPeakMemory() void {
     _ = mlx_reset_peak_memory();
+}
+
+/// Gives back the buffers MLX keeps for reuse.
+pub fn clearCache() void {
+    _ = mlx_clear_cache();
 }
 
 /// One-input one-output function compiled by MLX (`mx.compile`): its graph is
