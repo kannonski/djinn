@@ -32,8 +32,10 @@ Differences from the Rust engine:
   it) and its stems; then the analysis (tempo, beats, key, waveform)
   arrives, and until then the deck has no grid: no sync, quantize or bars.
   A 6.6-minute MP3 is on the deck 2 ms after the request, all in at 200 ms
-  and analysed at 470 ms (M5 Pro; 0.5 s before, all of it before the deck
-  got it). Files miniaudio cannot decode, or whose length it does not
+  and analysed at 330 ms, or at 255 ms when the library found its key in
+  the same audio (its audio hash still the file's) and the key network,
+  the longest part of the analysis, need not run (M5 Pro; 0.5 s before,
+  all of it before the deck got it). Files miniaudio cannot decode, or whose length it does not
   know, and uploads still decode whole first; there analysis and
   resampling run concurrently, each stereo channel on its own task.
 - The mixer processes both decks' left and right channels as one 4-lane

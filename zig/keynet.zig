@@ -192,7 +192,9 @@ pub fn features(gpa: Allocator, io: Io, wave: []const f32, out: []f32) !void {
         }
         const xp = try gpa.alloc(f32, x.len + 2 * pad);
         defer gpa.free(xp);
-        for (xp, 0..) |*v, m| v.* = x[reflect(@as(isize, @intCast(m)) - pad, x.len)];
+        @memcpy(xp[pad..][0..x.len], x);
+        for (0..pad) |m| xp[m] = x[reflect(@as(isize, @intCast(m)) - pad, x.len)];
+        for (pad + x.len..xp.len) |m| xp[m] = x[reflect(@as(isize, @intCast(m)) - pad, x.len)];
         const n = @min(frames, x.len / (@as(usize, hop) >> @intCast(i)) + 1);
         try split(io, n, 1024, octave, .{ xp, i, out, frames });
         if (n < frames) for (0..12) |k| {
@@ -255,9 +257,10 @@ fn halvePart(xp: []const f32, y: []f32, lo: usize, hi: usize) void {
     for (y[lo..hi], lo..) |*o, j| o.* = dot(lowpass_taps, &front.lowpass, xp[2 * j ..][0..lowpass_taps]);
 }
 
-/// `func(args ++ .{ lo, hi })` over 0..n in up to eight parts of at least `min` each.
+/// `func(args ++ .{ lo, hi })` over 0..n in up to sixteen parts of at least
+/// `min` each: more than the fast cores, so the slow ones take less.
 fn split(io: Io, n: usize, min: usize, comptime func: anytype, args: anytype) !void {
-    const parts = std.math.clamp(n / min, 1, 8);
+    const parts = std.math.clamp(n / min, 1, 16);
     var g: Io.Group = .init;
     defer g.cancel(io);
     for (0..parts) |i| g.async(io, func, args ++ .{ n * i / parts, n * (i + 1) / parts });
@@ -356,18 +359,38 @@ pub fn logits(gpa: Allocator, io: Io, x: []const f32, frames: usize) ![24]f32 {
 }
 
 /// Mean and 1/sqrt(var + 1e-5) over the whole tensor, as layer_norm(x, x.shape[1:]).
-fn moments(x: []const f32) [2]f32 {
-    var s: f64 = 0;
-    for (x) |v| s += v;
-    const m = s / @as(f64, @floatFromInt(x.len));
+fn moments(io: Io, x: []const f32) ![2]f32 {
+    const n: f64 = @floatFromInt(x.len);
+    const parts = std.math.clamp(x.len / (1 << 16), 1, 8);
+    var sums: [8]f64 = undefined;
+    var m: ?f64 = null;
     var q: f64 = 0;
-    for (x) |v| q += (v - m) * (v - m);
-    return .{ @floatCast(m), @floatCast(1 / @sqrt(q / @as(f64, @floatFromInt(x.len)) + 1e-5)) };
+    for (0..2) |pass| {
+        var g: Io.Group = .init;
+        defer g.cancel(io);
+        for (0..parts) |i| g.async(io, sumPart, .{ x[x.len * i / parts .. x.len * (i + 1) / parts], m, &sums[i] });
+        try g.await(io);
+        var t: f64 = 0;
+        for (sums[0..parts]) |v| t += v;
+        if (pass == 0) m = t / n else q = t;
+    }
+    return .{ @floatCast(m.?), @floatCast(1 / @sqrt(q / n + 1e-5)) };
+}
+
+/// The sum of `x`, or of its squares about `mean`.
+fn sumPart(x: []const f32, mean: ?f64, out: *f64) void {
+    var s: f64 = 0;
+    if (mean) |m| {
+        for (x) |v| s += (v - m) * (v - m);
+    } else for (x) |v| {
+        s += v;
+    }
+    out.* = s;
 }
 
 /// LayerNorm folded into the strided conv, then GELU.
 fn downsample(gpa: Allocator, io: Io, l: *const Layer, x: []const f32, t: usize, out: []f32, tn: usize) !void {
-    const mi = moments(x);
+    const mi = try moments(io, x);
     const w = try gpa.alloc(f32, l.td_w.len);
     defer gpa.free(w);
     const b = try gpa.alloc(f32, l.c);
@@ -381,17 +404,31 @@ fn downsample(gpa: Allocator, io: Io, l: *const Layer, x: []const f32, t: usize,
 }
 
 fn downsampleRows(cin: usize, w: []const f32, b: []const f32, x: []const f32, t: usize, out: []f32, tn: usize, lo: usize, hi: usize) void {
+    const even = comptime std.simd.iota(i32, lanes) * @as(@Vector(lanes, i32), @splat(2));
+    const odd = comptime even + @as(@Vector(lanes, i32), @splat(1));
     for (lo..hi) |r| {
         const o = r / crop;
         const dst = out[r * tn ..][0..tn];
-        @memset(dst, b[o]);
-        for (0..cin) |ci| {
-            const w0 = w[(o * cin + ci) * 2];
-            const w1 = w[(o * cin + ci) * 2 + 1];
-            const src = x[(ci * crop + r % crop) * t ..][0 .. 2 * tn];
-            for (dst, 0..) |*d, i| d.* += w0 * src[2 * i] + w1 * src[2 * i + 1];
+        const ws = w[o * cin * 2 ..][0 .. cin * 2];
+        var i: usize = 0;
+        while (i + lanes <= tn) : (i += lanes) {
+            var acc: Vec = @splat(b[o]);
+            for (0..cin) |ci| {
+                const pair: @Vector(2 * lanes, f32) = x[(ci * crop + r % crop) * t + 2 * i ..][0 .. 2 * lanes].*;
+                const s0: Vec = @shuffle(f32, pair, undefined, even);
+                const s1: Vec = @shuffle(f32, pair, undefined, odd);
+                acc += @as(Vec, @splat(ws[2 * ci])) * s0 + @as(Vec, @splat(ws[2 * ci + 1])) * s1;
+            }
+            dst[i..][0..lanes].* = gelu(acc);
         }
-        for (dst) |*d| d.* = gelu(d.*);
+        for (i..tn) |j| {
+            var acc = b[o];
+            for (0..cin) |ci| {
+                const src = x[(ci * crop + r % crop) * t ..];
+                acc += ws[2 * ci] * src[2 * j] + ws[2 * ci + 1] * src[2 * j + 1];
+            }
+            dst[j] = gelu(acc);
+        }
     }
 }
 
@@ -416,7 +453,7 @@ fn convnext(gpa: Allocator, io: Io, l: *const Layer, a: []f32, t: usize) !void {
     try split(io, l.c * crop, 8, depthwiseRows, .{ l, padded, dw, t });
 
     // LayerNorm folded into the first pointwise layer.
-    const mi = moments(dw);
+    const mi = try moments(io, dw);
     const w1 = try gpa.alloc(f32, 4 * l.c * l.c);
     defer gpa.free(w1);
     const b1 = try gpa.alloc(f32, 4 * l.c);
@@ -438,11 +475,23 @@ fn depthwiseRows(l: *const Layer, padded: []const f32, dw: []f32, t: usize, lo: 
         const c = r / crop;
         const h = r % crop;
         const d = dw[r * t ..][0..t];
-        @memset(d, l.dw_b[c]);
-        for (0..l.k) |i| for (0..l.k) |j| {
-            const w = l.dw_w[(c * l.k + i) * l.k + j];
-            for (d, padded[(c * ph + h + i) * pw + j ..][0..t]) |*o, v| o.* += w * v;
-        };
+        const w = l.dw_w[c * l.k * l.k ..][0 .. l.k * l.k];
+        const src = padded[(c * ph + h) * pw ..];
+        var x: usize = 0;
+        while (x + lanes <= t) : (x += lanes) {
+            var acc: Vec = @splat(l.dw_b[c]);
+            for (0..l.k) |i| for (0..l.k) |j| {
+                acc += @as(Vec, @splat(w[i * l.k + j])) * @as(Vec, src[i * pw + x + j ..][0..lanes].*);
+            };
+            d[x..][0..lanes].* = acc;
+        }
+        for (x..t) |y| {
+            var acc = l.dw_b[c];
+            for (0..l.k) |i| for (0..l.k) |j| {
+                acc += w[i * l.k + j] * src[i * pw + y + j];
+            };
+            d[y] = acc;
+        }
     }
 }
 
@@ -461,17 +510,32 @@ fn mlp(l: *const Layer, w1: []const f32, b1: []const f32, dw: []const f32, a: []
             @memcpy(tmp[0..n], dw[c * plane + pos ..][0..n]);
             v[c] = tmp;
         }
-        for (0..4 * l.c) |m| {
-            var acc: Vec = @splat(b1[m]);
-            for (0..l.c) |c| acc += @as(Vec, @splat(w1[m * l.c + c])) * v[c];
-            hid[m] = gelu(acc);
-        }
-        for (0..l.c) |c| {
-            var acc: Vec = @splat(l.pw2_b[c]);
-            for (0..4 * l.c) |m| acc += @as(Vec, @splat(l.pw2_w[c * 4 * l.c + m])) * hid[m];
-            const r: [lanes]f32 = acc * @as(Vec, @splat(l.gamma[c]));
-            for (a[c * plane + pos ..][0..n], r[0..n]) |*o, d| o.* += d;
-        }
+        var m: usize = 0;
+        while (m < 4 * l.c) : (m += 4) for (rows(4, w1, b1, v[0..l.c], m), m..) |acc, r| {
+            hid[r] = gelu(acc);
+        };
+        var c: usize = 0;
+        while (c + 4 <= l.c) : (c += 4) residual(4, l, hid[0 .. 4 * l.c], a, plane, pos, n, c);
+        while (c < l.c) : (c += 1) residual(1, l, hid[0 .. 4 * l.c], a, plane, pos, n, c);
+    }
+}
+
+/// Rows m..m+R of `w` (as many columns as `x` has) times `x`, plus `b`:
+/// several rows at once, their sums independent, keep the multiply-adds busy.
+inline fn rows(comptime R: usize, w: []const f32, b: []const f32, x: []const Vec, m: usize) [R]Vec {
+    var acc: [R]Vec = undefined;
+    inline for (&acc, 0..) |*o, r| o.* = @splat(b[m + r]);
+    for (x, 0..) |xv, j| inline for (&acc, 0..) |*o, r| {
+        o.* += @as(Vec, @splat(w[(m + r) * x.len + j])) * xv;
+    };
+    return acc;
+}
+
+/// Channels c..c+R of the second pointwise layer, scaled, onto `a`.
+inline fn residual(comptime R: usize, l: *const Layer, hid: []const Vec, a: []f32, plane: usize, pos: usize, n: usize, c: usize) void {
+    for (rows(R, l.pw2_w, l.pw2_b, hid, c), c..) |acc, ch| {
+        const r: [lanes]f32 = acc * @as(Vec, @splat(l.gamma[ch]));
+        for (a[ch * plane + pos ..][0..n], r[0..n]) |*o, d| o.* += d;
     }
 }
 
@@ -482,9 +546,26 @@ fn gelu(x: anytype) @TypeOf(x) {
     const z = @abs(s);
     const k = splat(T, 1) / (splat(T, 1) + splat(T, 0.3275911) * z);
     const poly = k * (splat(T, 0.254829592) + k * (splat(T, -0.284496736) + k * (splat(T, 1.421413741) + k * (splat(T, -1.453152027) + k * splat(T, 1.061405429)))));
-    const e = splat(T, 1) - poly * @exp(-z * z);
+    const e = splat(T, 1) - poly * (if (T == f32) @exp(-z * z) else expNeg(-z * z));
     const erf = if (T == f32) (if (s < 0) -e else e) else @select(f32, s < splat(T, 0), -e, e);
     return splat(T, 0.5) * x * (splat(T, 1) + erf);
+}
+
+/// exp(x) for x ≤ 0 to about 1 ulp (Cephes expf): `@exp` of a vector calls
+/// libm once per lane.
+fn expNeg(x: Vec) Vec {
+    const xc = @max(x, splat(Vec, -87));
+    const n = @round(xc * splat(Vec, std.math.log2e));
+    const r = xc - n * splat(Vec, 0.693359375) - n * splat(Vec, -2.12194440e-4);
+    var p = splat(Vec, 1.9875691500e-4);
+    p = p * r + splat(Vec, 1.3981999507e-3);
+    p = p * r + splat(Vec, 8.3334519073e-3);
+    p = p * r + splat(Vec, 4.1665795894e-2);
+    p = p * r + splat(Vec, 1.6666665459e-1);
+    p = p * r + splat(Vec, 5.0000001201e-1);
+    const e = p * r * r + r + splat(Vec, 1);
+    const bits: @Vector(lanes, i32) = @as(@Vector(lanes, i32), @intFromFloat(n)) + @as(@Vector(lanes, i32), @splat(127));
+    return e * @as(Vec, @bitCast(bits << @splat(23)));
 }
 
 fn splat(comptime T: type, v: f32) T {

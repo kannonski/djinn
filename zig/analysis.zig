@@ -195,27 +195,53 @@ pub const Options = struct {
     waveform_buckets: usize = 6000,
     bpm_min: f32 = 60.0,
     bpm_max: f32 = 200.0,
+    /// Found already in the same audio: the network is not run.
+    key: ?KeyResult = null,
 };
+
+/// The key of Camelot code `camelot` ("8A"), as `estimateKey` gives it but
+/// for its confidence: 0, not known.
+pub fn keyOfCamelot(camelot: []const u8) ?KeyResult {
+    for (0..12) |t| {
+        if (std.mem.eql(u8, camelot, camelot_minor[t])) return .{ .tonic = note_names[t], .mode = "minor", .camelot = camelot_minor[t], .confidence = 0 };
+        if (std.mem.eql(u8, camelot, camelot_major[t])) return .{ .tonic = note_names[t], .mode = "major", .camelot = camelot_major[t], .confidence = 0 };
+    }
+    return null;
+}
 
 pub fn analyzeInterleaved(gpa: Allocator, io: Io, interleaved: []const f32, channels: u16, sample_rate: u32, opts: Options) !Analysis {
     const ch: usize = @max(channels, 1);
     if (ch == 1) return analyzeMono(gpa, io, interleaved, sample_rate, opts);
     const mono = try gpa.alloc(f32, interleaved.len / ch);
     defer gpa.free(mono);
-    for (mono, 0..) |*o, f| {
+    {
+        const parts = std.math.clamp(mono.len / (1 << 16), 1, 8);
+        var g: Io.Group = .init;
+        defer g.cancel(io);
+        for (0..parts) |i| g.async(io, mixPart, .{ interleaved, ch, mono, mono.len * i / parts, mono.len * (i + 1) / parts });
+        try g.await(io);
+    }
+    return analyzeMono(gpa, io, mono, sample_rate, opts);
+}
+
+fn mixPart(interleaved: []const f32, ch: usize, mono: []f32, lo: usize, hi: usize) void {
+    for (mono[lo..hi], lo..) |*o, f| {
         var acc: f32 = 0;
         for (0..ch) |c| acc += interleaved[f * ch + c];
         o.* = acc / @as(f32, @floatFromInt(ch));
     }
-    return analyzeMono(gpa, io, mono, sample_rate, opts);
 }
 
 pub fn analyzeMono(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32, opts: Options) !Analysis {
     const sr: f32 = @floatFromInt(sample_rate);
     const duration_secs = @as(f32, @floatFromInt(mono.len)) / sr;
 
-    var key_task = io.async(estimateKey, .{ gpa, io, mono, sample_rate });
-    defer if (key_task.cancel(io)) |_| {} else |_| {};
+    var key_task = if (opts.key == null) io.async(estimateKey, .{ gpa, io, mono, sample_rate }) else null;
+    defer if (key_task) |*f| if (f.cancel(io)) |_| {} else |_| {};
+
+    var shape_task = io.async(shape, .{ gpa, mono, opts.waveform_buckets });
+    var shaped = false;
+    defer if (!shaped) if (shape_task.cancel(io)) |x| gpa.free(x.waveform) else |_| {};
 
     const on = try onsetEnvelope(gpa, io, mono, sr);
     defer gpa.free(on.env);
@@ -223,9 +249,12 @@ pub fn analyzeMono(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32, 
     const grid = try beatGrid(gpa, on, try estimateTempo(gpa, on.env, on.rate, opts.bpm_min, opts.bpm_max), duration_secs);
     errdefer gpa.free(grid.beats);
 
-    const key = try key_task.await(io);
-    const loud = loudness(mono);
-    const waveform = try waveformPeaks(gpa, mono, opts.waveform_buckets);
+    const key = if (key_task) |*f| try f.await(io) else opts.key.?;
+    const sh = try shape_task.await(io);
+    shaped = true;
+    const loud = sh.loud;
+    const waveform = sh.waveform;
+    errdefer gpa.free(waveform);
 
     return .{
         .energy = on.energy,
@@ -332,12 +361,12 @@ fn onsetEnvelope(gpa: Allocator, io: Io, mono: []const f32, sr: f32) !Onsets {
     const bands: Bands = .init(sr);
     const window = try hann(gpa, onset_fft);
     defer gpa.free(window);
-    const parts = std.math.clamp(frames / 8192, 1, 4);
-    var plans: [4]fft.Real = undefined;
+    const parts = std.math.clamp(frames / 8192, 1, 16);
+    var plans: [16]fft.Real = undefined;
     var made: usize = 0;
     defer for (plans[0..made]) |*p| p.deinit(gpa);
     while (made < parts) : (made += 1) plans[made] = try fft.Real.init(gpa, onset_fft);
-    var sums: [4]EnergySums = @splat(.{});
+    var sums: [16]EnergySums = @splat(.{});
     {
         var g: Io.Group = .init;
         defer g.cancel(io);
@@ -703,6 +732,10 @@ fn estimateKey(gpa: Allocator, io: Io, mono: []const f32, sr: u32) !KeyResult {
         .camelot = if (k.minor) camelot_minor[k.tonic] else camelot_major[k.tonic],
         .confidence = k.confidence,
     };
+}
+
+fn shape(gpa: Allocator, mono: []const f32, buckets: usize) !struct { loud: [2]f32, waveform: []WavePoint } {
+    return .{ .loud = loudness(mono), .waveform = try waveformPeaks(gpa, mono, buckets) };
 }
 
 /// (RMS dBFS, peak dBFS)

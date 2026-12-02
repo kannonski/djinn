@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Io = std.Io;
 
 /// A track's beats in frames at the engine rate, joined by a curve whose
 /// slope, the tempo, has no jumps (cubic Hermite, Catmull-Rom tangents): a
@@ -107,27 +108,19 @@ pub const KickEnvelope = struct {
     /// Envelope samples per second.
     rate: f64,
 
-    pub fn init(gpa: Allocator, interleaved: []const f32, channels: u16, sample_rate: u32) !KickEnvelope {
+    pub fn init(gpa: Allocator, io: Io, interleaved: []const f32, channels: u16, sample_rate: u32) !KickEnvelope {
         const ch: usize = @max(channels, 1);
-        const n = interleaved.len / ch;
         const sr: f64 = @floatFromInt(sample_rate);
-        const x = try gpa.alloc(f32, n);
-        defer gpa.free(x);
-        const inv: f32 = 1 / @as(f32, @floatFromInt(ch));
-        for (x, 0..) |*v, i| {
-            var sum: f32 = 0;
-            for (interleaved[i * ch ..][0..ch]) |c| sum += c;
-            v.* = sum * inv;
-        }
-        // Fourth-order Butterworth, both ways.
-        const lp = [_]Biquad{ .lowpass(150, sr, 0.5412), .lowpass(150, sr, 1.3066) };
-        for (lp) |q| q.both(x);
         const down: usize = @max(1, sample_rate / 5000);
-        const env = try gpa.alloc(f32, n / down);
-        errdefer gpa.free(env);
-        for (env, 0..) |*e, i| e.* = x[i * down] * x[i * down];
         const rate = sr / @as(f64, @floatFromInt(down));
-        Biquad.lowpass(40, rate, std.math.sqrt1_2).both(env);
+        const env = try gpa.alloc(f32, interleaved.len / ch / down);
+        errdefer gpa.free(env);
+        // Fourth-order Butterworth, both ways, then squared.
+        const lp = [_]Biquad{ .lowpass(150, sr, 0.5412), .lowpass(150, sr, 1.3066) };
+        try filtered(gpa, io, interleaved, ch, env, down, &lp, true, sample_rate / 5);
+        const sq = try gpa.dupe(f32, env);
+        defer gpa.free(sq);
+        try filtered(gpa, io, sq, 1, env, 1, &.{.lowpass(40, rate, std.math.sqrt1_2)}, false, @intFromFloat(rate / 5));
         for (env) |*e| e.* = @sqrt(@max(e.*, 0));
         return .{ .env = env, .rate = rate };
     }
@@ -154,6 +147,39 @@ pub const KickEnvelope = struct {
         return (@as(f64, @floatFromInt(j)) + frac) / k.rate;
     }
 };
+
+/// Every `down`th frame of `x` (`ch` channels, mixed down) through `qs` both
+/// ways into `out`, squared or not; in parts at once, each `warm` frames
+/// longer at both ends than its share, by when the filters have forgotten
+/// how they started: as in one go but for float rounding.
+fn filtered(gpa: Allocator, io: Io, x: []const f32, ch: usize, out: []f32, down: usize, qs: []const Biquad, square: bool, warm: usize) !void {
+    const parts = std.math.clamp(out.len / (1 << 14), 1, 8);
+    const span = (out.len / parts + 1) * down + 2 * warm;
+    const buf = try gpa.alloc(f32, parts * span);
+    defer gpa.free(buf);
+    var g: Io.Group = .init;
+    defer g.cancel(io);
+    for (0..parts) |i| g.async(io, filteredPart, .{ x, ch, out, down, qs, square, warm, buf[i * span ..][0..span], out.len * i / parts, out.len * (i + 1) / parts });
+    try g.await(io);
+}
+
+fn filteredPart(x: []const f32, ch: usize, out: []f32, down: usize, qs: []const Biquad, square: bool, warm: usize, buf: []f32, a: usize, b: usize) void {
+    const n = x.len / ch;
+    const lo = (a * down) -| warm;
+    const hi = @min(n, b * down + warm);
+    const y = buf[0 .. hi - lo];
+    const inv: f32 = 1 / @as(f32, @floatFromInt(ch));
+    for (y, lo..) |*v, f| {
+        var sum: f32 = 0;
+        for (x[f * ch ..][0..ch]) |c| sum += c;
+        v.* = sum * inv;
+    }
+    for (qs) |q| q.both(y);
+    for (out[a..b], a..) |*o, j| {
+        const v = y[j * down - lo];
+        o.* = if (square) v * v else v;
+    }
+}
 
 const Biquad = struct {
     b0: f32,
@@ -308,7 +334,7 @@ test "beats move onto the kicks: a steady grid as a whole, drifting beats withou
     for (&kicks, 0..) |*k, i| k.* = 1 + 0.5 * @as(f64, @floatFromInt(i)) + 0.004 * @sin(@as(f64, @floatFromInt(i)) / 5);
     const x = try kickTrack(gpa, &kicks, 32);
     defer gpa.free(x);
-    var env = try KickEnvelope.init(gpa, x, 2, 44100);
+    var env = try KickEnvelope.init(gpa, std.testing.io, x, 2, 44100);
     defer env.deinit(gpa);
     // Where the detector puts a kick's start: filtered both ways, the
     // envelope rises a few ms early.

@@ -33,7 +33,7 @@ pub const BeatSource = struct {
 /// resampling and `beats` run concurrently on `io`.
 pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_sr: u32, beats_from: ?BeatSource) !*Track {
     var an_task = io.async(analysis.analyzeInterleaved, .{ gpa, io, decoded.samples, decoded.channels, decoded.sample_rate, .{} });
-    var kick_task = io.async(sync.KickEnvelope.init, .{ gpa, decoded.samples, decoded.channels, decoded.sample_rate });
+    var kick_task = io.async(sync.KickEnvelope.init, .{ gpa, io, decoded.samples, decoded.channels, decoded.sample_rate });
     const id = marks.trackId(decoded.samples, decoded.channels, decoded.sample_rate);
     var net_task = if (beats_from) |src| io.async(fetchBeats, .{ src, gpa, io, decoded, id }) else null;
     var net_done = false;
@@ -94,9 +94,9 @@ pub const Analysed = struct {
 
 /// The analysis of `decoded`, track `id`, its beats from `beats_from` when
 /// it has them. CPU-heavy.
-pub fn analyse(gpa: Allocator, io: Io, decoded: Decoded, id: u64, beats_from: ?BeatSource) !Analysed {
-    var an_task = io.async(analysis.analyzeInterleaved, .{ gpa, io, decoded.samples, decoded.channels, decoded.sample_rate, .{} });
-    var kick_task = io.async(sync.KickEnvelope.init, .{ gpa, decoded.samples, decoded.channels, decoded.sample_rate });
+pub fn analyse(gpa: Allocator, io: Io, decoded: Decoded, id: u64, beats_from: ?BeatSource, key: ?analysis.KeyResult) !Analysed {
+    var an_task = io.async(analysis.analyzeInterleaved, .{ gpa, io, decoded.samples, decoded.channels, decoded.sample_rate, .{ .key = key } });
+    var kick_task = io.async(sync.KickEnvelope.init, .{ gpa, io, decoded.samples, decoded.channels, decoded.sample_rate });
     var net_task = if (beats_from) |src| io.async(fetchBeats, .{ src, gpa, io, decoded, id }) else null;
     var net_done = false;
     defer if (!net_done) if (net_task) |*f| if (f.cancel(io)) |n| n.deinit(gpa);

@@ -131,7 +131,7 @@ const Loader = struct {
             try l.commit(b.a, b.b);
         }
         if (l.decoded.items.len / l.ch != l.src.frames) log.warn("{s}: {d} frames, not {d} as its header says", .{ name, l.decoded.items.len / l.ch, l.src.frames });
-        try l.finish();
+        try l.finish(path);
     }
 
     /// Up to `n` more frames into `decoded`; true at the end. A file broken
@@ -277,7 +277,7 @@ const Loader = struct {
     }
 
     /// It is all in: its marks, stems and analysis.
-    fn finish(l: *Loader) !void {
+    fn finish(l: *Loader, path: []const u8) !void {
         const s = l.s;
         const gpa = s.gpa;
         const e = s.engine;
@@ -288,7 +288,10 @@ const Loader = struct {
         const n = @as(usize, @intCast(l.src.frames)) * l.ch;
         if (l.decoded.items.len < n) try l.decoded.appendNTimes(gpa, 0, n - l.decoded.items.len);
         const decoded: djinn.track.Decoded = .{ .samples = l.decoded.items[0..n], .channels = @intCast(l.ch), .sample_rate = l.src.sample_rate };
-        var analysing = s.io.async(djinn.track.analyse, .{ gpa, s.io, decoded, id, if (s.beats) |*c| c.source() else null });
+        // Found by the library in the same audio: no key network, the
+        // longest part of the analysis.
+        const key = if (s.library) |lib| if (lib.keyOf(path)) |c| djinn.analysis.keyOfCamelot(c) else null else null;
+        var analysing = s.io.async(djinn.track.analyse, .{ gpa, s.io, decoded, id, if (s.beats) |*c| c.source() else null, key });
         var taken = false;
         defer if (!taken) if (analysing.cancel(s.io)) |a| {
             var x = a;
@@ -323,7 +326,7 @@ const Loader = struct {
         if (!l.ours()) return error.Replaced;
         try djinn.track.publish(gpa, t, &a);
         s.shown(l.d);
-        log.info("deck {c}: all in in {d:.0} ms, analysed in {d:.0} ms", .{ @as(u8, 'a') + l.d, in_ms, ms(l.t0, s.io) });
+        log.info("deck {c}: all in in {d:.0} ms, analysed in {d:.0} ms{s}", .{ @as(u8, 'a') + l.d, in_ms, ms(l.t0, s.io), if (key != null) " (key from the library)" else "" });
     }
 };
 

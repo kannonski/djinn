@@ -50,7 +50,7 @@ pub fn main(init: std.process.Init) !void {
             const down_name = try std.fmt.allocPrint(gpa, "{s}/{s}.down", .{ dir, std.fs.path.basename(path) });
             defer gpa.free(down_name);
             try Io.Dir.cwd().writeFile(io, .{ .sub_path = down_name, .data = std.mem.sliceAsBytes(down) });
-            var kicks = try djinn.sync.KickEnvelope.init(gpa, d.samples, d.channels, d.sample_rate);
+            var kicks = try djinn.sync.KickEnvelope.init(gpa, io, d.samples, d.channels, d.sample_rate);
             defer kicks.deinit(gpa);
             const grid = try djinn.sync.onKicks(gpa, kicks, a.beats, a.steady);
             defer gpa.free(grid);
