@@ -63,6 +63,93 @@ pub fn read(io: Io, path: []const u8, t: *Tags) !void {
     if (t.title.len == 0 or t.artist.len == 0) try id3v1(&r, t);
 }
 
+/// The file's audio, its tags left out, hashed: the same after a retag, a
+/// rename or a copy. Its length, and 16 KB at its start, middle and end.
+pub fn audioHash(io: Io, path: []const u8) !u64 {
+    const f = try Io.Dir.cwd().openFile(io, path, .{});
+    defer f.close(io);
+    var r: Reader = .{ .io = io, .f = f, .len = try f.length(io) };
+    const a = try audio(&r);
+    const n = a.end - a.start;
+    var h = std.hash.XxHash3.init(n);
+    var buf: [16 << 10]u8 = undefined;
+    for ([_]u64{ 0, (n / 2) -| (buf.len / 2), n -| buf.len }) |off| {
+        const got = try r.at(a.start + off, buf[0..@intCast(@min(buf.len, n - @min(off, n)))]);
+        h.update(buf[0..got]);
+    }
+    return h.final();
+}
+
+const Span = struct { start: u64, end: u64 };
+
+fn audio(r: *Reader) !Span {
+    var s: Span = .{ .start = 0, .end = r.len };
+    var h: [12]u8 = undefined;
+    // ID3v2 tags first (FLAC and MP3), one after another at times.
+    for (0..4) |_| {
+        if (try r.at(s.start, h[0..10]) < 10 or !std.mem.eql(u8, h[0..3], "ID3")) break;
+        s.start += 10 + syncsafe(h[6..10]) + @as(u64, if (h[5] & 0x10 != 0) 10 else 0);
+    }
+    if (try r.at(s.start, &h) == 12) {
+        if (std.mem.eql(u8, h[0..4], "fLaC")) return flacAudio(r, s);
+        if (std.mem.eql(u8, h[4..8], "ftyp")) return mp4Audio(r, s);
+        if (std.mem.eql(u8, h[0..4], "RIFF") or std.mem.eql(u8, h[0..4], "FORM")) return chunkAudio(r, s, h[0] == 'F');
+    }
+    // MP3, AAC, Ogg: ID3v1 and APE tags last.
+    var t: [32]u8 = undefined;
+    if (s.end >= s.start + 128 and try r.at(s.end - 128, t[0..3]) == 3 and std.mem.eql(u8, t[0..3], "TAG")) s.end -= 128;
+    if (s.end >= s.start + 32 and try r.at(s.end - 32, &t) == 32 and std.mem.eql(u8, t[0..8], "APETAGEX")) {
+        const size: u64 = std.mem.readInt(u32, t[12..16], .little) + @as(u64, if (t[23] & 0x80 != 0) 32 else 0);
+        s.end -|= size;
+    }
+    if (s.end < s.start) s.end = s.start;
+    return s;
+}
+
+/// Past the metadata blocks.
+fn flacAudio(r: *Reader, whole: Span) !Span {
+    var p = whole.start + 4;
+    while (true) {
+        var h: [4]u8 = undefined;
+        if (try r.at(p, &h) < 4) return whole;
+        p += 4 + (@as(u32, h[1]) << 16 | @as(u32, h[2]) << 8 | h[3]);
+        if (h[0] & 0x80 != 0) return .{ .start = @min(p, whole.end), .end = whole.end };
+    }
+}
+
+/// The first top-level mdat box.
+fn mp4Audio(r: *Reader, whole: Span) !Span {
+    var p = whole.start;
+    while (p + 8 <= whole.end) {
+        var h: [16]u8 = undefined;
+        if (try r.at(p, h[0..8]) < 8) break;
+        var size: u64 = std.mem.readInt(u32, h[0..4], .big);
+        var hl: u64 = 8;
+        if (size == 1) {
+            if (try r.at(p + 8, h[8..16]) < 8) break;
+            size = std.mem.readInt(u64, h[8..16], .big);
+            hl = 16;
+        } else if (size == 0) size = whole.end - p;
+        if (size < hl) break;
+        if (std.mem.eql(u8, h[4..8], "mdat")) return .{ .start = p + hl, .end = @min(p + size, whole.end) };
+        p += size;
+    }
+    return whole;
+}
+
+/// WAV's data chunk, AIFF's SSND.
+fn chunkAudio(r: *Reader, whole: Span, big: bool) !Span {
+    var p = whole.start + 12;
+    while (p + 8 <= whole.end) {
+        var h: [8]u8 = undefined;
+        if (try r.at(p, &h) < 8) break;
+        const size = std.mem.readInt(u32, h[4..8], if (big) .big else .little);
+        if (std.mem.eql(u8, h[0..4], if (big) "SSND" else "data")) return .{ .start = p + 8, .end = @min(p + 8 + size, whole.end) };
+        p += 8 + size + (size & 1);
+    }
+    return whole;
+}
+
 const Reader = struct {
     io: Io,
     f: Io.File,
@@ -366,4 +453,37 @@ test "ID3v2.3 and v2.4 frames, Latin-1 and UTF-16, and a TXXX label" {
     try testing.expectEqualStrings("Kay", t.artist);
     try testing.expectEqualStrings("Rush Hour", t.label);
     try testing.expectEqual(@as(u16, 1999), t.year);
+}
+
+test "the audio hash stays through a retag, and tells other audio apart" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPath(testing.io, &buf)];
+    var frames: [100_000]u8 = undefined;
+    for (&frames, 0..) |*b, i| b.* = @truncate(i *% 7919 >> 3);
+    const Case = struct { name: []const u8, head: []const u8, tail: []const u8 = "", audio: []const u8 };
+    var v1: [128]u8 = @splat(' ');
+    @memcpy(v1[0..3], "TAG");
+    const cases = [_]Case{
+        .{ .name = "a.mp3", .head = "", .audio = &frames },
+        .{ .name = "b.mp3", .head = "ID3\x03\x00\x00\x00\x00\x00\x05TIT2x", .tail = &v1, .audio = &frames },
+        .{ .name = "c.mp3", .head = "", .audio = frames[1..] },
+        .{ .name = "d.flac", .head = "fLaC\x04\x00\x00\x02ab\x81\x00\x00\x01z", .audio = &frames },
+        .{ .name = "e.flac", .head = "fLaC\x81\x00\x00\x03xyz", .audio = &frames },
+    };
+    var h: [cases.len]u64 = undefined;
+    for (cases, &h) |c, *x| {
+        const data = try std.mem.concat(gpa, u8, &.{ c.head, c.audio, c.tail });
+        defer gpa.free(data);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = c.name, .data = data });
+        const p = try std.fs.path.join(gpa, &.{ dir, c.name });
+        defer gpa.free(p);
+        x.* = try audioHash(testing.io, p);
+    }
+    try testing.expectEqual(h[0], h[1]);
+    try testing.expect(h[0] != h[2]);
+    try testing.expectEqual(h[0], h[3]);
+    try testing.expectEqual(h[3], h[4]);
 }

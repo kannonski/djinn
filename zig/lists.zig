@@ -1,6 +1,7 @@
 //! Gigs and crates, lists of library tracks the DJ makes; and the history, a
 //! list per night of the tracks a deck played for a minute or more. Kept by
-//! path in lists.tsv, rewritten whole on each change:
+//! path (under the library's folder) in lists.tsv, rewritten whole on each
+//! change:
 //!
 //!   L <tab> id <tab> gig|crate|history <tab> first <tab> last <tab> name
 //!   <tab> path            one line per track, in order
@@ -84,7 +85,7 @@ pub const Lists = struct {
             if (line.len < 2) continue;
             if (line[0] == '\t') {
                 if (ls.items.items.len == 0) continue;
-                const id = ls.lib.find(line[1..]) orelse {
+                const id = ls.lib.lookup(line[1..]) orelse {
                     lost += 1;
                     continue;
                 };
@@ -110,7 +111,7 @@ pub const Lists = struct {
         const w = &out.writer;
         for (ls.items.items) |x| {
             try w.print("L\t{d}\t{t}\t{d}\t{d}\t{s}\n", .{ x.id, x.kind, x.first, x.last, x.name });
-            for (x.tracks.items) |id| try w.print("\t{s}\n", .{ls.lib.path(id)});
+            for (x.tracks.items) |id| try w.print("\t{s}\n", .{ls.lib.keptPath(id)});
         }
         var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
         const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{p});

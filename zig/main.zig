@@ -21,17 +21,20 @@ const usage =
     \\  --periods N      periods in the device buffer (default: 3)
     \\  --exclusive      open the hardware directly (ALSA hw:, WASAPI exclusive)
     \\  --verbose        backend messages
-    \\  --marks DIR      where tracks' cue points and loops are kept
-    \\                   (default ~/.local/share/djinn/marks)
+    \\  --marks DIR      where tracks' cue points and loops are kept (default:
+    \\                   the library's .djinn/marks)
     \\  --stems DIR      where tracks' stems are kept, split by djinn-stems
     \\                   (zig build stems) when missing (default ~/.cache/djinn/stems)
     \\  --beats DIR      where tracks' beats and downbeats are kept, found by
-    \\                   djinn-beats (zig build beats) when missing (default
-    \\                   ~/.cache/djinn/beats); the analysis' beats when it fails
+    \\                   djinn-beats (zig build beats) when missing (default:
+    \\                   the library's .djinn/beats); the analysis' beats when
+    \\                   it fails
     \\  --rane           controller mode: a Rane ONE MKII plays the decks, each on
     \\                   its own outputs (1-2, 3-4) for its mixer; the output
     \\                   defaults to it, 128-frame periods
-    \\  --library DIR    the audio files to pick from (default ~/Music)
+    \\  --library DIR    the audio files to pick from (default ~/Music); what
+    \\                   djinn learns of them is kept in DIR/.djinn, and goes
+    \\                   where the folder goes
     \\
 ;
 
@@ -48,21 +51,26 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var cfg: output.Config = .{};
     var port: u16 = 8080;
+    const arena = init.arena.allocator();
+    const home = init.environ_map.get("HOME");
+    // Where marks and beats were kept before each library kept its own.
     var marks_path: ?[]const u8 = null;
     if (init.environ_map.get("XDG_DATA_HOME")) |x| {
-        marks_path = try std.fs.path.join(init.arena.allocator(), &.{ x, "djinn/marks" });
-    } else if (init.environ_map.get("HOME")) |h| {
-        marks_path = try std.fs.path.join(init.arena.allocator(), &.{ h, ".local/share/djinn/marks" });
+        marks_path = try std.fs.path.join(arena, &.{ x, "djinn/marks" });
+    } else if (home) |h| {
+        marks_path = try std.fs.path.join(arena, &.{ h, ".local/share/djinn/marks" });
     }
     var stems_path: ?[]const u8 = null;
     var beats_path: ?[]const u8 = null;
     if (init.environ_map.get("XDG_CACHE_HOME")) |x| {
-        stems_path = try std.fs.path.join(init.arena.allocator(), &.{ x, "djinn/stems" });
-        beats_path = try std.fs.path.join(init.arena.allocator(), &.{ x, "djinn/beats" });
-    } else if (init.environ_map.get("HOME")) |h| {
-        stems_path = try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn/stems" });
-        beats_path = try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn/beats" });
+        stems_path = try std.fs.path.join(arena, &.{ x, "djinn/stems" });
+        beats_path = try std.fs.path.join(arena, &.{ x, "djinn/beats" });
+    } else if (home) |h| {
+        stems_path = try std.fs.path.join(arena, &.{ h, ".cache/djinn/stems" });
+        beats_path = try std.fs.path.join(arena, &.{ h, ".cache/djinn/beats" });
     }
+    var marks_set = false;
+    var beats_set = false;
     var rane = false;
     var library_path: ?[]const u8 = if (init.environ_map.get("HOME")) |h| try std.fs.path.join(init.arena.allocator(), &.{ h, "Music" }) else null;
     var i: usize = 1;
@@ -87,10 +95,12 @@ pub fn main(init: std.process.Init) !void {
             cfg.device = (try value(args, &i)).ptr;
         } else if (eql(a, "--marks")) {
             marks_path = try value(args, &i);
+            marks_set = true;
         } else if (eql(a, "--stems")) {
             stems_path = try value(args, &i);
         } else if (eql(a, "--beats")) {
             beats_path = try value(args, &i);
+            beats_set = true;
         } else if (eql(a, "--port")) {
             port = try std.fmt.parseInt(u16, try value(args, &i), 10);
         } else if (eql(a, "--rate")) {
@@ -107,6 +117,23 @@ pub fn main(init: std.process.Init) !void {
     if (rane) {
         if (cfg.device == null) cfg.device = @import("rane.zig").name;
         if (cfg.period_frames == 0) cfg.period_frames = 128;
+    }
+
+    const kept: ?[]const u8 = if (library_path) |p| try std.fs.path.join(arena, &.{ p, ".djinn" }) else null;
+    if (kept) |k| {
+        const was = if (home) |h| try std.fs.path.join(arena, &.{ h, ".cache/djinn" }) else null;
+        const adopted = if (was) |w| Library.adopt(gpa, io, library_path.?, w, k) catch |err| blk: {
+            std.log.warn("{s} not adopted: {t}", .{ w, err });
+            break :blk false;
+        } else false;
+        const marks = try std.fs.path.join(arena, &.{ k, "marks" });
+        const beats = try std.fs.path.join(arena, &.{ k, "beats" });
+        if (adopted) {
+            if (!marks_set) if (marks_path) |m| copyFiles(io, m, marks);
+            if (!beats_set) if (beats_path) |b| copyFiles(io, b, beats);
+        }
+        if (!marks_set) marks_path = marks;
+        if (!beats_set) beats_path = beats;
     }
 
     var engine: djinn.engine.Engine = .init(gpa, io);
@@ -127,8 +154,7 @@ pub fn main(init: std.process.Init) !void {
     var lists: ?*Lists = null;
     defer if (lists) |ls| ls.deinit();
     var controller: Rane = .{ .gpa = gpa, .io = io, .engine = &engine, .server = &server, .library = null, .interrupted = &interrupted };
-    if (library_path) |p| if (init.environ_map.get("HOME")) |h| {
-        const cache = try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn" });
+    if (library_path) |p| if (kept) |cache| {
         library = Library.open(gpa, io, p, cache) catch |err| blk: {
             std.log.warn("library {s}: {t}", .{ p, err });
             break :blk null;
@@ -177,6 +203,27 @@ fn sibling(init: std.process.Init, tool: []const u8) ![]const u8 {
     const p = try std.fs.path.join(init.arena.allocator(), &.{ dir, tool });
     std.Io.Dir.cwd().access(init.io, p, .{}) catch return tool;
     return p;
+}
+
+/// The files of `from` that `to` lacks, copied there.
+fn copyFiles(io: std.Io, from: []const u8, to: []const u8) void {
+    const cwd = std.Io.Dir.cwd();
+    var src = cwd.openDir(io, from, .{ .iterate = true }) catch return;
+    defer src.close(io);
+    var dst = cwd.createDirPathOpen(io, to, .{}) catch |err| return std.log.warn("{s}: {t}", .{ to, err });
+    defer dst.close(io);
+    var n: usize = 0;
+    var it = src.iterate();
+    while (it.next(io) catch null) |e| {
+        if (e.kind != .file or e.name[0] == '.') continue;
+        if (dst.access(io, e.name, .{})) continue else |_| {}
+        src.copyFile(e.name, dst, e.name, io, .{}) catch |err| {
+            std.log.warn("{s}/{s}: {t}", .{ from, e.name, err });
+            continue;
+        };
+        n += 1;
+    }
+    if (n > 0) std.log.info("{d} files of {s} copied to {s}", .{ n, from, to });
 }
 
 fn eql(a: []const u8, b: []const u8) bool {

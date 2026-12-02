@@ -162,6 +162,9 @@
     .next { display: flex; gap: .4rem; margin-top: .7rem; overflow-x: auto; scrollbar-width: none; }
     .next:empty { display: none; }
     .next .nl { align-self: center; color: var(--dim); font-size: 1rem; }
+    .next .nl.w { font-size: .6rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+    .nx.then { opacity: .55; }
+    .nx .tag { font-weight: 800; font-size: .62rem; margin-right: .35rem; } .nx .tag.a { color: var(--a); } .nx .tag.b { color: var(--b); }
     .nx {
       appearance: none; flex: 1 1 0; min-width: 6.5rem; display: grid; gap: .15rem; text-align: left; cursor: pointer;
       font: inherit; color: var(--ink); background: var(--well); border: 1px solid var(--line); border-radius: 10px; padding: .35rem .55rem;
@@ -1028,7 +1031,7 @@
       ['mood', 'Mood', [['happy', 'happy'], ['sad', 'sad'], ['aggressive', 'hard'], ['relaxed', 'chill'], ['party', 'party']], true],
       ['n', 'Picks', [['5', '5'], ['8', '8'], ['12', '12']], false],
     ];
-    const JY = { on: false, trail: [], course: { energy: 'keep', tempo: 'keep', key: 'mix', style: 'stay', fresh: 'any', era: 'any', from: 'any', vocals: 'any', tone: 'any', dance: 'any', mood: 'any', n: '5' }, data: null, key: '', busy: false, again: false, gen: -1, at: 0, playing: null, names: {} };
+    const JY = { on: false, trail: [], course: { energy: 'keep', tempo: 'keep', key: 'mix', style: 'stay', fresh: 'any', era: 'any', from: 'any', vocals: 'any', tone: 'any', dance: 'any', mood: 'any', n: '5' }, data: null, key: '', busy: false, again: false, gen: -1, at: 0, playing: null, names: {}, rows: {} };
     try { JY.on = localStorage.getItem('djinn.mode') === 'journey'; } catch {}
     try { Object.assign(JY.course, JSON.parse(localStorage.getItem('djinn.course'))); } catch {}
 
@@ -1090,7 +1093,7 @@
 
     function jyRender() {
       const j = JY.data, L = S?.library, decks = L?.decks || [null, null];
-      for (const r of [j?.root, ...(j?.picks || [])]) if (r) JY.names[r[0]] = jyName(r)[1];
+      for (const r of [j?.root, ...(j?.picks || [])]) if (r) { JY.names[r[0]] = jyName(r)[1]; JY.rows[r[0]] = r; }
       const tag = (id) => DECKS.filter((d, k) => decks[k] === id).map((d) => `<span class="tag ${d}">${d.toUpperCase()}</span>`).join('');
       $('jyTrail').innerHTML = JY.trail.length > 1 ? JY.trail.map((id, k) =>
         `<span class="jc${k === JY.trail.length - 1 ? ' last' : ''}" data-k="${k}">${tag(id)}${esc(JY.names[id] || '…')}</span>`).join('<span>›</span>') : '';
@@ -1132,6 +1135,9 @@
     const shortName = (n) => n.replace(/^[a-z]*\d*[-_ ]?\d+[-_ ]+/i, '').replace(/_/g, ' ');
     function nextState() {
       const L = S.library; if (!L) return;
+      // In journey mode, the plan instead; back from it, asked again.
+      if (JY.on) { likes.plan = true; return DECKS.forEach(drawPlan); }
+      if (likes.plan) { likes.plan = false; likes.a.key = likes.b.key = null; }
       DECKS.forEach((d, j) => {
         const k = S.decks[d], lk = likes[d], id = L.decks[j], other = L.decks[1 - j];
         const tempo = k.loaded && k.bpm ? k.bpm * (1 + k.pitch) : 0;
@@ -1156,6 +1162,24 @@
           `<span class="nn">${esc(shortName(name))}</span><span class="nm"><span class="${off <= 0.03 ? 'ok' : 'near'}">${bpm.toFixed(1)}</span>` +
           `<span class="ok">${camelot}</span><span class="lk">${'<i class="on"></i>'.repeat(bars)}${'<i></i>'.repeat(5 - bars)}</span></span></button>`;
       }).join('') : '';
+      el.plan = null;
+    }
+    // Journey mode: the tracks picked on the trail after the deck's, for
+    // the other deck.
+    function drawPlan(d) {
+      const L = S.library, j = DECKS.indexOf(d), id = L.decks[j], o = DECKS[1 - j], k = S.decks[d];
+      const at = id == null ? -1 : JY.trail.indexOf(id), plan = at >= 0 ? JY.trail.slice(at + 1, at + 6) : [];
+      const tempo = k.loaded && k.bpm ? k.bpm * (1 + k.pitch) : 0;
+      const html = plan.length ? '<span class="nl w">next</span>' + plan.map((pid, n) => {
+        const r = JY.rows[pid] || [], bpm = r[2], off = bpm && tempo ? Math.abs(bpmOff(bpm, tempo)) : null;
+        const on = DECKS.filter((x, m) => L.decks[m] === pid).map((x) => `<span class="tag ${x}">${x.toUpperCase()}</span>`).join('');
+        return `<button class="nx${n ? ' then' : ''}" data-i="${pid}" data-d="${o}" title="→ deck ${o.toUpperCase()}">` +
+          `<span class="nn">${on}${esc(JY.names[pid] || '…')}</span><span class="nm">` +
+          (bpm ? `<span class="${!n && off != null ? (off <= 0.03 ? 'ok' : 'near') : ''}">${Number(bpm).toFixed(1)}</span>` : '') +
+          `<span>${r[3] || ''}</span></span></button>`;
+      }).join('') : '';
+      const el = $(`${d}Next`);
+      if (el.plan !== html) { el.innerHTML = html; el.plan = html; }
     }
     document.addEventListener('click', async (e) => {
       const b = e.target.closest('.nx'); if (!b) return;

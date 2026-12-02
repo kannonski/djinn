@@ -104,7 +104,7 @@ Differences from the Rust engine:
 - The host keeps each track's cue, hot cues and loop between sessions, in a
   JSON file named after a hash of the decoded audio (`zig/marks.zig`), so a
   renamed or retagged file keeps them; changes are saved within half a
-  second. `--marks DIR`, default `~/.local/share/djinn/marks`.
+  second. `--marks DIR`, default the library's `.djinn/marks`.
 - A filter knob per deck is new (command `filter`, -1 to 1): below the
   centre a low-pass closes down to 50 Hz, above it a high-pass opens up to
   10 kHz, 24 dB/octave with a 3.4 dB resonant peak (`mixer.Filter`, two
@@ -209,17 +209,29 @@ crates, made with "+ gig" / "+ crate", renamed with a double click, deleted
 with × twice. Clicking one lists its tracks, numbered in its order, with the
 same filters and sorts; dragging a row onto one adds it, × on a row takes it
 out. A mouse drags at once; a finger holds still a third of a second first.
-They are kept by path in `~/.cache/djinn/lists.tsv`, rewritten on each change.
+They are kept by path in the library's `.djinn/lists.tsv`, rewritten on each change.
 
 Made for hundreds of thousands of tracks (`zig/library.zig`):
 
-- What is learnt is appended to `~/.cache/djinn/library.journal`, a line a
-  fact (a track, its tempo and key, its styles), and each embedding written
-  to `library.f16` at its track's offset. A start reads the journal and
-  serves at once, then walks the folder in the background: new files join,
-  those not found are hidden as missing and keep what was learnt. The first
-  start imports `library.tsv` and `styles.tsv` from before. A second djinn on
-  the same cache only reads it.
+- A library keeps itself in a `.djinn` folder at its root, so it goes where
+  the music goes: analyse on one Mac, copy the folder to a drive, play from
+  it on another, nothing to do again. In it: `library.journal`, `library.f16`,
+  `lists.tsv`, `marks/` and `beats/` (stems stay in `~/.cache/djinn/stems`,
+  some 145 MB a track). Paths in it are relative to the root.
+- What is learnt is appended to the journal, a line a fact (a track, its
+  tempo and key, its styles, a hash of its audio), and each embedding
+  written to `library.f16` at its track's offset. A start reads the journal
+  and serves at once, then walks the folder in the background: new files
+  join, those not found are hidden as missing and keep what was learnt. A
+  new file whose audio (tags left out, `tags.audioHash`) is a missing
+  track's is that track moved, renamed or retagged: it keeps its analysis
+  and its place in gigs and crates. A second djinn on the same library only
+  reads it.
+- The first start of a library takes what `~/.cache/djinn` (where djinn
+  kept every library's before) knows of its tracks, with their embeddings,
+  lists, marks and beats, and leaves it as it was. On the 314 tracks of
+  ~/Music: all adopted; a copy elsewhere, with two files moved, started with
+  nothing to do but note the moves.
 - Up to six analyses at a time (half the cores), two while a deck plays;
   the rows a page shows go first. On an M5 Pro, 314 tracks in 60 s (0.95 GB
   at the peak); styles take about 0.6 s a track on the GPU, and a second
@@ -256,7 +268,9 @@ tone darker, the same or brighter; danceability up, the same or down; a mood
 (happy, sad, hard, chill, party); 5, 8 or 12 picks. Tapping the selected one
 of a group without "any" frees it. Clicking a pick goes
 on from it, the way so far as a trail above (click back along it); A/B or a
-drag loads one. The course and the mode are remembered by the browser.
+drag loads one. Under each deck, the sounds-like row gives way to the plan:
+the tracks picked on the trail after the deck's, tapped onto the other deck.
+The course and the mode are remembered by the browser.
 
 Picks are within 8% of the tempo (half and double time too), never on a deck,
 in tonight's history or already on the trail. Those that keep to all of the
@@ -447,7 +461,7 @@ back to the input within about -40 dB.
 and Widmer 2024, CPJKU, MIT) on the GPU through MLX (`zig/stems/beatthis.zig`),
 reading the authors' checkpoint as is. The host runs it on each track it
 loads, alongside the analysis, and keeps the result under `--beats`
-(default `~/.cache/djinn/beats`), so only a track's first load waits for it,
+(default the library's `.djinn/beats`), so only a track's first load waits for it,
 about 0.9 s longer. Without djinn-beats or its weights, or when it fails,
 the analysis' beats are used and there are no bars.
 

@@ -25,9 +25,11 @@ pub const Library = struct {
     /// Guards the shape: tracks and styles added, columns grown. Held shared
     /// to read anything, or to set a track's fields.
     lock: Io.RwLock = .init,
-    /// Each track's absolute path, by id; never moves.
+    /// Each track's absolute path, by id; changes when its file moves.
     paths: std.ArrayList([]const u8) = .empty,
     ids: std.StringHashMapUnmanaged(u32) = .empty,
+    /// Where moved tracks were, for lists saved before they moved.
+    moved: std.StringHashMapUnmanaged(u32) = .empty,
     /// Each track's path under the root, folded, then a newline; track i's
     /// starts at `fold_at[i]`, which has one more entry than there are tracks.
     folded: std.ArrayList(u8) = .empty,
@@ -114,6 +116,8 @@ pub const Library = struct {
         tags: []const u8 = "",
         /// Each `Feel`'s probability × 250; `no_feel` unknown.
         feels: [feels_n]u8 = @splat(no_feel),
+        /// tags.audioHash, once `Flag.hashed`.
+        hash: u64 = 0,
     };
 
     /// djinn-moods' columns, in order.
@@ -142,6 +146,7 @@ pub const Library = struct {
         pub const tagged: u16 = 256;
         pub const mooded: u16 = 512;
         const claimed_moods: u16 = 1024;
+        pub const hashed: u16 = 2048;
         const hidden = missing | outside;
     };
 
@@ -169,8 +174,9 @@ pub const Library = struct {
 
     const exts = [_][]const u8{ ".mp3", ".flac", ".wav", ".aif", ".aiff", ".m4a", ".aac", ".ogg", ".opus", ".alac" };
 
-    /// The library of `root`, with what `cache` (a folder) knows of it; the
-    /// tracks are those found last time until `start` walks the folder.
+    /// The library of `root`, with what `cache` (a folder, its .djinn) knows
+    /// of it; the tracks are those found last time until `start` walks the
+    /// folder.
     pub fn open(gpa: Allocator, io: Io, root: []const u8, cache: []const u8) !*Library {
         const l = try gpa.create(Library);
         errdefer gpa.destroy(l);
@@ -211,6 +217,81 @@ pub const Library = struct {
         return l;
     }
 
+    /// Into `to`, the folder a library keeps itself in, what `from` (where
+    /// djinn kept every library's) knows of the tracks under `root`, by
+    /// path under it, with their embeddings and lists; `from` is left as
+    /// it was. False when `to` knows something already, or `from` nothing.
+    pub fn adopt(gpa: Allocator, io: Io, root: []const u8, from: []const u8, to: []const u8) !bool {
+        const cwd = Io.Dir.cwd();
+        var src_dir = cwd.openDir(io, from, .{}) catch return false;
+        defer src_dir.close(io);
+        const data = src_dir.readFileAlloc(io, "library.journal", gpa, .unlimited) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => return err,
+        };
+        defer gpa.free(data);
+        var dst_dir = try cwd.createDirPathOpen(io, to, .{});
+        defer dst_dir.close(io);
+        if (dst_dir.access(io, "library.journal", .{})) return false else |_| {}
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const real = std.mem.trimEnd(u8, if (cwd.realPathFile(io, root, &buf)) |n| buf[0..n] else |_| root, "/");
+
+        const src = src_dir.openFile(io, "library.f16", .{}) catch null;
+        defer if (src) |f| f.close(io);
+        const dst = try dst_dir.createFile(io, "library.f16", .{ .read = true });
+        defer dst.close(io);
+        // Old ids to new; none: not under the root, or a path twice.
+        var map: std.ArrayList(u32) = .empty;
+        defer map.deinit(gpa);
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer seen.deinit(gpa);
+        var out: Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        const w = &out.writer;
+        var next: u32 = 0;
+        var rec: [record]u8 = undefined;
+        const whole = if (std.mem.lastIndexOfScalar(u8, data, '\n')) |n| n + 1 else 0;
+        var lines = std.mem.splitScalar(u8, data[0..whole], '\n');
+        while (lines.next()) |line| {
+            if (line.len < 2 or line[1] != '\t') continue;
+            const rest = line[2..];
+            if (line[0] == 'T') {
+                const in = rest.len > real.len + 1 and std.mem.startsWith(u8, rest, real) and rest[real.len] == '/';
+                const twice = (try seen.getOrPut(gpa, rest)).found_existing;
+                if (in and !twice) {
+                    try w.print("T\t{s}\n", .{rest[real.len + 1 ..]});
+                    try map.append(gpa, next);
+                    next += 1;
+                } else try map.append(gpa, none);
+                continue;
+            }
+            const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len;
+            const old = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
+            if (old >= map.items.len or map.items[old] == none) continue;
+            const id = map.items[old];
+            const tail = rest[tab..];
+            if (line[0] == 'S' and std.mem.startsWith(u8, tail, "\t1\t")) {
+                const copied = if (src) |f| blk: {
+                    const n = f.readPositionalAll(io, &rec, @as(u64, old) * record) catch break :blk false;
+                    if (n < record) break :blk false;
+                    dst.writePositionalAll(io, &rec, @as(u64, id) * record) catch break :blk false;
+                    break :blk true;
+                } else false;
+                if (!copied) {
+                    try w.print("S\t{d}\t0{s}\n", .{ id, tail[2..] });
+                    continue;
+                }
+            }
+            try w.print("{c}\t{d}{s}\n", .{ line[0], id, tail });
+        }
+        // The journal last: the embeddings it tells of are there first.
+        try dst_dir.writeFile(io, .{ .sub_path = "library.journal.tmp", .data = out.written() });
+        try dst_dir.rename("library.journal.tmp", dst_dir, "library.journal", io);
+        if (dst_dir.access(io, "lists.tsv", .{})) {} else |_| src_dir.copyFile("lists.tsv", dst_dir, "lists.tsv", io, .{}) catch {};
+        log.info("{d} tracks of {s} adopted from {s}", .{ next, real, from });
+        return true;
+    }
+
     /// Walks the folder, then analyses and (with `tools`) classifies what is
     /// not known yet, in the background.
     pub fn start(l: *Library, tools: Tools) void {
@@ -231,6 +312,7 @@ pub const Library = struct {
         if (l.stats) |s| gpa.destroy(s);
         l.paths.deinit(gpa);
         l.ids.deinit(gpa);
+        l.moved.deinit(gpa);
         l.folded.deinit(gpa);
         l.fold_at.deinit(gpa);
         l.tracks.deinit(gpa);
@@ -282,8 +364,63 @@ pub const Library = struct {
         return l.ids.get(p);
     }
 
+    /// The track at `p`, absolute or under the root, or that was there
+    /// before it moved.
+    pub fn lookup(l: *Library, p: []const u8) ?u32 {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const a = l.absolute(&buf, p);
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        return l.ids.get(a) orelse l.moved.get(a);
+    }
+
+    /// Track `id`'s path as the journal and lists keep it.
+    pub fn keptPath(l: *Library, id: u32) []const u8 {
+        return l.relative(l.path(id));
+    }
+
     fn under(l: *const Library, p: []const u8) bool {
         return p.len > l.root.len + 1 and std.mem.startsWith(u8, p, l.root) and p[l.root.len] == '/';
+    }
+
+    /// Under the root, relative: the library moves with its folder.
+    fn relative(l: *const Library, p: []const u8) []const u8 {
+        return if (l.under(p)) p[l.root.len + 1 ..] else p;
+    }
+
+    fn absolute(l: *const Library, buf: *[std.fs.max_path_bytes]u8, p: []const u8) []const u8 {
+        if (std.fs.path.isAbsolute(p)) return p;
+        return std.fmt.bufPrint(buf, "{s}/{s}", .{ l.root, p }) catch p;
+    }
+
+    /// Track `id`'s file is now at `p`; the caller holds `lock` (or is
+    /// alone), and refolds after.
+    fn move(l: *Library, id: u32, p: []const u8) !void {
+        if (id >= l.paths.items.len or l.ids.contains(p)) return;
+        const gpa = l.gpa;
+        const own = try l.arena.allocator().dupe(u8, p);
+        try l.ids.ensureUnusedCapacity(gpa, 1);
+        try l.moved.ensureUnusedCapacity(gpa, 1);
+        const old = l.paths.items[id];
+        if (l.ids.get(old) == id) _ = l.ids.remove(old);
+        _ = l.moved.remove(own);
+        l.moved.putAssumeCapacity(old, id);
+        l.ids.putAssumeCapacity(own, id);
+        l.paths.items[id] = own;
+        const f = l.flagsPtr(id);
+        f.* = (f.* & ~Flag.hidden) | @as(u16, if (l.under(own)) 0 else Flag.outside);
+    }
+
+    /// Folds every path again; the caller holds `lock` (or is alone).
+    fn refold(l: *Library) !void {
+        const gpa = l.gpa;
+        l.folded.clearRetainingCapacity();
+        l.fold_at.shrinkRetainingCapacity(1);
+        for (l.paths.items) |p| {
+            try fold(gpa, &l.folded, l.relative(p));
+            try l.folded.append(gpa, '\n');
+            try l.fold_at.append(gpa, @intCast(l.folded.items.len));
+        }
     }
 
     /// Adds a track; the caller holds `lock` (or is alone) and journals it.
@@ -299,7 +436,7 @@ pub const Library = struct {
         // A path twice (a journal written by hand): the second one stays hidden.
         const dup = gop.found_existing;
         if (!dup) gop.value_ptr.* = id;
-        try fold(gpa, &l.folded, if (in) own[l.root.len + 1 ..] else own);
+        try fold(gpa, &l.folded, l.relative(own));
         try l.folded.append(gpa, '\n');
         l.paths.appendAssumeCapacity(own);
         l.tracks.appendAssumeCapacity(.{ .flags = if (in and !dup) 0 else Flag.outside });
@@ -381,6 +518,20 @@ pub const Library = struct {
         if (id >= l.paths.items.len) return;
         l.tracks.items(.feels)[id] = v;
         l.mark(id, Flag.mooded, null);
+    }
+
+    fn setHash(l: *Library, id: u32, h: u64) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return;
+        l.tracks.items(.hash)[id] = h;
+        l.mark(id, Flag.hashed, null);
+    }
+
+    fn hashOne(l: *Library, id: u32) void {
+        const h = djinn_tags.audioHash(l.io, l.path(id)) catch |err| return log.warn("{s}: no hash: {t}", .{ l.path(id), err });
+        l.setHash(id, h);
+        l.appendFmt("H\t{d}\t{x:0>16}\n", .{ id, h });
     }
 
     /// djinn-moods' probabilities, "0.123\t…" (empty: could not be had).
@@ -466,7 +617,10 @@ pub const Library = struct {
 
     // ── journal ─────────────────────────────────────────
     //
-    //   T path                 a track; ids count from 0 in order
+    //   T path                 a track, under the root unless absolute;
+    //                          ids count from 0 in order
+    //   P id path              its file moved there
+    //   H id hash              its audio's hash (tags.audioHash), in hex
     //   A id bpm camelot       analysed ("0 -": could not be)
     //   S id embedded styles   classified (embedded: 1 if its embedding is in
     //                          the .f16 file, written before this line)
@@ -476,12 +630,26 @@ pub const Library = struct {
     //                          djinn-moods' probabilities (none: could not be)
 
     fn replay(l: *Library, data: []const u8) !void {
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var moves = false;
+        defer if (moves) l.refold() catch {};
         var lines = std.mem.splitScalar(u8, data, '\n');
         while (lines.next()) |line| {
             if (line.len < 2 or line[1] != '\t') continue;
             const rest = line[2..];
             switch (line[0]) {
-                'T' => _ = try l.add(rest),
+                'T' => _ = try l.add(l.absolute(&path_buf, rest)),
+                'P' => {
+                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
+                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
+                    try l.move(id, l.absolute(&path_buf, rest[tab + 1 ..]));
+                    moves = true;
+                },
+                'H' => {
+                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
+                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
+                    l.setHash(id, std.fmt.parseInt(u64, rest[tab + 1 ..], 16) catch continue);
+                },
                 'A' => {
                     var f = std.mem.splitScalar(u8, rest, '\t');
                     const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
@@ -546,7 +714,7 @@ pub const Library = struct {
         defer l.lock.unlock(l.io);
         if (l.ids.get(p)) |id| return id;
         const id = try l.add(p);
-        l.appendFmt("T\t{s}\n", .{p});
+        l.appendFmt("T\t{s}\n", .{l.relative(p)});
         return id;
     }
 
@@ -664,8 +832,11 @@ pub const Library = struct {
             }
             try fresh.appendSlice(gpa, p);
             try fresh.append(gpa, 0);
-            if (fresh.items.len > 1 << 20) added += try l.addAll(&fresh);
+            // A first walk shows tracks as it finds them; a later one keeps
+            // them until it knows which are known tracks moved.
+            if (known == 0 and fresh.items.len > 1 << 20) added += try l.addAll(&fresh);
         }
+        const moved = if (whole and known > 0) try l.rehome(&fresh, &seen, known) else 0;
         added += try l.addAll(&fresh);
         {
             l.lock.lockUncancelable(io);
@@ -680,7 +851,59 @@ pub const Library = struct {
             l.recount();
         }
         const ms = @divTrunc(t0.untilNow(io, .awake).toNanoseconds(), std.time.ns_per_ms);
-        log.info("{d} tracks in {s} ({d} new, {d} missing), walked in {d} ms", .{ l.total.load(.monotonic), l.root, added, l.missing.load(.monotonic), ms });
+        log.info("{d} tracks in {s} ({d} new, {d} moved, {d} missing), walked in {d} ms", .{ l.total.load(.monotonic), l.root, added, moved, l.missing.load(.monotonic), ms });
+    }
+
+    /// Of `fresh` (paths each ended by a 0), the files of tracks the walk
+    /// missed, moved, renamed or retagged: given back their tracks, and
+    /// taken out. Only what may be one is hashed.
+    fn rehome(l: *Library, fresh: *std.ArrayList(u8), seen: *std.DynamicBitSetUnmanaged, known: usize) !usize {
+        if (fresh.items.len == 0) return 0;
+        const gpa = l.gpa;
+        var gone: std.AutoHashMapUnmanaged(u64, u32) = .empty;
+        defer gone.deinit(gpa);
+        {
+            l.lock.lockSharedUncancelable(l.io);
+            defer l.lock.unlockShared(l.io);
+            const t = l.tracks.slice();
+            for (0..known) |i| {
+                const f = @atomicLoad(u16, &t.items(.flags)[i], .acquire);
+                if (seen.isSet(i) or f & (Flag.outside | Flag.hashed) != Flag.hashed) continue;
+                try gone.put(gpa, t.items(.hash)[i], @intCast(i));
+            }
+        }
+        if (gone.count() == 0) return 0;
+        const Back = struct { id: u32, p: []const u8 };
+        var back: std.ArrayList(Back) = .empty;
+        defer back.deinit(gpa);
+        var rest: std.ArrayList(u8) = .empty;
+        defer rest.deinit(gpa);
+        var it = std.mem.splitScalar(u8, fresh.items[0 .. fresh.items.len - 1], 0);
+        while (it.next()) |p| {
+            const h: ?u64 = if (gone.count() == 0) null else djinn_tags.audioHash(l.io, p) catch null;
+            if (h) |x| if (gone.fetchRemove(x)) |kv| {
+                try back.append(gpa, .{ .id = kv.value, .p = p });
+                continue;
+            };
+            try rest.appendSlice(gpa, p);
+            try rest.append(gpa, 0);
+        }
+        if (back.items.len == 0) return 0;
+        var lines: std.ArrayList(u8) = .empty;
+        defer lines.deinit(gpa);
+        {
+            l.lock.lockUncancelable(l.io);
+            defer l.lock.unlock(l.io);
+            for (back.items) |b| {
+                try l.move(b.id, b.p);
+                seen.set(b.id);
+                try lines.print(gpa, "P\t{d}\t{s}\n", .{ b.id, l.relative(b.p) });
+            }
+            try l.refold();
+        }
+        l.append(lines.items);
+        std.mem.swap(std.ArrayList(u8), fresh, &rest);
+        return back.items.len;
     }
 
     /// Adds `paths` (each ended by a 0), journalled at once.
@@ -696,7 +919,7 @@ pub const Library = struct {
             while (it.next()) |p| {
                 if (l.ids.contains(p)) continue;
                 _ = try l.add(p);
-                try lines.print(l.gpa, "T\t{s}\n", .{p});
+                try lines.print(l.gpa, "T\t{s}\n", .{l.relative(p)});
                 n += 1;
             }
             // In the order added, as ids count.
@@ -722,7 +945,7 @@ pub const Library = struct {
         for (ids) |id| {
             if (l.wanted_len == l.wanted.len) break;
             const f = l.flagsOf(id);
-            if (f & Flag.analysed == 0 or f & Flag.energized == 0 or f & Flag.tagged == 0 or f & Flag.styled == 0 or f & Flag.mooded == 0) {
+            if (f & Flag.analysed == 0 or f & Flag.energized == 0 or f & Flag.tagged == 0 or f & Flag.hashed == 0 or f & Flag.styled == 0 or f & Flag.mooded == 0) {
                 l.wanted[l.wanted_len] = id;
                 l.wanted_len += 1;
             }
@@ -761,7 +984,7 @@ pub const Library = struct {
                 try l.io.sleep(.fromSeconds(1), .awake);
                 continue;
             };
-            const id = l.claim(Flag.analysed | Flag.energized | Flag.tagged, Flag.claimed_analysis, &l.next_analysis) orelse break;
+            const id = l.claim(Flag.analysed | Flag.energized | Flag.tagged | Flag.hashed, Flag.claimed_analysis, &l.next_analysis) orelse break;
             l.analyseOne(id) catch |err| {
                 if (err == error.Canceled) return error.Canceled;
                 log.warn("{s}: {t}", .{ l.path(id), err });
@@ -786,6 +1009,7 @@ pub const Library = struct {
     fn analyseOne(l: *Library, id: u32) !void {
         const gpa = l.gpa;
         if (l.flagsOf(id) & Flag.tagged == 0) l.readTags(id);
+        if (l.flagsOf(id) & Flag.hashed == 0) l.hashOne(id);
         if (l.flagsOf(id) & (Flag.analysed | Flag.energized) == Flag.analysed | Flag.energized) return;
         var d = try djinn.decode.file(gpa, l.io, l.path(id));
         defer d.deinit(gpa);
@@ -2323,4 +2547,116 @@ test "sounds like: the closest that mix, each dimension standardized" {
     w = .fixed(&buf);
     try l.alike(&w, id(l, "ref"), 126, camelotCode("8A"), id(l, "close"), 1);
     try testing.expect(std.mem.indexOf(u8, w.buffered(), "\"far\"") != null);
+}
+
+test "a library goes where its folder goes; a file moved and retagged keeps its track and lists" {
+    const Lists = @import("lists.zig").Lists;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var sound: [3][40_000]u8 = undefined;
+    for (&sound, 0..) |*x, k| for (x, 0..) |*b, i| {
+        b.* = @truncate((i + k * 7) *% 2654435761 >> 13);
+    };
+    try tmp.dir.createDirPath(io, "music/a");
+    try tmp.dir.writeFile(io, .{ .sub_path = "music/a/One.mp3", .data = &sound[0] });
+    try tmp.dir.writeFile(io, .{ .sub_path = "music/a/Two.mp3", .data = &sound[1] });
+    try tmp.dir.writeFile(io, .{ .sub_path = "music/Three.mp3", .data = &sound[2] });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const base = buf[0..try tmp.dir.realPath(io, &buf)];
+    const paths = struct {
+        fn of(b: []const u8, folder: []const u8) ![2][]u8 {
+            const root = try std.fs.path.join(gpa, &.{ b, folder });
+            return .{ root, try std.fs.path.join(gpa, &.{ root, ".djinn" }) };
+        }
+    }.of;
+
+    const first = try paths(base, "music");
+    defer for (first) |p| gpa.free(p);
+    var gig: u32 = undefined;
+    {
+        const lib = try Library.open(gpa, io, first[0], first[1]);
+        defer lib.deinit();
+        try lib.scan();
+        try testing.expectEqual(@as(u32, 3), lib.total.load(.monotonic));
+        for (0..3) |i| lib.hashOne(@intCast(i));
+        const two = lib.lookup("a/Two.mp3").?;
+        lib.appendFmt("A\t{d}\t124.00\t8A\n", .{two});
+        const ls = try Lists.open(gpa, io, lib, first[1]);
+        defer ls.deinit();
+        gig = try ls.create(.gig, "Rex");
+        try testing.expect(try ls.add(gig, two));
+    }
+
+    // The folder copied elsewhere; there, Two moved and retagged.
+    try tmp.dir.rename("music", tmp.dir, "copy", io);
+    try tmp.dir.createDirPath(io, "copy/b");
+    const tagged = try std.mem.concat(gpa, u8, &.{ "ID3\x03\x00\x00\x00\x00\x00\x05TIT2x", &sound[1] });
+    defer gpa.free(tagged);
+    try tmp.dir.writeFile(io, .{ .sub_path = "copy/b/Two (edit).mp3", .data = tagged });
+    try tmp.dir.deleteFile(io, "copy/a/Two.mp3");
+    const second = try paths(base, "copy");
+    defer for (second) |p| gpa.free(p);
+    for (0..2) |_| {
+        const lib = try Library.open(gpa, io, second[0], second[1]);
+        defer lib.deinit();
+        const ls = try Lists.open(gpa, io, lib, second[1]);
+        defer ls.deinit();
+        try lib.scan();
+        try testing.expectEqual(@as(u32, 3), lib.total.load(.monotonic));
+        try testing.expectEqual(@as(u32, 0), lib.missing.load(.monotonic));
+        const two = lib.lookup("b/Two (edit).mp3").?;
+        try testing.expectEqual(@as(f32, 124), lib.tracks.items(.bpm)[two]);
+        try testing.expectEqual(gig, ls.items.items[0].id);
+        try testing.expectEqualSlices(u32, &.{two}, ls.items.items[0].tracks.items);
+        try lib.query("edit", .i, false);
+        try testing.expectEqual(@as(usize, 1), lib.view.items.len);
+    }
+    const journal = try tmp.dir.readFileAlloc(io, "copy/.djinn/library.journal", gpa, .unlimited);
+    defer gpa.free(journal);
+    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, journal, "T\t"));
+    try testing.expect(std.mem.indexOf(u8, journal, "P\t1\tb/Two (edit).mp3\n") != null);
+    try testing.expect(std.mem.indexOf(u8, journal, base) == null);
+}
+
+test "a library adopts what the old cache knew of its tracks, embeddings and lists" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const record = Library.record;
+    var t = try TestLib.init(&.{ "music/a.mp3", "music/b.mp3" });
+    defer t.deinit();
+    try t.tmp.dir.createDirPath(io, "cache");
+    var j: std.ArrayList(u8) = .empty;
+    defer j.deinit(gpa);
+    try j.print(gpa, "T\t/elsewhere/x.mp3\nT\t{s}/b.mp3\nT\t{s}/a.mp3\nT\t{s}/b.mp3\n", .{ t.root, t.root, t.root });
+    try j.appendSlice(gpa, "A\t0\t100.00\t1A\nA\t1\t128.00\t8A\nS\t1\t1\tElectronic---Techno:0.900\nS\t2\t1\tElectronic---House:0.800\nM\t2\nA\t3\t");
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "cache/library.journal", .data = j.items });
+    var emb: [3 * record]u8 = undefined;
+    for (&emb, 0..) |*b, i| b.* = @truncate(i / record + 1);
+    // Track 2's embedding is cut short: it is not had.
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "cache/library.f16", .data = emb[0 .. 2 * record + 10] });
+    const lists = try std.fmt.allocPrint(gpa, "L\t1\tgig\t0\t0\tRex\n\t{s}/b.mp3\n\t/elsewhere/x.mp3\n", .{t.root});
+    defer gpa.free(lists);
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "cache/lists.tsv", .data = lists });
+
+    const kept = try std.fs.path.join(gpa, &.{ t.root, ".djinn" });
+    defer gpa.free(kept);
+    try testing.expect(try Library.adopt(gpa, io, t.root, t.cache, kept));
+    try testing.expect(!try Library.adopt(gpa, io, t.root, t.cache, kept));
+    const journal = try t.tmp.dir.readFileAlloc(io, "music/.djinn/library.journal", gpa, .unlimited);
+    defer gpa.free(journal);
+    try testing.expectEqualStrings("T\tb.mp3\nT\ta.mp3\nA\t0\t128.00\t8A\nS\t0\t1\tElectronic---Techno:0.900\nS\t1\t0\tElectronic---House:0.800\nM\t1\n", journal);
+    const embs = try t.tmp.dir.readFileAlloc(io, "music/.djinn/library.f16", gpa, .unlimited);
+    defer gpa.free(embs);
+    try testing.expectEqualSlices(u8, emb[record .. 2 * record], embs);
+
+    const l = try Library.open(gpa, io, t.root, kept);
+    defer l.deinit();
+    try l.scan();
+    try testing.expectEqual(@as(u32, 2), l.total.load(.monotonic));
+    try testing.expectEqual(@as(u32, 1), l.embedded.load(.monotonic));
+    const ls = try @import("lists.zig").Lists.open(gpa, io, l, kept);
+    defer ls.deinit();
+    try testing.expectEqualSlices(u32, &.{0}, ls.items.items[0].tracks.items);
 }
