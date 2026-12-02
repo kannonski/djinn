@@ -49,6 +49,15 @@ pub fn run(gpa: Allocator, io: Io, weights: []const u8, overlap: f32) !void {
         if (c) |x| x.deinit();
         if (m) |x| x.deinit();
     };
+    // Read while the model loads: the host's writes must not wait on it.
+    var inbox: Inbox = .{};
+    defer {
+        for (inbox.msgs.items) |m| if (m == .track) gpa.free(m.track.stereo);
+        inbox.msgs.deinit(gpa);
+    }
+    var reader = try io.concurrent(readRequests, .{ gpa, io, &inbox });
+    defer reader.cancel(io);
+
     models[0] = try htdemucs.Model.load(gpa, io, weights, .float16);
     compiled[0] = try htdemucs.Compiled.init(gpa, models[0].?);
     try htdemucs.warmUp(models[0].?, gpa, &compiled[0].?, 1);
@@ -58,14 +67,6 @@ pub fn run(gpa: Allocator, io: Io, weights: []const u8, overlap: f32) !void {
     const w = &stdout.interface;
     try w.writeByte('R');
     try w.flush();
-
-    var inbox: Inbox = .{};
-    defer {
-        for (inbox.msgs.items) |m| if (m == .track) gpa.free(m.track.stereo);
-        inbox.msgs.deinit(gpa);
-    }
-    var reader = try io.concurrent(readRequests, .{ gpa, io, &inbox });
-    defer reader.cancel(io);
 
     var jobs: std.ArrayList(Entry) = .empty;
     defer {
@@ -228,8 +229,10 @@ fn readOne(gpa: Allocator, io: Io, r: *Io.Reader) !Msg {
             const from = try r.takeInt(u64, .little);
             if (channels == 0 or channels > 64 or rate == 0 or frames > 1 << 34) return error.BadTrack;
             const x = try gpa.alloc(f32, @intCast(frames * channels));
-            errdefer gpa.free(x);
-            try r.readSliceAll(std.mem.sliceAsBytes(x));
+            r.readSliceAll(std.mem.sliceAsBytes(x)) catch |err| {
+                gpa.free(x);
+                return err;
+            };
             return .{ .track = .{ .id = id, .stereo = try stereo44k(gpa, io, x, @intCast(channels), rate), .from = @intCast(from) } };
         },
         'S' => return .{ .seek = .{ .id = id, .from = @intCast(try r.takeInt(u64, .little)) } },

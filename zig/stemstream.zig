@@ -40,6 +40,10 @@ pub const Stream = struct {
     gone: bool = false,
     /// The target the filler served last, so that the decks take turns.
     turn: usize = 0,
+    /// Splits asked of djinn-stems so far: each its own id there, so that
+    /// what comes for a track forgotten never lands on the same one asked
+    /// again.
+    asked: u64 = 0,
 
     child: ?std.process.Child = null,
     write_lock: Io.Mutex = .init,
@@ -92,15 +96,17 @@ pub const Stream = struct {
         return .{ .id = s.decks[d].id, .state = s.decks[d].state };
     }
 
-    /// Deck `d` is getting track `id`, `decoded`, and wants its stems from
-    /// `from` seconds on. Call before building the track, then `attach`.
-    pub fn want(s: *Stream, d: u1, id: u64, decoded: djinn.track.Decoded, from: f64) void {
+    /// Deck `d` is getting track `id`, `decoded`, in its load `gen`, and
+    /// wants its stems from `from` seconds on. Call before building the
+    /// track, then `attach`; a later load's call wins.
+    pub fn want(s: *Stream, d: u1, gen: u64, id: u64, decoded: djinn.track.Decoded, from: f64) void {
         const from44: usize = @intFromFloat(@max(from, 0) * rate);
         {
             s.lock.lockUncancelable(s.io);
             defer s.lock.unlock(s.io);
+            if (gen <= s.decks[d].gen) return;
             s.leave(d);
-            s.decks[d] = .{ .id = id, .state = .splitting, .from = from44 };
+            s.decks[d] = .{ .gen = gen, .id = id, .state = .splitting, .from = from44 };
             if (s.find(id) != null) return;
         }
         // Read without the lock: the filler and djinn-stems' pieces go on.
@@ -120,9 +126,9 @@ pub const Stream = struct {
         job.t0 = Io.Timestamp.now(s.io, .awake);
         job.asked = from44;
         // The other deck may have started the same track meanwhile.
-        if (s.find(id) != null or s.decks[d].id != id or (job.split and s.gone)) {
+        if (s.find(id) != null or s.decks[d].gen != gen or (job.split and s.gone)) {
             defer s.lock.unlock(s.io);
-            if (job.split and s.gone and s.decks[d].id == id) s.decks[d].state = .unavailable;
+            if (job.split and s.gone and s.decks[d].gen == gen) s.decks[d].state = .unavailable;
             return job.destroy(s.gpa);
         }
         s.jobs.append(s.gpa, job) catch |err| {
@@ -130,50 +136,66 @@ pub const Stream = struct {
             job.destroy(s.gpa);
             return s.fail(d, id, err);
         };
+        s.asked += 1;
+        job.req = s.asked;
+        // Copied: the filler may free the job once the lock is let go.
+        const req = job.req;
+        const split = job.split;
         s.wake.signal(s.io);
         s.lock.unlock(s.io);
-        if (job.split) s.request(id, decoded, from44) catch |err| {
+        if (!split) return;
+        s.request(req, decoded, from44) catch |err| {
             s.lock.lockUncancelable(s.io);
             defer s.lock.unlock(s.io);
-            if (s.find(id)) |x| x.failed = true;
+            if (s.findReq(req)) |x| x.failed = true;
             s.fail(d, id, err);
             s.wake.signal(s.io);
+            return;
         };
+        // Forgotten while sent: the filler's 'C' may have gone first.
+        const forgotten = blk: {
+            s.lock.lockUncancelable(s.io);
+            defer s.lock.unlock(s.io);
+            break :blk s.findReq(req) == null;
+        };
+        if (forgotten) s.message('C', req, null) catch {};
     }
 
-    /// Deck `d` now holds `t`, the track `want` was told of.
-    pub fn attach(s: *Stream, d: u1, t: *Track) void {
+    /// Deck `d` now holds `t`, track `id` of load `gen`, as `want` was told.
+    /// `t` is only compared, never read: another load may free it any time.
+    pub fn attach(s: *Stream, d: u1, gen: u64, id: u64, t: *Track) void {
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
-        if (s.decks[d].id != t.id) return;
-        const j = s.find(t.id) orelse return;
+        if (s.decks[d].gen != gen) return;
+        const j = s.find(id) orelse return;
         for (j.targets.items) |x| if (x.deck == d) {
             x.gone = true;
         };
-        const x = s.gpa.create(Target) catch return s.fail(d, t.id, error.OutOfMemory);
+        const x = s.gpa.create(Target) catch return s.fail(d, id, error.OutOfMemory);
         x.* = .{ .deck = d, .track = t, .from = s.decks[d].from };
         j.targets.append(s.gpa, x) catch {
             s.gpa.destroy(x);
-            return s.fail(d, t.id, error.OutOfMemory);
+            return s.fail(d, id, error.OutOfMemory);
         };
         s.wake.signal(s.io);
     }
 
-    /// Deck `d` did not get the track after all.
-    pub fn unload(s: *Stream, d: u1) void {
+    /// Deck `d` did not get the track of load `gen` after all.
+    pub fn unload(s: *Stream, d: u1, gen: u64) void {
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
-        s.leave(d);
+        if (s.decks[d].gen == gen) s.leave(d);
     }
 
-    /// Deck `d` plays from `at_secs` now: its stems are wanted from there.
-    pub fn moved(s: *Stream, d: u1, at_secs: f64) void {
+    /// Deck `d` plays track `id` from `at_secs` now: its stems are wanted
+    /// from there.
+    pub fn moved(s: *Stream, d: u1, id: u64, at_secs: f64) void {
         const at: usize = @intFromFloat(@max(at_secs, 0) * rate);
         const tell = blk: {
             s.lock.lockUncancelable(s.io);
             defer s.lock.unlock(s.io);
             const k = &s.decks[d];
-            if (k.state != .splitting or k.from == at) break :blk null;
+            if (k.id != id or k.state != .splitting or k.from == at) break :blk null;
             k.from = at;
             const j = s.find(k.id) orelse break :blk null;
             for (j.targets.items) |x| if (x.deck == d) {
@@ -185,9 +207,9 @@ pub const Stream = struct {
             const near = 2 * rate;
             if (!j.split or j.all_in or j.has(at -| near, at + 3 * near) or (at + near >= j.asked and at <= j.asked + near)) break :blk null;
             j.asked = at;
-            break :blk j.id;
+            break :blk j.req;
         };
-        if (tell) |id| s.message('S', id, at) catch {};
+        if (tell) |req| s.message('S', req, at) catch {};
     }
 
     /// With the lock.
@@ -202,10 +224,16 @@ pub const Stream = struct {
         return null;
     }
 
+    /// With the lock: the job djinn-stems knows as `req`.
+    fn findReq(s: *Stream, req: u64) ?*Job {
+        for (s.jobs.items) |j| if (j.split and j.req == req) return j;
+        return null;
+    }
+
     /// With the lock: deck `d` lets go of its track.
     fn leave(s: *Stream, d: u1) void {
         const id = s.decks[d].id;
-        s.decks[d] = .{};
+        s.decks[d] = .{ .gen = s.decks[d].gen };
         const j = s.find(id) orelse return;
         for (j.targets.items) |x| if (x.deck == d) {
             x.gone = true;
@@ -215,12 +243,12 @@ pub const Stream = struct {
 
     // djinn-stems
 
-    fn request(s: *Stream, id: u64, d: djinn.track.Decoded, from: usize) !void {
+    fn request(s: *Stream, req: u64, d: djinn.track.Decoded, from: usize) !void {
         s.write_lock.lockUncancelable(s.io);
         defer s.write_lock.unlock(s.io);
         const w = &(if (s.stdin) |*x| x else return error.NoSplitter).interface;
         try w.writeByte('T');
-        try w.writeInt(u64, id, .little);
+        try w.writeInt(u64, req, .little);
         try w.writeInt(u32, d.channels, .little);
         try w.writeInt(u32, d.sample_rate, .little);
         try w.writeInt(u64, d.samples.len / d.channels, .little);
@@ -229,12 +257,12 @@ pub const Stream = struct {
         try w.flush();
     }
 
-    fn message(s: *Stream, tag: u8, id: u64, value: ?u64) !void {
+    fn message(s: *Stream, tag: u8, req: u64, value: ?u64) !void {
         s.write_lock.lockUncancelable(s.io);
         defer s.write_lock.unlock(s.io);
         const w = &(if (s.stdin) |*x| x else return error.NoSplitter).interface;
         try w.writeByte(tag);
-        try w.writeInt(u64, id, .little);
+        try w.writeInt(u64, req, .little);
         if (value) |v| try w.writeInt(u64, v, .little);
         try w.flush();
     }
@@ -262,7 +290,7 @@ pub const Stream = struct {
         defer piece.deinit(s.gpa);
         while (true) {
             const tag = try r.takeByte();
-            const id = try r.takeInt(u64, .little);
+            const req = try r.takeInt(u64, .little);
             switch (tag) {
                 'P' => {
                     const first: usize = @intCast(try r.takeInt(u64, .little));
@@ -272,7 +300,7 @@ pub const Stream = struct {
                     try r.readSliceAll(std.mem.sliceAsBytes(piece.items));
                     s.lock.lockUncancelable(s.io);
                     defer s.lock.unlock(s.io);
-                    const j = s.find(id) orelse continue;
+                    const j = s.findReq(req) orelse continue;
                     j.put(s.gpa, first, len, piece.items) catch |err| {
                         log.warn("stems: {t}", .{err});
                         j.failed = true;
@@ -282,8 +310,9 @@ pub const Stream = struct {
                 'D', 'F' => {
                     s.lock.lockUncancelable(s.io);
                     defer s.lock.unlock(s.io);
-                    const j = s.find(id) orelse continue;
-                    if (tag == 'D') j.all_in = true else j.failed = true;
+                    const j = s.findReq(req) orelse continue;
+                    // Kept only whole: the cache would hold the rest for good.
+                    if (tag == 'D' and j.has(0, j.n)) j.all_in = true else j.failed = true;
                     s.wake.signal(s.io);
                 },
                 else => return error.BadReply,
@@ -309,12 +338,17 @@ pub const Stream = struct {
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
         while (true) {
-            const work = s.tidy(&scratch) orelse {
+            const next = s.tidy(&scratch);
+            if (next == null and scratch.forget.items.len == 0) {
                 try s.wake.wait(s.io, &s.lock);
                 continue;
-            };
+            }
             s.lock.unlock(s.io);
             defer s.lock.lockUncancelable(s.io);
+            // Without the lock: a write may wait on djinn-stems.
+            for (scratch.forget.items) |req| s.message('C', req, null) catch {};
+            scratch.forget.clearRetainingCapacity();
+            const work = next orelse continue;
             switch (work) {
                 .setup => |w| s.setup(w.job, w.target),
                 .fill => |w| s.fill(w.job, w.target, w.blocks, &scratch),
@@ -336,6 +370,8 @@ pub const Stream = struct {
             while (t < j.targets.items.len) {
                 const x = j.targets.items[t];
                 if (x.gone or x.dead) {
+                    const k = &s.decks[x.deck];
+                    if (x.broke and !x.gone and k.id == j.id and k.state == .splitting) k.state = .failed;
                     x.destroy(s.gpa);
                     _ = j.targets.swapRemove(t);
                     continue;
@@ -343,15 +379,15 @@ pub const Stream = struct {
                 if (x.complete and s.decks[x.deck].id == j.id) s.decks[x.deck].state = .ready;
                 t += 1;
             }
-            const wanted = s.decks[0].id == j.id or s.decks[1].id == j.id;
             if (j.failed) for (&s.decks) |*k| if (k.id == j.id and k.state == .splitting) {
                 k.state = .failed;
             };
+            const wanted = wants(s.decks[0], j) or wants(s.decks[1], j);
             const pending = j.split and !j.all_in and !j.failed;
             const keep = j.split and j.all_in and !j.kept and !j.failed;
             const done = s.whole(j);
             if (j.failed or (!wanted and !keep) or (!pending and !keep and done)) {
-                if (pending) s.message('C', j.id, null) catch {};
+                if (pending) scratch.forget.append(s.gpa, j.req) catch {};
                 j.destroy(s.gpa);
                 _ = s.jobs.swapRemove(i);
                 continue;
@@ -384,7 +420,7 @@ pub const Stream = struct {
     /// With the lock: whether each deck wanting `j` has its stems whole.
     fn whole(s: *Stream, j: *const Job) bool {
         for (s.decks, 0..) |k, d| {
-            if (k.id != j.id) continue;
+            if (!wants(k, j)) continue;
             var has = false;
             for (j.targets.items) |x| {
                 if (x.deck == d and x.complete) has = true;
@@ -399,19 +435,19 @@ pub const Stream = struct {
         const now = blk: {
             e.lock.lockUncancelable(e.io);
             defer e.lock.unlock(e.io);
-            if (e.loaded[t.deck] != t.track or t.track.stems.load(.monotonic) != null) break :blk null;
+            if (!holds(e, j, t) or t.track.stems.load(.monotonic) != null) break :blk null;
             break :blk .{ t.track.sample_rate, @as(usize, @intCast(t.track.frames)) };
         } orelse return t.drop();
-        const st = t.make(s.gpa, now[0], now[1], j.unit) catch |err| {
-            log.warn("deck {c}: stems: {t}", .{ @as(u8, 'a') + t.deck, err });
-            return t.drop();
-        };
+        const st = t.make(s.gpa, now[0], now[1], j.unit) catch |err| return t.broken(err);
         e.lock.lockUncancelable(e.io);
         defer e.lock.unlock(e.io);
-        if (e.loaded[t.deck] != t.track or t.track.stems.load(.monotonic) != null or t.track.sample_rate != now[0]) {
+        const ok = holds(e, j, t) and t.track.stems.load(.monotonic) == null;
+        if (!ok or t.track.sample_rate != now[0]) {
             st.destroy(s.gpa);
             t.reset(s.gpa);
-            return t.drop();
+            // Another rate meanwhile: made anew.
+            if (!ok) t.drop();
+            return;
         }
         t.track.stems.store(st, .release);
         t.stems = st;
@@ -421,14 +457,11 @@ pub const Stream = struct {
     /// under the engine's.
     fn fill(s: *Stream, j: *Job, t: *Target, blocks: []const usize, scratch: *Scratch) void {
         const st = t.stems.?;
-        scratch.compute(s.gpa, s.io, j, t, blocks) catch |err| {
-            log.warn("deck {c}: stems: {t}", .{ @as(u8, 'a') + t.deck, err });
-            return t.drop();
-        };
+        scratch.compute(s.gpa, s.io, j, t, blocks) catch |err| return t.broken(err);
         const e = s.engine;
         e.lock.lockUncancelable(e.io);
         defer e.lock.unlock(e.io);
-        if (e.loaded[t.deck] != t.track) return t.drop();
+        if (!holds(e, j, t)) return t.drop();
         // Dropped for another rate: made anew.
         if (t.track.stems.load(.monotonic) != st) return t.reset(s.gpa);
         scratch.commit(st, blocks);
@@ -443,7 +476,20 @@ pub const Stream = struct {
     }
 };
 
+/// Under the engine's lock: whether `t`'s deck holds it still. The pointer
+/// alone could be another track's since.
+fn holds(e: *const Engine, j: *const Job, t: *const Target) bool {
+    return e.loaded[t.deck] == t.track and t.track.id == j.id;
+}
+
+/// Whether deck `k` still waits on `j`'s stems.
+fn wants(k: Deck, j: *const Job) bool {
+    return k.id == j.id and k.state != .failed;
+}
+
 const Deck = struct {
+    /// The server's load that set it.
+    gen: u64 = 0,
     id: u64 = 0,
     state: State = .none,
     /// The frame (at `rate`) its stems are wanted from.
@@ -462,6 +508,8 @@ const Job = struct {
     got: std.ArrayList([2]usize) = .empty,
     /// From djinn-stems, else from the cache.
     split: bool,
+    /// Its id in djinn-stems, if split.
+    req: u64 = 0,
     all_in: bool = false,
     failed: bool = false,
     kept: bool = false,
@@ -604,6 +652,8 @@ const Target = struct {
     gone: bool = false,
     /// As the filler found.
     dead: bool = false,
+    /// Dead of an error: its deck gets no stems.
+    broke: bool = false,
 
     /// Stems for the deck at rate `r`, `n` frames long.
     fn make(t: *Target, gpa: Allocator, r: u32, n: usize, unit: f32) !*Stems {
@@ -634,6 +684,12 @@ const Target = struct {
         t.dead = true;
     }
 
+    fn broken(t: *Target, err: anyerror) void {
+        log.warn("deck {c}: stems: {t}", .{ @as(u8, 'a') + t.deck, err });
+        t.broke = true;
+        t.dead = true;
+    }
+
     fn destroy(t: *Target, gpa: Allocator) void {
         t.reset(gpa);
         gpa.destroy(t);
@@ -652,11 +708,14 @@ const Target = struct {
 /// Blocks being made, outside every lock.
 const Scratch = struct {
     list: [batch]usize = undefined,
+    /// Splits for djinn-stems to forget, told once the lock is let go.
+    forget: std.ArrayList(u64) = .empty,
     out: std.ArrayList(i16) = .empty,
     src: [3]std.ArrayList(f32) = @splat(.empty),
     ch: [3]std.ArrayList(f32) = @splat(.empty),
 
     fn deinit(x: *Scratch, gpa: Allocator) void {
+        x.forget.deinit(gpa);
         x.out.deinit(gpa);
         for (&x.src, &x.ch) |*a, *b| {
             a.deinit(gpa);

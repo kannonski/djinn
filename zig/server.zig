@@ -68,6 +68,9 @@ pub const Server = struct {
     lib_ids: [2]std.atomic.Value(u32) = @splat(.init(lib_none)),
     /// Loads onto each deck so far.
     loads: [2]std.atomic.Value(u32) = @splat(.init(0)),
+    /// Loads asked of each deck so far: the last asked goes on it.
+    asked: [2]std.atomic.Value(u64) = @splat(.init(0)),
+    deck_locks: [2]Io.Mutex = @splat(.init),
     lists: ?*Lists = null,
 
     const Kept = struct { id: u64, saved: djinn.marks.Saved };
@@ -276,7 +279,7 @@ pub const Server = struct {
             .eq => deck.setEq(@intFromEnum(c.band orelse return error.MissingValue), c.value orelse return error.MissingValue),
             .load => {
                 const path = try s.gpa.dupe(u8, c.path orelse return error.MissingValue);
-                s.tasks.concurrent(s.io, loadPath, .{ s, d, path }) catch {
+                s.tasks.concurrent(s.io, loadPath, .{ s, d, s.ask(d), path }) catch {
                     s.gpa.free(path);
                     return error.NoThread;
                 };
@@ -294,14 +297,22 @@ pub const Server = struct {
     /// Decodes, analyses and loads `path` onto deck `d`, in the background.
     pub fn loadFile(s: *Server, d: u1, path: []const u8) void {
         const p = s.gpa.dupe(u8, path) catch return;
-        s.tasks.concurrent(s.io, loadPath, .{ s, d, p }) catch s.gpa.free(p);
+        s.tasks.concurrent(s.io, loadPath, .{ s, d, s.ask(d), p }) catch s.gpa.free(p);
     }
 
-    fn loadPath(s: *Server, d: u1, path: []u8) void {
+    /// A load of deck `d` asked for: its number, as `load` takes it.
+    fn ask(s: *Server, d: u1) u64 {
+        return s.asked[d].fetchAdd(1, .monotonic) + 1;
+    }
+
+    fn loadPath(s: *Server, d: u1, gen: u64, path: []u8) void {
         defer s.gpa.free(path);
         var decoded = djinn.decode.file(s.gpa, s.io, path) catch |err| return log.err("{s}: {t}", .{ path, err });
         defer decoded.deinit(s.gpa);
-        _ = s.load(d, decoded, std.fs.path.basename(path)) catch |err| return log.err("{s}: {t}", .{ path, err });
+        _ = s.load(d, gen, decoded, std.fs.path.basename(path)) catch |err| switch (err) {
+            error.Replaced => return,
+            else => return log.err("{s}: {t}", .{ path, err }),
+        };
         s.lib_ids[d].store(if (s.library) |l| l.find(path) orelse lib_none else lib_none, .monotonic);
         _ = s.loads[d].fetchAdd(1, .monotonic);
     }
@@ -309,17 +320,24 @@ pub const Server = struct {
     /// Builds the track at the engine's rate and loads it, rebuilding if the
     /// output switched rate meanwhile. Its stems come meanwhile, from its cue
     /// on. The track may be freed as soon as another load replaces it, so read
-    /// it under `engine.lock` only.
-    fn load(s: *Server, d: u1, decoded: djinn.track.Decoded, name: []const u8) !*djinn.engine.Track {
+    /// it under `engine.lock` only. `gen` is from `ask`: a load asked of the
+    /// deck later goes on it instead, error.Replaced.
+    fn load(s: *Server, d: u1, gen: u64, decoded: djinn.track.Decoded, name: []const u8) !*djinn.engine.Track {
         const id = djinn.marks.trackId(decoded.samples, decoded.channels, decoded.sample_rate);
         const saved: ?djinn.marks.Saved = if (s.marks_dir) |dir| djinn.marks.load(s.gpa, s.io, dir, id) else null;
-        errdefer if (s.stream) |*x| x.unload(d);
+        errdefer if (s.stream) |*x| x.unload(d, gen);
         // Asked for while the track is built.
-        var asking = if (s.stream) |*x| s.io.async(Stream.want, .{ x, d, id, decoded, if (saved) |v| v.cue orelse firstSound(decoded) else firstSound(decoded) }) else null;
+        var asking = if (s.stream) |*x| s.io.async(Stream.want, .{ x, d, gen, id, decoded, if (saved) |v| v.cue orelse firstSound(decoded) else firstSound(decoded) }) else null;
         defer if (asking) |*f| f.await(s.io);
-        while (true) {
+        const t = while (true) {
             const t = try djinn.track.build(s.gpa, s.io, decoded, name, s.engine.sample_rate.load(.monotonic), if (s.beats) |*c| c.source() else null);
             if (saved) |v| v.apply(t);
+            s.deck_locks[d].lockUncancelable(s.io);
+            defer s.deck_locks[d].unlock(s.io);
+            if (s.asked[d].load(.monotonic) != gen) {
+                t.destroy(s.gpa);
+                return error.Replaced;
+            }
             // What the deck held keeps its last changes.
             s.flushMarks();
             {
@@ -331,14 +349,15 @@ pub const Server = struct {
                 t.destroy(s.gpa);
                 continue;
             };
-            log.info("deck {c}: {s}", .{ @as(u8, 'a') + d, name });
-            if (asking) |*f| {
-                f.await(s.io);
-                asking = null;
-                s.stream.?.attach(d, t);
-            }
-            return t;
+            break t;
+        };
+        log.info("deck {c}: {s}", .{ @as(u8, 'a') + d, name });
+        if (asking) |*f| {
+            f.await(s.io);
+            asking = null;
+            s.stream.?.attach(d, gen, id, t);
         }
+        return t;
     }
 
     /// Seconds into `decoded` its sound starts, as the cue point does.
@@ -352,13 +371,13 @@ pub const Server = struct {
         const x = if (s.stream) |*x| x else return;
         for (0..2) |i| {
             const d: u1 = @intCast(i);
-            const at = blk: {
+            const now = blk: {
                 s.engine.lock.lockUncancelable(s.io);
                 defer s.engine.lock.unlock(s.io);
-                if (s.engine.loaded[d] == null) break :blk null;
-                break :blk s.engine.positionSecs(d);
+                const t = s.engine.loaded[d] orelse break :blk null;
+                break :blk .{ t.id, s.engine.positionSecs(d) };
             } orelse continue;
-            x.moved(d, at);
+            x.moved(d, now[0], now[1]);
         }
     }
 
@@ -740,6 +759,7 @@ pub const Server = struct {
     }
 
     fn upload(s: *Server, req: *Request, d: u1) !void {
+        const gen = s.ask(d);
         var boundary_buf: [80]u8 = undefined;
         // Copied: the head's strings die once the body is read.
         const boundary = try std.fmt.bufPrint(&boundary_buf, "\r\n--{s}", .{
@@ -760,7 +780,10 @@ pub const Server = struct {
         var json: Io.Writer.Allocating = .init(s.gpa);
         defer json.deinit();
         {
-            const t = try s.load(d, decoded, part.name);
+            const t = s.load(d, gen, decoded, part.name) catch |err| switch (err) {
+                error.Replaced => return text(req, .conflict, "replaced by another load"),
+                else => return err,
+            };
             s.lib_ids[d].store(lib_none, .monotonic);
             _ = s.loads[d].fetchAdd(1, .monotonic);
             s.engine.lock.lockUncancelable(s.io);
