@@ -1,9 +1,10 @@
 //! A file onto a deck as it decodes: the deck gets its first second and a
 //! half within milliseconds, silence past what is in, and the rest decoded
-//! and resampled on every core (WAV, FLAC, MP3), else a piece at a time,
-//! resampled on several threads while the next piece decodes. Once it is
-//! all in, its id (the hash of its audio) brings its marks and its stems,
-//! and then its analysis its beats, tempo, key and waveform.
+//! and resampled on every core (WAV, FLAC, MP3, and AAC-LC or ALAC in M4A
+//! with FFmpeg built in), else a piece at a time, resampled on several
+//! threads while the next piece decodes. Once it is all in, its id (the
+//! hash of its audio) brings its marks and its stems, and then its analysis
+//! its beats, tempo, key and waveform.
 
 const std = @import("std");
 const djinn = @import("djinn");
@@ -127,7 +128,7 @@ const Loader = struct {
         const key = if (known) |k| if (k.camelot) |c| djinn.analysis.keyOfCamelot(c) else null else null;
         if (known) |k| s.hint(l.d, l.t.?, k.bpm, key);
         log.info("deck {c}: {s} in {d:.1} ms", .{ @as(u8, 'a') + l.d, name, ms(l.t0, s.io) });
-        if (!end and l.src.src == .ma and l.src.frames >= parallel_min) {
+        if (!end and l.src.src != .ffmpeg and l.src.frames >= parallel_min) {
             if (try l.parallel(name, path)) end = true;
         }
 
@@ -291,16 +292,17 @@ const Loader = struct {
         l.mine.cue = Saved.of(t).cue;
     }
 
-    /// The rest of a WAV, FLAC or MP3 file on every core: decoded in parts,
-    /// each checked against the part before where they meet, hashed, and
-    /// resampled into the track. False when the file cannot be read whole.
+    /// The rest of a WAV, FLAC, MP3 or M4A file on every core: decoded in
+    /// parts, each checked against the part before where they meet, hashed,
+    /// and resampled into the track. False when the file cannot be read
+    /// whole.
     fn parallel(l: *Loader, name: []const u8, path: []const u8) !bool {
         const io = l.s.io;
         const gpa = l.s.gpa;
         const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited) catch return false;
         defer gpa.free(bytes);
         const cpus = std.Thread.getCpuCount() catch 4;
-        var p = djinn.decode.Parts.open(bytes, l.src.frames, cpus) orelse return false;
+        var p = djinn.decode.Parts.open(l.src, bytes, l.src.frames, cpus) orelse return false;
         defer p.close();
         try l.decodeParts(name, &p);
         var hashing = io.async(hashOn, .{ &l.hash, l.decoded.items[l.hashed..] });
@@ -343,6 +345,23 @@ const Loader = struct {
             if (j.got * j.ch == j.out.len) j.got_past = j.fill(j.past);
         }
 
+        /// Whether the next part lines up with this one where they meet.
+        fn clean(j: *const Job) bool {
+            return switch (j.from) {
+                .stream => |x| x.clean(),
+                .part => |x| x.clean(),
+                .none => false,
+            };
+        }
+
+        fn noise(j: *const Job) bool {
+            return switch (j.from) {
+                .stream => |x| x.noise(),
+                .part => |x| x.noise(),
+                .none => true,
+            };
+        }
+
         fn close(j: *Job) void {
             if (j.from == .part) j.from.part.close();
         }
@@ -381,11 +400,14 @@ const Loader = struct {
         defer for (jobs[0..n]) |*j| j.close();
 
         var last = n - 1;
+        // AAC's noise drawn before part k: it draws its own anew.
+        var noise = false;
         for (1..n) |k| {
             const a = &jobs[k - 1];
             const b = &jobs[k];
             const m = a.got_past;
-            if (a.got * ch == a.out.len and m == @min(overlap, b.got) and std.mem.eql(f32, a.past[0 .. m * ch], b.out[0 .. m * ch])) continue;
+            noise = noise or a.noise();
+            if (a.clean() and !(noise and b.noise()) and a.got * ch == a.out.len and m == @min(overlap, b.got) and std.mem.eql(f32, a.past[0 .. m * ch], b.out[0 .. m * ch])) continue;
             log.warn("{s}: parts apart at frame {d}, decoded on from there", .{ name, from[k] });
             last = k - 1;
             break;

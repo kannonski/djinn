@@ -21,6 +21,8 @@ const Av = opaque {};
 extern fn djinn_av_open(path: ?[*:0]const u8, data: ?[*]const u8, len: usize, channels: *c_int, rate: *c_int) ?*Av;
 extern fn djinn_av_read(a: *Av, out: [*]f32, frames: usize, got: *usize) c_int;
 extern fn djinn_av_close(a: *Av) void;
+extern fn djinn_av_clean(a: *const Av) c_int;
+extern fn djinn_av_noise(a: *const Av) c_int;
 
 const ma_does_not_exist = -7;
 const ma_at_end = -17;
@@ -138,6 +140,23 @@ pub const Stream = struct {
         }
     }
 
+    /// Whether the parts of `Parts` line up with what it decoded so far.
+    pub fn clean(s: *const Stream) bool {
+        return switch (s.src) {
+            .av => |a| if (config.av) djinn_av_clean(a) != 0 else unreachable,
+            else => true,
+        };
+    }
+
+    /// Whether it drew AAC's noise (PNS), which a part after it drawing
+    /// some would draw otherwise.
+    pub fn noise(s: *const Stream) bool {
+        return switch (s.src) {
+            .av => |a| if (config.av) djinn_av_noise(a) != 0 else unreachable,
+            else => false,
+        };
+    }
+
     /// Up to `out.len / channels` frames into `out`, finite; 0 at the end.
     pub fn read(s: *Stream, out: []f32) error{DecodeFailed}!usize {
         const n: usize = switch (s.src) {
@@ -167,48 +186,108 @@ extern fn djinn_parts_close(f: *PartsC) void;
 extern fn djinn_part_open(f: *const PartsC, at: u64, out: **PartC) c_int;
 extern fn djinn_part_read(p: *PartC, out: [*]f32, frames: u64) u64;
 extern fn djinn_part_close(p: *PartC) void;
+const AvParts = opaque {};
+const AvPart = opaque {};
+extern fn djinn_av_parts_open(data: [*]const u8, len: usize, frames: u64, want: u32, out: **AvParts, starts: [*]u64, n: *u32) c_int;
+extern fn djinn_av_parts_close(f: *AvParts) void;
+extern fn djinn_av_part_open(f: *const AvParts, at: u64, out: **AvPart) c_int;
+extern fn djinn_av_part_read(p: *AvPart, out: [*]f32, frames: u64) u64;
+extern fn djinn_av_part_close(p: *AvPart) void;
+extern fn djinn_av_part_clean(p: *const AvPart) c_int;
+extern fn djinn_av_part_noise(p: *const AvPart) c_int;
 
-/// A WAV, FLAC or MP3 file in memory, to decode in parts side by side
-/// (ma_parts.c): `bytes` must outlive it and its parts.
+/// A file in memory, to decode in parts side by side: WAV, FLAC or MP3
+/// (ma_parts.c), AAC-LC or ALAC in MP4 (av.c). `bytes` must outlive it and
+/// its parts.
 pub const Parts = struct {
     pub const max = 32;
-    c: *PartsC,
+    c: union(enum) { ma: *PartsC, av: *AvParts },
     /// Where each part starts, in frames.
     starts: [max]u64 = undefined,
     n: usize = 0,
 
-    /// Up to `want` parts of a file of `frames` frames.
-    pub fn open(bytes: []const u8, frames: u64, want: usize) ?Parts {
+    /// Up to `want` parts of a file of `frames` frames, which `s` decodes.
+    pub fn open(s: *const Stream, bytes: []const u8, frames: u64, want: usize) ?Parts {
         var p: Parts = .{ .c = undefined };
         var n: u32 = 0;
-        if (djinn_parts_open(bytes.ptr, bytes.len, frames, @intCast(@min(want, max)), &p.c, &p.starts, &n) != 0) return null;
+        const k: u32 = @intCast(@min(want, max));
+        switch (s.src) {
+            .ma => {
+                var c: *PartsC = undefined;
+                if (djinn_parts_open(bytes.ptr, bytes.len, frames, k, &c, &p.starts, &n) != 0) return null;
+                p.c = .{ .ma = c };
+            },
+            .av => {
+                if (!config.av) unreachable;
+                var c: *AvParts = undefined;
+                if (djinn_av_parts_open(bytes.ptr, bytes.len, frames, k, &c, &p.starts, &n) != 0) return null;
+                p.c = .{ .av = c };
+            },
+            .ffmpeg => return null,
+        }
         p.n = n;
         return p;
     }
 
     pub fn close(p: *Parts) void {
-        djinn_parts_close(p.c);
+        switch (p.c) {
+            .ma => |c| djinn_parts_close(c),
+            .av => |c| if (config.av) djinn_av_parts_close(c) else unreachable,
+        }
     }
 
     /// Decodes from frame `at` on.
     pub fn part(p: *const Parts, at: u64) error{DecodeFailed}!Part {
-        var c: *PartC = undefined;
-        if (djinn_part_open(p.c, at, &c) != 0) return error.DecodeFailed;
-        return .{ .c = c };
+        switch (p.c) {
+            .ma => |f| {
+                var c: *PartC = undefined;
+                if (djinn_part_open(f, at, &c) != 0) return error.DecodeFailed;
+                return .{ .c = .{ .ma = c } };
+            },
+            .av => |f| {
+                if (!config.av) unreachable;
+                var c: *AvPart = undefined;
+                if (djinn_av_part_open(f, at, &c) != 0) return error.DecodeFailed;
+                return .{ .c = .{ .av = c } };
+            },
+        }
     }
 
     pub const Part = struct {
-        c: *PartC,
+        c: union(enum) { ma: *PartC, av: *AvPart },
 
         /// Up to `out.len / channels` frames into `out`, finite; 0 at the end.
         pub fn read(p: Part, out: []f32, channels: usize) usize {
-            const n: usize = @intCast(djinn_part_read(p.c, out.ptr, out.len / channels));
+            const n: usize = @intCast(switch (p.c) {
+                .ma => |c| djinn_part_read(c, out.ptr, out.len / channels),
+                .av => |c| if (config.av) djinn_av_part_read(c, out.ptr, out.len / channels) else unreachable,
+            });
             _ = finite(out[0 .. n * channels]);
             return n;
         }
 
+        /// Whether the part after it lines up with it: a whole decode would
+        /// hold what its decoder holds but for AAC's noise.
+        pub fn clean(p: Part) bool {
+            return switch (p.c) {
+                .ma => true,
+                .av => |c| if (config.av) djinn_av_part_clean(c) != 0 else unreachable,
+            };
+        }
+
+        /// As `Stream.noise`.
+        pub fn noise(p: Part) bool {
+            return switch (p.c) {
+                .ma => false,
+                .av => |c| if (config.av) djinn_av_part_noise(c) != 0 else unreachable,
+            };
+        }
+
         pub fn close(p: Part) void {
-            djinn_part_close(p.c);
+            switch (p.c) {
+                .ma => |c| djinn_part_close(c),
+                .av => |c| if (config.av) djinn_av_part_close(c) else unreachable,
+            }
         }
     };
 };

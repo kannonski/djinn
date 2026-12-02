@@ -1,6 +1,6 @@
 //! FFmpeg's libraries for the bundle, as configure would build them (its
 //! output is in ffmpeg/, the sources it picks in ffmpeg_sources.zig), and
-//! av.c, djinn's way into them.
+//! av.c, djinn's way into them (av_aac.c into the AAC decoder's state).
 
 const std = @import("std");
 const sources = @import("ffmpeg_sources.zig");
@@ -30,5 +30,6 @@ pub fn library(b: *std.Build, target: std.Build.ResolvedTarget, dep: *std.Build.
         mod.addCSourceFiles(.{ .root = dep.path(""), .files = s.items, .flags = &defines });
     }
     mod.addCSourceFile(.{ .file = b.path("zig/av.c"), .flags = &.{"-std=c17"} });
+    mod.addCSourceFile(.{ .file = b.path("zig/av_aac.c"), .flags = &c_flags });
     return b.addLibrary(.{ .name = "ffmpeg", .root_module = mod, .linkage = .static });
 }
