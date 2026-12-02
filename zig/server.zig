@@ -7,10 +7,20 @@
 //!   GET  /api/status    one state message
 //!   GET  /api/devices   output devices and the open one
 //!   POST /api/device    {"device": name} → switch output
-//!   GET  /api/library   the library: cursor, and each track's name, bpm, key, styles
-//!   POST /api/library?i=N[&deck=a|b]  → cursor to N, loaded onto the deck
-//!   POST /api/library/view  "3,1,2": the rows a page shows, which the browse knobs walk
-//!   GET  /api/library/like?i=N  how alike each track sounds to track N, -1 to 1 (null: not known yet)
+//!   GET  /api/library?q=&sort=&desc=&from=&n=[&list=ID]  rows of the library (or of
+//!                       a list) filtered and sorted, which the browse knobs then walk
+//!                       (Library.window)
+//!   POST /api/library?i=ID[&deck=a|b]  → cursor to track ID, loaded onto the deck
+//!   GET  /api/library/alike?i=ID&bpm=&key=8A[&not=ID]  the tracks that sound most
+//!                       like ID and mix with it (Library.alike)
+//!   GET  /api/journey?i=ID[&n=5][&energy=up|keep|down][&tempo=…][&key=mix|up]
+//!                       [&style=stay|drift|jump][&fresh=new|known][&era=up|keep|down]
+//!                       [&from=artist|label][&vocals=vocal|inst][&tone=up|keep|down]
+//!                       [&dance=…][&mood=happy|sad|aggressive|relaxed|party][&not=ID,…]  the tracks
+//!                       to go to from ID on that course, the decks' and tonight's
+//!                       aside (Library.journey)
+//!   GET  /api/lists     gigs, crates and histories (Lists.json)
+//!   POST /api/lists     {"op": new|rename|delete|add|remove, "list", "kind", "name", "track"}
 //!   GET  /*             the web app, embedded at build time
 
 const std = @import("std");
@@ -19,6 +29,8 @@ const output = @import("output.zig");
 const stemcache = @import("stemcache.zig");
 const beatcache = @import("beatcache.zig");
 const Library = @import("library.zig").Library;
+const lib_none = @import("library.zig").none;
+const Lists = @import("lists.zig").Lists;
 const web_files = @import("web").files;
 const Io = std.Io;
 const http = std.http;
@@ -53,6 +65,11 @@ pub const Server = struct {
     split: [2]Split = @splat(.{}),
     /// What a controller browses, if any.
     library: ?*Library = null,
+    /// The library track each deck holds, if it holds one.
+    lib_ids: [2]std.atomic.Value(u32) = @splat(.init(lib_none)),
+    /// Loads onto each deck so far.
+    loads: [2]std.atomic.Value(u32) = @splat(.init(0)),
+    lists: ?*Lists = null,
 
     const Kept = struct { id: u64, saved: djinn.marks.Saved };
     const Split = struct { id: u64 = 0, state: enum { none, splitting, ready, failed, unavailable } = .none };
@@ -106,6 +123,7 @@ pub const Server = struct {
     pub fn serve(s: *Server, address: Io.net.IpAddress) !void {
         if (s.marks_dir != null) s.tasks.concurrent(s.io, keepMarks, .{s}) catch log.warn("marks are not kept: no thread", .{});
         s.tasks.concurrent(s.io, freeRetired, .{s}) catch log.warn("replaced tracks are freed only on the next command: no thread", .{});
+        if (s.lists != null) s.tasks.concurrent(s.io, keepHistory, .{s}) catch log.warn("no history: no thread", .{});
         var listener = try address.listen(s.io, .{ .reuse_address = true });
         defer listener.deinit(s.io);
         while (true) {
@@ -146,10 +164,12 @@ pub const Server = struct {
         if (get and eql(path, "/api/status")) return s.status(req);
         if (get and eql(path, "/api/devices")) return s.devices(req);
         if (post and eql(path, "/api/device")) return s.setDevice(req);
-        if (get and eql(path, "/api/library")) return s.libraryList(req);
+        if (get and eql(path, "/api/library")) return s.libraryWindow(req, target[path.len..]);
         if (post and eql(path, "/api/library")) return s.libraryPick(req, target[path.len..]);
-        if (post and eql(path, "/api/library/view")) return s.libraryView(req);
-        if (get and eql(path, "/api/library/like")) return s.libraryLike(req, target[path.len..]);
+        if (get and eql(path, "/api/library/alike")) return s.libraryAlike(req, target[path.len..]);
+        if (get and eql(path, "/api/journey")) return s.journey(req, target[path.len..]);
+        if (get and eql(path, "/api/lists")) return s.listsGet(req);
+        if (post and eql(path, "/api/lists")) return s.listsChange(req);
         if (get and std.mem.startsWith(u8, path, "/track/")) return s.track(req, deckOf(path["/track/".len..]) orelse return badDeck(req));
         if (post and std.mem.startsWith(u8, path, "/upload/")) return s.upload(req, deckOf(path["/upload/".len..]) orelse return badDeck(req));
         if (get or req.head.method == .HEAD) return s.file(req, if (path.len <= 1) "index.html" else path[1..]);
@@ -279,6 +299,8 @@ pub const Server = struct {
         var decoded = djinn.decode.file(s.gpa, s.io, path) catch |err| return log.err("{s}: {t}", .{ path, err });
         defer decoded.deinit(s.gpa);
         _ = s.load(d, decoded, std.fs.path.basename(path)) catch |err| return log.err("{s}: {t}", .{ path, err });
+        s.lib_ids[d].store(if (s.library) |l| l.find(path) orelse lib_none else lib_none, .monotonic);
+        _ = s.loads[d].fetchAdd(1, .monotonic);
     }
 
     /// Builds the track at the engine's rate and loads it, rebuilding if the
@@ -412,6 +434,25 @@ pub const Server = struct {
         }
     }
 
+    /// A library track a deck plays for a minute goes into the history.
+    fn keepHistory(s: *Server) void {
+        const lists = s.lists.?;
+        var heard: [2]struct { n: u32 = 0, secs: u32 = 0 } = @splat(.{});
+        while (true) {
+            s.io.sleep(.fromMilliseconds(1000), .awake) catch return;
+            for (&heard, 0..) |*h, d| {
+                const n = s.loads[d].load(.monotonic);
+                if (n != h.n) h.* = .{ .n = n };
+                const id = s.lib_ids[d].load(.monotonic);
+                if (id == lib_none or !s.engine.decks[d].playing.load(.monotonic)) continue;
+                h.secs += 1;
+                if (h.secs != 60) continue;
+                const now = Io.Clock.real.now(s.io);
+                lists.played(id, @intCast(@divFloor(now.nanoseconds, std.time.ns_per_s)));
+            }
+        }
+    }
+
     fn keepMarks(s: *Server) void {
         while (true) {
             s.io.sleep(.fromMilliseconds(500), .awake) catch return;
@@ -535,11 +576,44 @@ pub const Server = struct {
             .quantize = e.quantize.load(.monotonic),
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
             .decks = .{ .a = decks[0], .b = decks[1] },
-            .library = if (s.library) |l| @as(?LibraryMsg, .{ .cursor = l.cursor.load(.monotonic), .analysed = l.analysed.load(.monotonic), .styled = l.styled.load(.monotonic), .embedded = l.embedded.load(.monotonic) }) else null,
+            .library = if (s.library) |l| @as(?LibraryMsg, .{
+                .cursor = opt(l.cursor.load(.monotonic)),
+                .row = opt(l.cursor_row.load(.monotonic)),
+                .count = l.view_count.load(.monotonic),
+                .total = l.total.load(.monotonic),
+                .analysed = l.analysed.load(.monotonic),
+                .styled = l.styled.load(.monotonic),
+                .embedded = l.embedded.load(.monotonic),
+                .missing = l.missing.load(.monotonic),
+                .scanning = l.scanning.load(.monotonic),
+                .gen = l.gen.load(.monotonic),
+                .decks = .{ opt(s.lib_ids[0].load(.monotonic)), opt(s.lib_ids[1].load(.monotonic)) },
+                .lists = if (s.lists) |ls| ls.gen.load(.monotonic) else 0,
+            }) else null,
         });
     }
 
-    const LibraryMsg = struct { cursor: usize, analysed: usize, styled: usize, embedded: usize };
+    /// The cursor's track and its row in the view the knobs walk; `count`
+    /// rows in it; `gen` changes with anything a row shows, `lists` with
+    /// any list.
+    const LibraryMsg = struct {
+        cursor: ?u32,
+        row: ?u32,
+        count: u32,
+        total: u32,
+        analysed: u32,
+        styled: u32,
+        embedded: u32,
+        missing: u32,
+        scanning: bool,
+        gen: u64,
+        decks: [2]?u32,
+        lists: u64,
+    };
+
+    fn opt(id: u32) ?u32 {
+        return if (id == lib_none) null else id;
+    }
 
     fn markSecs(t: ?*const djinn.engine.Track, mark: ?*const std.atomic.Value(u64)) ?f32 {
         const v = (mark orelse return null).load(.monotonic);
@@ -556,74 +630,140 @@ pub const Server = struct {
 
     // Library
 
-    fn libraryList(s: *Server, req: *Request) !void {
+    fn libraryWindow(s: *Server, req: *Request, query: []const u8) !void {
         const lib = s.library orelse return text(req, .not_found, "no library");
+        var q_buf: [1024]u8 = undefined;
+        const raw = queryParam(query, "q") orelse "";
+        if (raw.len > q_buf.len) return text(req, .bad_request, "q too long");
+        @memcpy(q_buf[0..raw.len], raw);
+        const q = std.Uri.percentDecodeInPlace(q_buf[0..raw.len]);
+        const sort = std.meta.stringToEnum(Library.Sort, queryParam(query, "sort") orelse "i") orelse return text(req, .bad_request, "sort?");
+        const desc = eql(queryParam(query, "desc") orelse "0", "1");
+        const from = std.fmt.parseInt(usize, queryParam(query, "from") orelse "0", 10) catch return text(req, .bad_request, "from?");
+        const n = std.fmt.parseInt(usize, queryParam(query, "n") orelse "100", 10) catch return text(req, .bad_request, "n?");
+        var members: std.ArrayList(u32) = .empty;
+        defer members.deinit(s.gpa);
+        const scope: ?Library.Scope = if (queryParam(query, "list")) |x| blk: {
+            const lists = s.lists orelse return text(req, .not_found, "no lists");
+            const id = std.fmt.parseInt(u32, x, 10) catch return text(req, .bad_request, "list?");
+            const key = try lists.members(id, s.gpa, &members) orelse return text(req, .not_found, "no such list");
+            break :blk .{ .key = key, .ids = members.items };
+        } else null;
         var out: Io.Writer.Allocating = .init(s.gpa);
         defer out.deinit();
-        var js: std.json.Stringify = .{ .writer = &out.writer };
-        try js.beginObject();
-        try js.objectField("cursor");
-        try js.write(lib.cursor.load(.monotonic));
-        try js.objectField("analysed");
-        try js.write(lib.analysed.load(.monotonic));
-        try js.objectField("styled");
-        try js.write(lib.styled.load(.monotonic));
-        try js.objectField("tracks");
-        try js.beginArray();
-        for (lib.meta, 0..) |*m, i| {
-            const ready = m.ready.load(.acquire);
-            try js.beginArray();
-            try js.write(lib.name(i));
-            try js.print("{d:.1}", .{if (ready) m.bpm else 0});
-            try js.write(if (ready) Library.trim(&m.camelot) else "");
-            try js.write(if (ready) Library.trim(&m.key) else "");
-            try js.write(m.styles() orelse "");
-            try js.endArray();
-        }
-        try js.endArray();
-        try js.endObject();
+        try lib.window(&out.writer, q, sort, desc, scope, from, @min(n, 1000), &.{ s.lib_ids[0].load(.monotonic), s.lib_ids[1].load(.monotonic) });
         try respondJson(req, out.written());
+    }
+
+    fn listsGet(s: *Server, req: *Request) !void {
+        const lists = s.lists orelse return text(req, .not_found, "no lists");
+        var out: Io.Writer.Allocating = .init(s.gpa);
+        defer out.deinit();
+        try lists.json(&out.writer);
+        try respondJson(req, out.written());
+    }
+
+    fn listsChange(s: *Server, req: *Request) !void {
+        const lists = s.lists orelse return text(req, .not_found, "no lists");
+        var buf: [1024]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        var body_buf: [1024]u8 = undefined;
+        var body: Io.Writer = .fixed(&body_buf);
+        _ = r.streamRemaining(&body) catch return text(req, .payload_too_large, "body too large");
+        var fba_buf: [4096]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
+        const c = std.json.parseFromSliceLeaky(struct {
+            op: enum { new, rename, delete, add, remove },
+            list: ?u32 = null,
+            kind: ?@import("lists.zig").Kind = null,
+            name: ?[]const u8 = null,
+            track: ?u32 = null,
+        }, fba.allocator(), body.buffered(), .{ .ignore_unknown_fields = true }) catch return text(req, .bad_request, "bad change");
+        const missing = "list, kind, name or track missing";
+        const list = c.list orelse if (c.op == .new) 0 else return text(req, .bad_request, missing);
+        switch (c.op) {
+            .new => {
+                const id = lists.create(c.kind orelse return text(req, .bad_request, missing), c.name orelse "") catch |err| return listError(req, err);
+                var b: [32]u8 = undefined;
+                return respondJson(req, try std.fmt.bufPrint(&b, "{{\"id\":{d}}}", .{id}));
+            },
+            .rename => lists.rename(list, c.name orelse "") catch |err| return listError(req, err),
+            .delete => lists.remove(list) catch |err| return listError(req, err),
+            .add => if (!(lists.add(list, c.track orelse return text(req, .bad_request, missing)) catch |err| return listError(req, err)))
+                return text(req, .conflict, "already there"),
+            .remove => lists.drop(list, c.track orelse return text(req, .bad_request, missing)) catch |err| return listError(req, err),
+        }
+        try text(req, .ok, "ok");
+    }
+
+    fn listError(req: *Request, err: anyerror) !void {
+        return text(req, .bad_request, switch (err) {
+            error.EmptyName => "a name, please",
+            error.ReadOnly => "another djinn keeps the lists",
+            error.HistoryIsKept => "the history is what played",
+            error.NoSuchList => "no such list",
+            error.NoSuchTrack => "no such track",
+            else => @errorName(err),
+        });
     }
 
     fn libraryPick(s: *Server, req: *Request, query: []const u8) !void {
         const lib = s.library orelse return text(req, .not_found, "no library");
-        const i = std.fmt.parseInt(usize, queryParam(query, "i") orelse return text(req, .bad_request, "i?"), 10) catch return text(req, .bad_request, "i?");
-        if (i >= lib.paths.len) return text(req, .bad_request, "no such track");
-        lib.cursor.store(i, .monotonic);
+        const i = std.fmt.parseInt(u32, queryParam(query, "i") orelse return text(req, .bad_request, "i?"), 10) catch return text(req, .bad_request, "i?");
+        if (i >= lib.len()) return text(req, .bad_request, "no such track");
+        lib.pick(i);
         if (queryParam(query, "deck")) |name| {
             const d = deckOf(name) orelse return badDeck(req);
             if (s.engine.decks[d].playing.load(.monotonic)) return text(req, .conflict, "deck is playing: stop it to load");
             log.info("deck {c} ← {s}", .{ @as(u8, 'a') + d, lib.name(i) });
-            s.loadFile(d, lib.paths[i]);
+            s.loadFile(d, lib.path(i));
         }
         try text(req, .ok, "ok");
     }
 
-    fn libraryLike(s: *Server, req: *Request, query: []const u8) !void {
+    fn journey(s: *Server, req: *Request, query: []const u8) !void {
         const lib = s.library orelse return text(req, .not_found, "no library");
-        const i = std.fmt.parseInt(usize, queryParam(query, "i") orelse return text(req, .bad_request, "i?"), 10) catch return text(req, .bad_request, "i?");
-        if (i >= lib.paths.len) return text(req, .bad_request, "no such track");
-        const like = try lib.like(s.gpa, i) orelse return text(req, .not_found, "not classified yet");
-        defer s.gpa.free(like);
+        const i = std.fmt.parseInt(u32, queryParam(query, "i") orelse return text(req, .bad_request, "i?"), 10) catch return text(req, .bad_request, "i?");
+        if (i >= lib.len()) return text(req, .bad_request, "no such track");
+        const n = std.fmt.parseInt(usize, queryParam(query, "n") orelse "5", 10) catch return text(req, .bad_request, "n?");
+        var course: Library.Course = .{};
+        inline for (.{ "energy", "tempo", "key", "style", "fresh", "era", "from", "vocals", "tone", "dance", "mood" }) |name| if (queryParam(query, name)) |v| {
+            @field(course, name) = std.meta.stringToEnum(@TypeOf(@field(course, name)), v) orelse return text(req, .bad_request, name ++ "?");
+        };
+        var played: std.ArrayList(u32) = .empty;
+        defer played.deinit(s.gpa);
+        var not: std.ArrayList(u32) = .empty;
+        defer not.deinit(s.gpa);
+        for (&s.lib_ids) |*x| {
+            const id = x.load(.monotonic);
+            if (id != lib_none) try not.append(s.gpa, id);
+        }
+        if (s.lists) |ls| {
+            const now = Io.Clock.real.now(s.io);
+            try ls.tonight(@intCast(@divFloor(now.nanoseconds, std.time.ns_per_s)), s.gpa, &not);
+            if (course.fresh != .any) try ls.everPlayed(s.gpa, &played);
+        }
+        course.played = played.items;
+        if (queryParam(query, "not")) |x| {
+            var it = std.mem.tokenizeScalar(u8, x, ',');
+            while (it.next()) |v| try not.append(s.gpa, std.fmt.parseInt(u32, v, 10) catch continue);
+        }
         var out: Io.Writer.Allocating = .init(s.gpa);
         defer out.deinit();
-        try out.writer.print("{{\"i\":{d},\"like\":[", .{i});
-        for (like, 0..) |x, j| {
-            if (j > 0) try out.writer.writeByte(',');
-            if (std.math.isNan(x)) try out.writer.writeAll("null") else try out.writer.print("{d:.3}", .{x});
-        }
-        try out.writer.writeAll("]}");
+        try lib.journey(&out.writer, i, course, not.items, std.math.clamp(n, 1, 12));
         try respondJson(req, out.written());
     }
 
-    fn libraryView(s: *Server, req: *Request) !void {
+    fn libraryAlike(s: *Server, req: *Request, query: []const u8) !void {
         const lib = s.library orelse return text(req, .not_found, "no library");
-        var buf: [1024]u8 = undefined;
-        const r = try req.readerExpectContinue(&buf);
-        const body = r.allocRemaining(s.gpa, .limited(16 << 20)) catch return text(req, .payload_too_large, "body too large");
-        defer s.gpa.free(body);
-        lib.setView(s.io, body) catch |err| return text(req, .bad_request, @errorName(err));
-        try text(req, .ok, "ok");
+        const i = std.fmt.parseInt(u32, queryParam(query, "i") orelse return text(req, .bad_request, "i?"), 10) catch return text(req, .bad_request, "i?");
+        const bpm = std.fmt.parseFloat(f32, queryParam(query, "bpm") orelse return text(req, .bad_request, "bpm?")) catch return text(req, .bad_request, "bpm?");
+        const key = @import("library.zig").camelotCode(queryParam(query, "key") orelse "");
+        const not = if (queryParam(query, "not")) |x| std.fmt.parseInt(u32, x, 10) catch lib_none else lib_none;
+        var out: Io.Writer.Allocating = .init(s.gpa);
+        defer out.deinit();
+        try lib.alike(&out.writer, i, bpm, key, not, 5);
+        try respondJson(req, out.written());
     }
 
     // Tracks
@@ -675,6 +815,8 @@ pub const Server = struct {
         defer json.deinit();
         {
             const t = try s.load(d, decoded, part.name);
+            s.lib_ids[d].store(lib_none, .monotonic);
+            _ = s.loads[d].fetchAdd(1, .monotonic);
             s.engine.lock.lockUncancelable(s.io);
             defer s.engine.lock.unlock(s.io);
             // Another upload may have replaced it already.

@@ -23,6 +23,18 @@ pub const KeyResult = struct {
 
 pub const WavePoint = struct { min: f32, max: f32, rms: f32 };
 
+/// What energy is made of, over the whole track, loudness aside (DJs match
+/// gains): the recipe of the DJ-mix study (zig/README.md, Journey).
+pub const Energy = struct {
+    /// Mean onset strength: how busy.
+    flux: f32 = 0,
+    /// Mean rise of the bands below 150 Hz: kick drive.
+    kick: f32 = 0,
+    /// Shares of the power below 150 Hz and above 4 kHz.
+    low: f32 = 0,
+    high: f32 = 0,
+};
+
 pub const Analysis = struct {
     sample_rate: u32,
     duration_secs: f32,
@@ -39,6 +51,7 @@ pub const Analysis = struct {
     loudness_dbfs: f32,
     peak_dbfs: f32,
     waveform: []WavePoint,
+    energy: Energy = .{},
 
     pub fn deinit(a: *Analysis, gpa: Allocator) void {
         gpa.free(a.beats);
@@ -215,6 +228,7 @@ pub fn analyzeMono(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32, 
     const waveform = try waveformPeaks(gpa, mono, opts.waveform_buckets);
 
     return .{
+        .energy = on.energy,
         .sample_rate = sample_rate,
         .duration_secs = duration_secs,
         .bpm = grid.bpm,
@@ -226,6 +240,14 @@ pub fn analyzeMono(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32, 
         .peak_dbfs = loud[1],
         .waveform = waveform,
     };
+}
+
+/// Only the energy, without tempo or key.
+pub fn energyOf(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32) !Energy {
+    const on = try onsetEnvelope(gpa, io, mono, @floatFromInt(sample_rate));
+    gpa.free(on.env);
+    gpa.free(on.body);
+    return on.energy;
 }
 
 fn hann(gpa: Allocator, n: usize) ![]f32 {
@@ -247,6 +269,14 @@ const Onsets = struct {
     rate: f64,
     /// Time of frame 0, s.
     t0: f64,
+    energy: Energy = .{},
+};
+
+/// A part's sums towards `Energy`.
+const EnergySums = struct {
+    power: [max_bands]f64 = @splat(0),
+    flux: f64 = 0,
+    kick: f64 = 0,
 };
 
 const onset_fft = 1024;
@@ -258,8 +288,11 @@ const Bands = struct {
     /// Band b sums bins first[b] until first[b + 1].
     first: [max_bands + 1]u16 = undefined,
     n: usize = 0,
-    /// The first `body` bands lie below 2.5 kHz.
+    /// The first `body` bands lie below 2.5 kHz, the first `low` below
+    /// 150 Hz; from `high` on, above 4 kHz.
     body: usize = 0,
+    low: usize = 0,
+    high: usize = max_bands,
 
     fn init(sr: f32) Bands {
         var bs: Bands = .{};
@@ -273,6 +306,8 @@ const Bands = struct {
                 bs.first[bs.n] = @intCast(k);
                 bs.n += 1;
                 if (f < 2500) bs.body = bs.n;
+                if (f < 150) bs.low = bs.n;
+                if (f > 4000 and bs.high == max_bands) bs.high = bs.n - 1;
                 last = b;
             }
             bs.first[bs.n] = @intCast(k + 1);
@@ -302,47 +337,84 @@ fn onsetEnvelope(gpa: Allocator, io: Io, mono: []const f32, sr: f32) !Onsets {
     var made: usize = 0;
     defer for (plans[0..made]) |*p| p.deinit(gpa);
     while (made < parts) : (made += 1) plans[made] = try fft.Real.init(gpa, onset_fft);
+    var sums: [4]EnergySums = @splat(.{});
     {
         var g: Io.Group = .init;
         defer g.cancel(io);
-        for (plans[0..parts], 0..) |*p, i| g.async(io, onsetPart, .{ p, window, mono, &bands, env, body, frames * i / parts, frames * (i + 1) / parts });
+        for (plans[0..parts], sums[0..parts], 0..) |*p, *e, i| g.async(io, onsetPart, .{ p, window, mono, &bands, env, body, e, frames * i / parts, frames * (i + 1) / parts });
         try g.await(io);
     }
     env[0] = 0;
     body[0] = 0;
+    var all: EnergySums = .{};
+    for (sums[0..parts]) |e| {
+        for (&all.power, e.power) |*a, b| a.* += b;
+        all.flux += e.flux;
+        all.kick += e.kick;
+    }
+    var total: f64 = 0;
+    for (all.power[0..bands.n]) |v| total += v;
+    var low: f64 = 0;
+    for (all.power[0..bands.low]) |v| low += v;
+    var high: f64 = 0;
+    if (bands.high < bands.n) for (all.power[bands.high..bands.n]) |v| {
+        high += v;
+    };
+    const nf: f64 = @floatFromInt(frames);
+    const energy: Energy = .{
+        .flux = @floatCast(all.flux / nf),
+        .kick = @floatCast(all.kick / nf),
+        .low = @floatCast(if (total > 0) low / total else 0),
+        .high = @floatCast(if (total > 0) high / total else 0),
+    };
     removeMean(env);
     removeMean(body);
-    return .{ .env = env, .body = body, .rate = rate, .t0 = t0 };
+    return .{ .env = env, .body = body, .rate = rate, .t0 = t0, .energy = energy };
 }
 
 /// Frames lo..hi of the onset envelopes.
-fn onsetPart(plan: *fft.Real, window: []const f32, mono: []const f32, bands: *const Bands, env: []f32, body: []f32, lo: usize, hi: usize) void {
+fn onsetPart(plan: *fft.Real, window: []const f32, mono: []const f32, bands: *const Bands, env: []f32, body: []f32, sums: *EnergySums, lo: usize, hi: usize) void {
     const V = @Vector(max_bands, f32);
     var pw: [onset_fft / 2 + 1]f32 = undefined;
-    var prev: V = if (lo == 0) @splat(0) else bandLog(plan, window, mono[(lo - 1) * onset_hop ..][0..onset_fft], bands, &pw);
-    const below_body = std.simd.iota(u32, max_bands) < @as(@Vector(max_bands, u32), @splat(@intCast(bands.body)));
+    var lin: V = undefined;
+    var prev: V = if (lo == 0) @splat(0) else bandLog(plan, window, mono[(lo - 1) * onset_hop ..][0..onset_fft], bands, &pw, &lin);
+    const iota = std.simd.iota(u32, max_bands);
+    const below_body = iota < @as(@Vector(max_bands, u32), @splat(@intCast(bands.body)));
+    const below_low = iota < @as(@Vector(max_bands, u32), @splat(@intCast(bands.low)));
+    var power: V = @splat(0);
+    var flux: f64 = 0;
+    var kick: f64 = 0;
     for (lo..hi) |i| {
-        const cur = bandLog(plan, window, mono[i * onset_hop ..][0..onset_fft], bands, &pw);
+        const cur = bandLog(plan, window, mono[i * onset_hop ..][0..onset_fft], bands, &pw, &lin);
         const rise = @max(cur - prev, @as(V, @splat(0)));
         env[i] = @reduce(.Add, rise);
         body[i] = @reduce(.Add, @select(f32, below_body, rise, @as(V, @splat(0))));
+        if (i > 0) {
+            flux += env[i];
+            kick += @reduce(.Add, @select(f32, below_low, rise, @as(V, @splat(0))));
+        }
+        power += lin;
         prev = cur;
     }
+    for (&sums.power, @as([max_bands]f32, power)) |*a, b| a.* += b;
+    sums.flux += flux;
+    sums.kick += kick;
 }
 
 /// log2(1 + g·E) of each band's energy E; unused bands are 0. The knee g
 /// sits 70 dB below a full-scale sine (|X| = n/4).
-fn bandLog(plan: *fft.Real, window: []const f32, frame: []const f32, bands: *const Bands, pw: *[onset_fft / 2 + 1]f32) @Vector(max_bands, f32) {
+/// With each band's linear power in `lin`.
+fn bandLog(plan: *fft.Real, window: []const f32, frame: []const f32, bands: *const Bands, pw: *[onset_fft / 2 + 1]f32, lin: *@Vector(max_bands, f32)) @Vector(max_bands, f32) {
     const g: f32 = 1e7 / @as(f32, (onset_fft / 4) * (onset_fft / 4));
     plan.power(frame, window, pw);
-    var e: [max_bands]f32 = @splat(0);
-    for (e[0..bands.n], bands.first[0..bands.n], bands.first[1 .. bands.n + 1]) |*o, a, b| {
+    var p: [max_bands]f32 = @splat(0);
+    for (p[0..bands.n], bands.first[0..bands.n], bands.first[1 .. bands.n + 1]) |*o, a, b| {
         var acc: f32 = 0;
         for (pw[a..b]) |v| acc += v;
-        o.* = 1 + g * acc;
+        o.* = acc;
     }
-    for (e[bands.n..]) |*o| o.* = 1;
-    return fastLog2(@as(@Vector(max_bands, f32), e));
+    lin.* = p;
+    return fastLog2(@as(@Vector(max_bands, f32), @splat(1)) + @as(@Vector(max_bands, f32), @splat(g)) * lin.*);
 }
 
 /// log2 for x ≥ 1, to about 1e-4.

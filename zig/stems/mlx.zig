@@ -70,6 +70,8 @@ extern fn mlx_fast_scaled_dot_product_attention(r: *Array, q: Array, k: Array, v
 extern fn mlx_fft_rfft(r: *Array, a: Array, n: c_int, axis: c_int, norm: c_int, s: Stream) c_int;
 extern fn mlx_fft_irfft(r: *Array, a: Array, n: c_int, axis: c_int, norm: c_int, s: Stream) c_int;
 extern fn mlx_matmul(r: *Array, a: Array, b: Array, s: Stream) c_int;
+extern fn mlx_maximum(r: *Array, a: Array, b: Array, s: Stream) c_int;
+extern fn mlx_softmax_axis(r: *Array, a: Array, axis: c_int, precise: bool, s: Stream) c_int;
 extern fn mlx_sqrt(r: *Array, a: Array, s: Stream) c_int;
 extern fn mlx_log1p(r: *Array, a: Array, s: Stream) c_int;
 extern fn mlx_broadcast_to(r: *Array, a: Array, shape: [*]const c_int, n: usize, s: Stream) c_int;
@@ -333,6 +335,10 @@ pub const Ctx = struct {
     pub fn conv2d(ctx: *Ctx, x: Array, w: Array, stride: [2]c_int, pad: [2]c_int) Error!Array {
         return ctx.op(mlx_conv2d, .{ x, w, stride[0], stride[1], pad[0], pad[1], @as(c_int, 1), @as(c_int, 1), @as(c_int, 1) });
     }
+    /// Grouped and dilated: `w` is (O, kh, kw, I / groups).
+    pub fn conv2dGroups(ctx: *Ctx, x: Array, w: Array, stride: [2]c_int, pad: [2]c_int, dil: [2]c_int, groups: c_int) Error!Array {
+        return ctx.op(mlx_conv2d, .{ x, w, stride[0], stride[1], pad[0], pad[1], dil[0], dil[1], groups });
+    }
     /// c + a @ b
     pub fn addmm(ctx: *Ctx, c: Array, a: Array, b: Array) Error!Array {
         return ctx.op(mlx_addmm, .{ c, a, b, @as(f32, 1), @as(f32, 1) });
@@ -351,6 +357,12 @@ pub const Ctx = struct {
     }
     pub fn matmul(ctx: *Ctx, a: Array, b: Array) Error!Array {
         return ctx.op(mlx_matmul, .{ a, b });
+    }
+    pub fn maximum(ctx: *Ctx, a: Array, b: Array) Error!Array {
+        return ctx.op(mlx_maximum, .{ a, b });
+    }
+    pub fn softmax(ctx: *Ctx, a: Array, axis: c_int) Error!Array {
+        return ctx.op(mlx_softmax_axis, .{ a, axis, true });
     }
     pub fn sqrt(ctx: *Ctx, a: Array) Error!Array {
         return ctx.op(mlx_sqrt, .{a});

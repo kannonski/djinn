@@ -179,7 +179,7 @@ Zig's own math and the changes above, so outputs differ in the last bits
   take). Loads take as long, analyses agree. The tracks the audio thread
   lets go of are freed within 250 ms; they waited for the engine's next
   command, 330 MB of them after a run of loads. The library's analysis mixes each track down in place and
-  hands back the rest before analysing it: peak 1.4 GB, 2 tracks at a time.
+  hands back the rest before analysing it: peak 0.95 GB, 6 tracks at a time.
 
 Not ported yet: mDNS (the host prints `<hostname>.local`, which macOS and
 Avahi already answer), WASM build.
@@ -187,23 +187,132 @@ Avahi already answer), WASM build.
 ## Library
 
 The host lists the audio files under `--library DIR` (default `~/Music`) and
-works out each one's tempo and key in the background, two at a time, keeping
-them in `~/.cache/djinn/library.tsv`: 314 tracks took about 80 s, later starts
-read the file. Meanwhile djinn-styles (below) gives each its styles, kept in
-`~/.cache/djinn/styles.tsv`. The web page shows the list under the two decks
-(its mixer is hidden for now): filter by words, a Camelot key such as `8a` or
-a style, sort by a column, click a row to select it or A/B to load it
-(refused while that deck plays). Against the deck playing, a tempo within 3%
-shows green and within 8% yellow, half and double time included, and a
-compatible key green. Up to three style chips a track, scored 0.2 or more,
-solid from 0.6, lighter from 0.4, outlined below; green when the deck playing
-has that style too; a click on one lists that style's tracks. The list's tempo
-is the analysis'; a loaded deck's comes from djinn-beats and can differ by a
-few tenths. Under each deck, up to five tracks that sound most like its
-track and mix with it (tempo within 8%, a compatible key), with how alike
-they sound in bars; a click loads one on the other deck. `GET /api/library`,
-`POST /api/library?i=N[&deck=a|b]`, `POST /api/library/view` with the rows
-the page shows, in its order, and `GET /api/library/like?i=N`.
+works out each one's tempo and key in the background, and djinn-styles
+(below) its styles and sound. The web page shows the list under the two decks
+(its mixer is hidden for now): filter by words (of the file's path under the
+folder, case and accents aside), a Camelot key such as `8a` or a style, sort
+by a column, click a row to select it, A/B or drag it onto a deck to load it
+(refused while that deck plays). Against the deck playing, a tempo within 3% shows green and
+within 8% yellow, half and double time included, and a compatible key green.
+Up to three style chips a track, scored 0.2 or more, solid from 0.6, lighter
+from 0.4, outlined below; green when the deck playing has that style too; a
+click on one lists that style's tracks. The list's tempo is the analysis'; a
+loaded deck's comes from djinn-beats and can differ by a few tenths. Under
+each deck, up to five tracks that sound most like its track and mix with it
+(tempo within 8%, a compatible key), with how alike they sound in bars; a
+click loads one on the other deck.
+
+Left of the list, a tree (`zig/lists.zig`, a strip above it on a phone):
+the whole library; the history, a list per night of the tracks a deck played
+for a minute or more (a new night after six hours without one); gigs and
+crates, made with "+ gig" / "+ crate", renamed with a double click, deleted
+with × twice. Clicking one lists its tracks, numbered in its order, with the
+same filters and sorts; dragging a row onto one adds it, × on a row takes it
+out. A mouse drags at once; a finger holds still a third of a second first.
+They are kept by path in `~/.cache/djinn/lists.tsv`, rewritten on each change.
+
+Made for hundreds of thousands of tracks (`zig/library.zig`):
+
+- What is learnt is appended to `~/.cache/djinn/library.journal`, a line a
+  fact (a track, its tempo and key, its styles), and each embedding written
+  to `library.f16` at its track's offset. A start reads the journal and
+  serves at once, then walks the folder in the background: new files join,
+  those not found are hidden as missing and keep what was learnt. The first
+  start imports `library.tsv` and `styles.tsv` from before. A second djinn on
+  the same cache only reads it.
+- Up to six analyses at a time (half the cores), two while a deck plays;
+  the rows a page shows go first. On an M5 Pro, 314 tracks in 60 s (0.95 GB
+  at the peak); styles take about 0.6 s a track on the GPU, and a second
+  djinn-styles at once gains nothing. A first pass over 300 000 tracks:
+  some 16 h for tempo and key, 2 days for styles.
+- The engine filters and sorts; the page holds only the rows it shows,
+  fetched as it scrolls. On 300 000 generated tracks (empty files, made-up
+  analyses and embeddings): ready in 0.2 s, then a 1 s walk; 100 MB resident;
+  a filter 3 to 35 ms, a new sort 10 to 15 ms, a window of rows under 1 ms,
+  sounds-like 21 ms. Before: 2.2 s to start, 19.5 MB of JSON each time the
+  analysis moved on, a page frozen for over 90 s, and the embeddings alone
+  would have taken 1.4 GB of memory.
+
+`GET /api/library?q=&sort=i|name|bpm|key|style&desc=0|1&from=&n=[&list=ID]`
+answers `{count, from, rows: [[id, number, name, bpm, camelot, key, styles], …],
+decks}` and makes that view the one the browse knobs walk;
+`POST /api/library?i=ID[&deck=a|b]`;
+`GET /api/library/alike?i=ID&bpm=&key=8A[&not=ID]`;
+`GET /api/lists` answers `{gen, keeps, lists: [{id, kind, name, n, first}, …]}`;
+`POST /api/lists` takes `{"op": "new", "kind": "gig"|"crate", "name"}`,
+`{"op": "rename", "list", "name"}`, `{"op": "delete", "list"}` or
+`{"op": "add"|"remove", "list", "track"}`.
+
+## Journey
+
+"⇢ Journey" at the top of the tree swaps the list for the tracks to go to
+next: the track playing on the left (or, with none playing, a loaded one or
+the selected row), its picks fanned out on the right, and a course bar on top
+that steers them: energy and tempo up, the same or down; key a Camelot
+neighbour, one step up or any; style the same, a close other one ("drift") or
+a far one ("jump"); fresh (never in a history) or known; era older, the same
+(within 3 years) or newer; the same artist or label; vocal or instrumental;
+tone darker, the same or brighter; danceability up, the same or down; a mood
+(happy, sad, hard, chill, party); 5, 8 or 12 picks. Tapping the selected one
+of a group without "any" frees it. Clicking a pick goes
+on from it, the way so far as a trail above (click back along it); A/B or a
+drag loads one. The course and the mode are remembered by the browser.
+
+Picks are within 8% of the tempo (half and double time too), never on a deck,
+in tonight's history or already on the trail. Those that keep to all of the
+course come first, then those missing one part of it, and so on, shown faded
+with what they miss ("≠ key"); among them, those that sound most like the
+track (as sounds-like), each next one paying for how much it sounds like one
+already picked, so five takes of one record never fill a column. Another
+version of the same song (same artist, same title before brackets) sinks, and
+the same artist twice running a little, unless asked for.
+
+Energy is the DJ-mix study's index: the mean of the z-scores, over the
+library, of tempo (folded into 80-160), onset strength, kick drive (rises
+below 150 Hz) and the shares of power below 150 Hz and above 4 kHz, measured
+in the analysis' onset pass (`Analysis.energy`), loudness aside; shown 1-10 by
+tenths of the library. An ear check of it only partly agreed.
+
+Vocals, tone, danceability and moods come from djinn-moods (see below), run
+in the background in turn with djinn-styles, 64 patches a track (0.3 s, most
+of it decoding). Its probabilities sit where the library puts them (on
+`~/Music`, brightness 0.40-0.48 for 80% of the tracks, danceability above 0.9
+for 75%), so tone, danceability and moods move in the library's standard
+deviations of their logits, as energy does; a mood is kept by a track at
+least half of one above the mean, or half of one above the track before.
+Vocal: a voice probability of 0.5 or more (25% of `~/Music`). Tags
+(`zig/tags.zig`: ID3v2/v1 in MP3, WAV and AIFF, FLAC Vorbis comments, MP4
+atoms; cover art is never read) give title, artist, album, label and year
+(the original release's when tagged); on the 314 tracks of `~/Music`, 305
+have tags, 286 a year, 33 a label. Tracks analysed before either are read
+again for them once, in the background (tags in under a second for 314).
+
+Measured against what DJs really played: of 151 analysed mixes
+(`~/claude/tmp/djmix-pilot`), 2,021 transitions between identified tracks,
+the real next track ranked among all 2,763 tracks of the mixes:
+
+| picks by | in the top 5 | in the top 12 | median rank |
+|---|---|---|---|
+| chance | 0.1% | 0.4% | 1353 |
+| tempo within 8% and a compatible key, closest tempo first (djay's Match) | 2.7% | 3.5% | 702 |
+| sound alone | 5.7% | 10.8% | 200 |
+| sound, tempo within 8%, compatible key first | 3.7% | 6.7% | 483 |
+| `/api/journey`, no course | 5.2% | 9.6% | |
+| `/api/journey`, energy, tempo, key, style kept | 3.1% | 5.8% | |
+
+These DJs (house and disco, 1988-2020) hardly mix in key: 26% of their next
+tracks are in a compatible key, against 21% by chance; 87% are within 8% of
+the tempo and 58% within 3%; 47% share the top style. So the key stays a
+choice on the course, and sound is what the picks rest on. Squeezed to 64
+dimensions (principal components) in int8 with one scale for all, the
+embeddings pick as well (5.7%, 10.2%, median 203): 64 bytes a track instead
+of 4,608.
+
+`GET /api/journey?i=ID[&n=5][&energy=up|keep|down][&tempo=…][&key=mix|up][&style=stay|drift|jump][&fresh=new|known][&era=up|keep|down][&from=artist|label][&vocals=vocal|inst][&tone=…][&dance=…][&mood=happy|sad|aggressive|relaxed|party][&not=ID,…]`
+answers `{root, picks}`, each a row `[id, name, bpm, camelot, energy 1-10 (0
+unknown), style, [missed], title, artist, year, label, vocal (null unknown),
+"dark"/"bright"/"", mood or ""]`; journal line `M id voice bright dance happy
+sad aggressive relaxed party`.
 
 ## Controller mode (macOS)
 
@@ -415,9 +524,57 @@ djinn-styles --embed track.mp3 ...     # also its embedding, base64 float16
   Experimental 25, Electro 23.
 - Tracks that sound alike: the embedding the authors give for other tasks
   (after the seventh of 12 layers, CLS and distillation tokens and the
-  patches' mean, 2304 values, averaged over the windows), kept as float16
-  with the styles; likeness is the cosine with each dimension standardized
-  over the library (12 ms for 314 tracks). Measured by how many of a track's
+  patches' mean, 2304 values, averaged over the windows), kept as float16;
+  likeness is the cosine with each dimension standardized over the library,
+  among the tracks that mix (21 ms for 300 000). Measured by how many of a track's
   five nearest come from its own release (chance 0.056): 0.50 for this, 0.47
   for the last layer's patch mean, 0.45 for the classifier's input, 0.35 for
   the 519 style scores; 0.499 from djinn-styles, as from transformers.
+
+## Vocals, timbre and moods (macOS)
+
+`djinn-moods` runs Essentia's EffNet-Discogs (an EfficientNet-B0 trained on
+400 Discogs styles, MTG) and eight of Essentia's classifier heads on its
+1280-d embedding, on the GPU through MLX (`zig/stems/effnet.zig`). It reads
+Essentia's ONNX exports as they are: `zig/stems/onnx.zig` parses the
+protobuf and runs the dozen operators these graphs use. A track's score per
+head is its positive class's probability averaged over the patches (128
+frames, 2 s, every 62 frames), all of them as Essentia does unless
+`--patches` caps them.
+
+```sh
+base=https://essentia.upf.edu/models
+m=discogs-effnet-bsdynamic-1
+for e in onnx json; do
+  curl -fL --create-dirs -o ~/.cache/djinn/effnet/$m.$e $base/feature-extractors/discogs-effnet/$m.$e
+done
+for h in voice_instrumental timbre danceability mood_happy mood_sad mood_aggressive mood_relaxed mood_party; do
+  for e in onnx json; do
+    curl -fL -o ~/.cache/djinn/effnet/$h-discogs-effnet-1.$e $base/classification-heads/$h/$h-discogs-effnet-1.$e
+  done
+done                                   # 22 MB
+zig build moods                        # zig-out/bin/djinn-moods
+djinn-moods track.mp3 ...              # path, voice, bright, dance, happy, sad,
+                                       # aggressive, relaxed, party, ms (tabs)
+djinn-moods --patches 64 track.mp3 ... # at most 64 patches a track
+djinn-moods --embed track.mp3 ...      # also the embedding, base64 float16
+```
+
+- Columns are each head's positive class, found by name in its .json:
+  voice (voice_instrumental), bright (timbre: bright or dark), danceable,
+  happy, sad, aggressive, relaxed, party.
+- Front end as Essentia's TensorflowPredictEffnetDiscogs: 16 kHz mono,
+  512-sample frames every 256 starting 256 before the first sample
+  (zero-padded; the last is the first whose centre reaches the end), a
+  symmetric Hann window, |FFT|², 96 Slaney mel bands (0-8 kHz, unit_tri,
+  edges accumulated in f32), log10(1 + 10⁴ x); an incomplete last patch is
+  dropped. Within 2.3e-5 of a numpy reimplementation on 3 tracks.
+- Against onnxruntime on the same patches (3 tracks, 1383 patches): with
+  `MLX_ENABLE_TF32=0` embeddings within 3.3e-6 and head probabilities within
+  4.6e-6; with TF32 (MLX's default on M5, kept) within 1.5e-3 and 1.6e-3,
+  track scores within 3e-4.
+- M5 Pro, 12 tracks of 4.6 min on average: 288 ms a track, decoding and
+  resampling 205 of it, mel 16, the network 65 (280 patches, 32 a pass,
+  compiled). `--patches 64` brings the network to 21 ms and moves a score by
+  at most 0.027 (0.005 on average). 530 MB resident, MLX's peak 300 MB
+  (576 MB with `--batch 64`, no faster).

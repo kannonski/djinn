@@ -259,17 +259,17 @@ pub const Rane = struct {
 
     fn browse(r: *Rane, by: i32) void {
         const lib = r.library orelse return;
-        const at = lib.browse(r.io, by) orelse return;
-        log.info("[{d}/{d}] {s}", .{ at + 1, lib.paths.len, lib.name(at) });
+        const at = lib.browse(by) orelse return;
+        log.info("[{d}/{d}] {s}", .{ lib.cursor_row.load(.monotonic) +% 1, lib.view_count.load(.monotonic), lib.name(at) });
     }
 
     fn load(r: *Rane, d: u1) void {
         const lib = r.library orelse return;
-        if (lib.paths.len == 0) return;
-        if (r.engine.decks[d].playing.load(.monotonic)) return log.warn("deck {c} is playing: stop it to load", .{deckName(d)});
         const at = lib.cursor.load(.monotonic);
+        if (at >= lib.len()) return;
+        if (r.engine.decks[d].playing.load(.monotonic)) return log.warn("deck {c} is playing: stop it to load", .{deckName(d)});
         log.info("deck {c} ← {s}", .{ deckName(d), lib.name(at) });
-        r.server.loadFile(d, lib.paths[at]);
+        r.server.loadFile(d, lib.path(at));
     }
 
     /// Motors, LEDs and the display, from the engine.

@@ -62,9 +62,9 @@
     .devmenu button.cur { color: var(--cue); font-weight: 700; }
 
     /* ── board layout ───────────────────────────────── */
-    .board { display: grid; gap: .9rem; grid-template-areas: "a" "b" "lib" "cue"; align-items: start; }
+    .board { display: grid; gap: .9rem; grid-template-areas: "a" "b" "lib"; align-items: start; }
     @media (min-width: 940px) {
-      .board { grid-template-columns: 1fr 1fr; grid-template-areas: "a b" "lib lib" "cue cue"; }
+      .board { grid-template-columns: 1fr 1fr; grid-template-areas: "a b" "lib lib"; }
     }
     .panel {
       background: linear-gradient(180deg, #14141f 0%, var(--panel) 100%);
@@ -189,7 +189,8 @@
     .flabel { font-size: .6rem; letter-spacing: .16em; color: var(--dim); text-transform: uppercase; text-align: center; margin-top: .25rem; font-variant-numeric: tabular-nums; }
 
     /* ── library ────────────────────────────────────── */
-    .lib { padding: .7rem .7rem 0; gap: .5rem; }
+    .lib { padding: .7rem .7rem 0; display: grid; grid-template-columns: 1fr; gap: .5rem; }
+    .lib-main { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
     .lib-head { display: flex; gap: .7rem; align-items: center; }
     .lib-head input {
       flex: 1; min-width: 0; background: var(--well); color: var(--ink); border: 1px solid var(--line); border-radius: 10px;
@@ -208,6 +209,8 @@
     .lib td.t { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .lib .n { color: var(--dim); text-align: right; }
     .lib tbody tr { cursor: pointer; }
+    .lib tbody tr[data-i] td, .lib tr.ph td { height: var(--rh, 33px); box-sizing: border-box; }
+    .lib tr.pad td { padding: 0; border: 0; }
     .lib tbody tr:hover td { background: #ffffff06; }
     .lib tr.cur td { background: #ffffff17; }
     .lib tr.cur td.t { font-weight: 650; }
@@ -227,6 +230,100 @@
     .lib .st.ok.s1 { border-color: #34d39966; color: var(--cue); }
     .lib .st:hover { border-color: #ffffff60; }
     @media (max-width: 600px) { .lib .st + .st { display: none; } }
+    .lib tbody tr { -webkit-touch-callout: none; }
+    .lib .ld.rm { color: var(--dim); }
+    .lib .ld.rm:hover { color: var(--ink); border-color: #ffffff60; }
+
+    /* ── tree: library, history, gigs, crates ───────── */
+    .tree { display: flex; gap: 1px; font-size: .8rem; min-width: 0; }
+    .tf { color: var(--dim); font-size: .62rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; padding: .75rem .5rem .3rem; cursor: pointer; white-space: nowrap; }
+    .tf:hover { color: var(--ink); }
+    .ti { display: flex; align-items: center; gap: .45rem; padding: .34rem .5rem; border-radius: 7px; cursor: pointer; white-space: nowrap; min-height: 1.9rem; }
+    .ti .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .ti .n { color: var(--dim); font-size: .7rem; font-variant-numeric: tabular-nums; }
+    .ti:hover { background: #ffffff08; }
+    .ti.on { background: #ffffff17; font-weight: 650; }
+    .ti.new { color: var(--dim); }
+    .ti .x { display: none; background: none; border: 0; color: var(--dim); font: inherit; padding: 0 .1rem; cursor: pointer; }
+    .ti:hover .x, .ti.on .x, .ti.arm .x { display: inline; }
+    .ti .x:hover { color: var(--ink); }
+    .ti.arm { background: #7f1d1d; }
+    .ti.arm .nm, .ti.arm .x { color: #fff; }
+    .ti-in { flex: 1; min-width: 0; background: var(--well); color: var(--ink); border: 1px solid #ffffff30; border-radius: 6px; padding: .2rem .4rem; font: inherit; outline: none; user-select: text; -webkit-user-select: text; }
+    .ti.got { animation: got .7s ease-out; }
+    @keyframes got { from { background: #34d39966; } }
+    @media (min-width: 760px) {
+      .lib { grid-template-columns: 190px 1fr; gap: 0; }
+      .lib-main, .jy { padding-left: .7rem; }
+      .jy { min-height: max(260px, calc(100dvh - 450px)); }
+      /* As tall as the list beside it, whatever it holds. */
+      .tree { flex-direction: column; contain: size; overflow-y: auto; margin: -.7rem 0 0 -.7rem; padding: .35rem .35rem .6rem; border-right: 1px solid var(--line); }
+    }
+    @media (max-width: 759px) {
+      .tree { overflow-x: auto; gap: .3rem; padding-bottom: .1rem; }
+      .tf { padding: .4rem .3rem; }
+      .ti { border: 1px solid var(--line); }
+    }
+
+    /* ── journey: a track a direction, read left to right ── */
+    .lib-main[hidden], .jy[hidden] { display: none; }
+    .jy { display: flex; flex-direction: column; gap: .7rem; min-width: 0; padding-bottom: .9rem; }
+    .jy-trail { display: flex; align-items: center; gap: .35rem; overflow-x: auto; white-space: nowrap; font-size: .75rem; color: var(--dim); min-height: 1.6rem; }
+    .jc { cursor: pointer; padding: .15rem .45rem; border-radius: 6px; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; }
+    .jc:hover { color: var(--ink); background: #ffffff0a; }
+    .jc.last { color: var(--ink); background: #ffffff14; }
+    .jy-fan { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); align-items: center; gap: 0 1.4rem; }
+    .jr { position: relative; background: var(--well); border: 1px solid #ffffff24; border-radius: 12px; padding: .8rem .9rem; display: flex; flex-direction: column; gap: .3rem; }
+    .jr::after { content: ''; position: absolute; right: calc(-1.4rem - 1px); top: 50%; width: 1.4rem; height: 2px; background: #ffffff24; }
+    .jr .jt { font-weight: 700; font-size: .95rem; }
+    .jt, .ja { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ja { color: var(--dim); font-size: .75rem; }
+    .jm { display: flex; align-items: center; gap: .5rem; font-size: .72rem; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .jm .clash { color: #f87171; }
+    .jm small { font-size: .66rem; }
+    .jst { font-size: .66rem; font-weight: 600; padding: 0 .45rem; border-radius: 999px; border: 1px solid #ffffff24; overflow: hidden; text-overflow: ellipsis; }
+    .dots { display: inline-flex; gap: 2px; }
+    .dots i { width: 5px; height: 5px; border-radius: 50%; background: #ffffff1c; }
+    .dots i.on { background: var(--ink); }
+    .jy-picks { display: flex; flex-direction: column; gap: .4rem; border-left: 2px solid #ffffff24; padding: .2rem 0 .2rem 1rem; min-width: 0; }
+    .jb { position: relative; display: flex; align-items: center; gap: .7rem; padding: .5rem .7rem; border-radius: 10px; border: 1px solid var(--line); cursor: pointer; min-height: 3.2rem; animation: jin .25s ease-out; -webkit-touch-callout: none; }
+    .jb::before { content: ''; position: absolute; left: calc(-1rem - 2px); top: 50%; width: 1rem; height: 2px; background: #ffffff24; }
+    .jb:hover { background: #ffffff08; border-color: #ffffff30; }
+    .jb.none { cursor: default; color: var(--dim); animation: none; }
+    .jb.none:hover { background: none; border-color: var(--line); }
+    .jx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .2rem; }
+    .jx .jt { font-weight: 650; font-size: .85rem; }
+    .jx .jt .ja { margin-left: .4rem; font-weight: 400; }
+    .jl { display: flex; gap: .3rem; flex-shrink: 0; }
+    .jb.off .jx { opacity: .55; }
+    .jmiss { color: #f87171; font-size: .66rem; }
+    .jf { font-size: .62rem; letter-spacing: .04em; color: var(--ink); opacity: .7; }
+    .cb { display: flex; flex-wrap: wrap; gap: .5rem 1.1rem; }
+    .cg { display: flex; align-items: center; }
+    .cl { color: var(--dim); font-size: .6rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; margin-right: .45rem; }
+    .cg button {
+      appearance: none; cursor: pointer; border: 1px solid var(--line); border-left-width: 0; background: var(--well); color: var(--dim);
+      font: inherit; font-size: .74rem; font-weight: 700; min-width: 2.2rem; min-height: 2.1rem; padding: 0 .55rem; touch-action: manipulation;
+    }
+    .cg button:nth-child(2) { border-left-width: 1px; border-radius: 8px 0 0 8px; }
+    .cg button:last-child { border-radius: 0 8px 8px 0; }
+    .cg button.on { color: var(--ink); background: #ffffff1f; border-color: #ffffff40; }
+    .jy-none { color: var(--dim); padding: 2rem 0; text-align: center; }
+    @keyframes jin { from { opacity: 0; transform: translateX(14px); } }
+    @media (max-width: 599px) {
+      .jy-fan { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+      .jr::after { display: none; }
+      .jl .ld { padding: .35rem .6rem; }
+    }
+
+    /* ── dragging a track ───────────────────────────── */
+    .ghost { position: fixed; z-index: 70; pointer-events: none; transform: translate(14px, 10px); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      padding: .4rem .75rem; border-radius: 9px; background: #26263a; border: 1px solid #ffffff30; font-size: .8rem; box-shadow: 0 10px 28px -8px #000; }
+    body.dragging, body.dragging * { cursor: grabbing !important; }
+    body.dragging #panelA, body.dragging #panelB, body.dragging .ti[data-kind=gig], body.dragging .ti[data-kind=crate] { outline: 1px dashed #ffffff38; outline-offset: -2px; }
+    #panelA.over { outline: 2px solid var(--a) !important; background: #8b5cf614; }
+    #panelB.over { outline: 2px solid var(--b) !important; background: #fb923c14; }
+    .ti.over { outline: 2px solid var(--cue) !important; background: #34d39926; }
     button.ld {
       appearance: none; cursor: pointer; border: 1px solid var(--line); background: var(--well); color: var(--dim);
       font-weight: 800; font-size: .64rem; border-radius: 6px; padding: .2rem .55rem;
@@ -235,17 +332,6 @@
     button.ld.b:hover { color: var(--b); border-color: var(--b); }
     #toast { position: fixed; bottom: 1.2rem; left: 50%; transform: translateX(-50%); z-index: 60; background: #7f1d1d; padding: .55rem .9rem; border-radius: 10px; display: none; }
 
-    /* ── cue ────────────────────────────────────────── */
-    .cue { border-color: #34d39922; }
-    .cue-head { display: flex; align-items: center; gap: .6rem; }
-    .cue-tag { font-size: .68rem; font-weight: 800; letter-spacing: .18em; padding: .28rem .6rem; border-radius: 7px;
-      background: linear-gradient(135deg, var(--cue), #0fa36b); color: #03170e; }
-    .cue button.play { width: 54px; height: 54px; background: radial-gradient(120% 120% at 30% 25%, #7ff0c4 0%, var(--cue) 45%, #0c9a64 100%); box-shadow: 0 6px 22px -6px var(--cue); }
-    .cue button.play svg { fill: #03170e; }
-    .cue button.play.on { color: var(--cue); }
-    .cue .ovr { height: 56px; }
-    .hint { font-size: .66rem; color: var(--dim); line-height: 1.5; }
-    .hint b { color: #9fe8cd; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -261,6 +347,8 @@
     <section class="panel deck-b" style="grid-area:b" id="panelB"></section>
 
     <section class="panel lib" style="grid-area:lib">
+      <aside class="tree" id="tree"></aside>
+      <div class="lib-main">
       <div class="lib-head">
         <input id="q" placeholder="Filter: words, a key like 8a, or a style" autocomplete="off" spellcheck="false" />
         <span class="lib-prog" id="libProg"></span>
@@ -271,38 +359,23 @@
           <tbody id="libRows"></tbody>
         </table>
       </div>
-    </section>
-
-    <section class="panel cue" style="grid-area:cue">
-      <div class="cue-head">
-        <span class="cue-tag">CUE</span>
-        <div class="tname empty" id="cName">pick a local track — plays in <b>your headphones</b>, never the room</div>
-        <div class="readout">
-          <span class="chip"><b id="cBpm">–</b><span class="u">BPM</span></span>
-          <span class="chip key" id="cKeyChip"><b id="cKey">–</b></span>
-        </div>
       </div>
-      <canvas class="ovr" id="cWave"></canvas>
-      <div class="times"><span id="cPos">0:00</span><span id="cAnalyzed"></span><span id="cDur">0:00</span></div>
-      <div class="transport">
-        <button class="play" id="cPlay" disabled></button>
-        <label class="load">📂 local file<input id="cFile" type="file" accept="audio/*" /></label>
+      <div class="jy" id="journey" hidden>
+        <div class="cb" id="jyCourse"></div>
+        <div class="jy-trail" id="jyTrail"></div>
+        <div class="jy-fan"><div id="jyRoot"></div><div class="jy-picks" id="jyPicks"></div></div>
       </div>
-      <div class="hint">Decoded &amp; analyzed <b>on this phone</b> by the same Rust DSP the engine runs, compiled to WASM — the waveform and BPM you see here are bit-identical to what the engine will compute.</div>
     </section>
   </div>
   <div id="toast"></div>
 
   <script type="module">
-    import init, { analyze_mono_js } from './pkg/djinn_dsp.js';
-    const wasmReady = init().catch(e => console.warn('wasm init failed', e));
-
     const BUILD = '__BUILD__';
     const $ = (id) => document.getElementById(id);
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
     const mmss = (s) => { if (s < 0) return '-' + mmss(Math.ceil(-s)); s |= 0; return `${(s / 60) | 0}:${String(s % 60).padStart(2, '0')}`; };
     const DECKS = ['a', 'b'];
-    const ACCENT = { a: '#8b5cf6', b: '#fb923c', cue: '#34d399' };
+    const ACCENT = { a: '#8b5cf6', b: '#fb923c' };
     const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>';
     const ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>';
 
@@ -347,7 +420,6 @@
     }
     $('panelA').innerHTML = deckPanel('a');
     $('panelB').innerHTML = deckPanel('b');
-    $('cPlay').innerHTML = ICON_PLAY;
 
     // ═══ live model ════════════════════════════════════
     // Server state arrives at 30 Hz; the UI renders at 60 fps and moves the
@@ -405,7 +477,7 @@
     let ws;
     function connect() {
       ws = new WebSocket(`ws://${location.host}/ws`);
-      ws.onopen = () => { $('conn').classList.add('on'); $('connTxt').textContent = 'live'; drawnKey = sentView = ''; lib.analysed = lib.styled = -1; };
+      ws.onopen = () => { $('conn').classList.add('on'); $('connTxt').textContent = 'live'; LIB.win = null; LIB.drawn = ''; TREE.gen = -1; for (const d of DECKS) likes[d].key = null; };
       ws.onclose = () => { $('conn').classList.remove('on'); $('connTxt').textContent = 'reconnecting'; setTimeout(connect, 1000); };
       ws.onmessage = (e) => { S = JSON.parse(e.data); sAt = performance.now(); onState(); dirty = true; };
     }
@@ -580,7 +652,6 @@
         }
         dirty = false;
       }
-      if (cuePlaying) drawCue();
       requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
@@ -638,68 +709,12 @@
       xhr.send(fd);
     }
 
-    // ═══ cue (phone-local via WASM) ════════════════════
-    let audioCtx, cueBuf = null, cueWaveData = null, cueSrc = null, cuePlaying = false,
-        cueStart = 0, cueOffset = 0, cueDur = 0;
-
-    $('cFile').onchange = async (e) => {
-      const f = e.target.files[0]; if (!f) return;
-      $('cName').textContent = f.name; $('cName').classList.remove('empty');
-      $('cAnalyzed').textContent = 'analyzing…';
-      stopCueSource(); cuePlaying = false; cueOffset = 0; cueButton();
-      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-      const buf = await audioCtx.decodeAudioData(await f.arrayBuffer());
-      cueBuf = buf; cueDur = buf.duration; $('cDur').textContent = mmss(cueDur);
-      const n = buf.length, mono = new Float32Array(n);
-      for (let ch = 0; ch < buf.numberOfChannels; ch++) {
-        const dch = buf.getChannelData(ch);
-        for (let i = 0; i < n; i++) mono[i] += dch[i] / buf.numberOfChannels;
-      }
-      await wasmReady;
-      const t0 = performance.now();
-      const a = analyze_mono_js(mono, buf.sampleRate);
-      $('cBpm').textContent = a.bpm.toFixed(1);
-      $('cKey').textContent = a.key.camelot;
-      $('cKey').style.color = keyColor(a.key.camelot);
-      $('cAnalyzed').textContent = `analyzed in ${(performance.now() - t0) | 0} ms`;
-      cueWaveData = a.waveform;
-      $('cPlay').disabled = false;
-      drawCue();
-      e.target.value = '';
-    };
-
-    const cuePos = () => cuePlaying ? cueOffset + (audioCtx.currentTime - cueStart) : cueOffset;
-    function drawCue() {
-      drawOverview($('cWave'), cueWaveData, ACCENT.cue, cueDur > 0 ? clamp(cuePos() / cueDur, 0, 1) : undefined);
-      $('cPos').textContent = mmss(cuePos());
-      if (cuePlaying && cuePos() >= cueDur) { cuePlaying = false; cueOffset = 0; stopCueSource(); cueButton(); }
-    }
-    function stopCueSource() { if (cueSrc) { try { cueSrc.stop(); } catch {} cueSrc.disconnect(); cueSrc = null; } }
-    function cueButton() { $('cPlay').innerHTML = cuePlaying ? ICON_PAUSE : ICON_PLAY; $('cPlay').classList.toggle('on', cuePlaying); }
-    function startCue(at) {
-      cueSrc = audioCtx.createBufferSource();
-      cueSrc.buffer = cueBuf; cueSrc.connect(audioCtx.destination);
-      cueSrc.start(0, at); cueStart = audioCtx.currentTime; cueOffset = at;
-      cuePlaying = true; cueButton();
-    }
-    $('cPlay').onclick = async () => {
-      if (!cueBuf) return;
-      await audioCtx.resume();
-      if (cuePlaying) { cueOffset = cuePos(); cuePlaying = false; stopCueSource(); cueButton(); drawCue(); }
-      else startCue(cueOffset % cueDur);
-    };
-    $('cWave').addEventListener('pointerdown', (e) => {
-      if (!cueBuf) return;
-      const r = e.currentTarget.getBoundingClientRect();
-      const at = clamp((e.clientX - r.left) / r.width, 0, 1) * cueDur;
-      if (cuePlaying) { stopCueSource(); startCue(at); } else { cueOffset = at; drawCue(); }
-    });
-
     // ═══ library ═══════════════════════════════════════
-    // The browse knobs walk the rows in the order shown here, so the page
-    // tells the engine which rows it shows.
-    let lib = { cursor: -1, analysed: -1, styled: -1, tracks: [] }, libFetching = false;
-    let sort = 'i', asc = true, drawnKey = '', shownCursor = -1, sentView = '';
+    // The engine filters and sorts; the list holds only the rows it shows,
+    // fetched as it scrolls, so a library of any size stays light. The browse
+    // knobs walk the view this page last asked for.
+    const LIB = { list: null, q: '', sort: 'i', desc: false, H: 33, sized: false, win: null, busy: false, again: false, gen: -1, at: 0, cursor: null, drawn: '', deckRows: [null, null] };
+    const libKey = () => JSON.stringify([LIB.list, LIB.q, LIB.sort, LIB.desc]);
 
     // Camelot: "8A" → [8, 'A']. Compatible: same, ±1 same letter, same number other letter.
     const cam = (k) => { const m = /^(\d+)([AB])$/.exec(k || ''); return m ? [+m[1], m[2]] : null; };
@@ -717,141 +732,430 @@
     }
     // The deck to mix into: the one playing; both, the one not synced.
     function reference() {
-      const ds = DECKS.map((d) => S.decks[d]).filter((k) => k.loaded && k.playing && k.bpm);
-      const k = ds.find((x) => !x.sync) || ds[0];
-      return k ? { bpm: k.bpm * (1 + k.pitch), camelot: k.camelot, name: bare(k.name) } : null;
+      const ks = DECKS.map((d, j) => ({ k: S.decks[d], j })).filter(({ k }) => k.loaded && k.playing && k.bpm);
+      const x = ks.find(({ k }) => !k.sync) || ks[0];
+      return x ? { bpm: x.k.bpm * (1 + x.k.pitch), camelot: x.k.camelot, j: x.j } : null;
     }
     const bare = (name) => name.replace(/\.[^.]+$/, '');
     // "Category---Style:score;…" → the styles scored 0.2 or more, at most three.
-    const styles = (s) => (s || '').split(';').map((x) => {
+    const styles = (s) => (s || '').split(';').filter(Boolean).map((x) => {
       const c = x.lastIndexOf(':'), label = x.slice(0, c);
       return { label, name: label.slice(label.indexOf('---') + 3), score: +x.slice(c + 1) };
     }).filter((x) => x.score >= 0.2).slice(0, 3);
+    const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
     function libState() {
       const L = S.library;
       if (!L) { $('libProg').textContent = 'no library: start djinn with --library DIR'; return; }
-      if ((L.analysed !== lib.analysed || L.styled !== lib.styled) && !libFetching) {
-        libFetching = true;
-        fetch('/api/library').then((r) => r.json()).then((j) => { lib = j; libDraw(); }).catch(() => {}).finally(() => libFetching = false);
-      }
-      lib.cursor = L.cursor;
-      libDraw();
-    }
-
-    function libDraw() {
-      if (!S) return;
-      // Words, or a "quoted style" (what a style chip puts there), matched exactly.
-      const q = ($('q').value.toLowerCase().match(/"[^"]*"?|\S+/g) || [])
-        .map((w) => ({ w: w.replace(/"/g, ''), exact: w[0] === '"' })).filter((x) => x.w);
+      if (L.lists !== TREE.gen) { TREE.gen = L.lists; treeFetch(); }
+      if (L.total !== TREE.total) { TREE.total = L.total; treeRender(); }
+      if (!LIB.win || (L.gen !== LIB.gen && performance.now() - LIB.at > 500)) { LIB.gen = L.gen; libFetch(); }
+      if (L.cursor !== LIB.cursor) { LIB.cursor = L.cursor; if (L.row != null) libReveal(L.row); }
       const ref = reference();
-      const names = DECKS.map((d) => S.decks[d].loaded ? bare(S.decks[d].name) : null);
-      const key = JSON.stringify([$('q').value, sort, asc, lib.analysed, lib.styled, lib.tracks.length, ref && [ref.bpm.toFixed(1), ref.camelot, ref.name], names]);
-      if (key !== drawnKey) { drawnKey = key; libRows(q, ref, names); }
-      if (lib.cursor !== shownCursor) { shownCursor = lib.cursor; libMark(true); }
+      const drawn = JSON.stringify([ref && [ref.bpm.toFixed(1), ref.camelot, ref.j], L.decks, L.cursor]);
+      if (drawn !== LIB.drawn) { LIB.drawn = drawn; libRender(); }
+      const n = L.total, c = LIB.win?.count ?? n;
+      $('libProg').textContent = (L.scanning ? `scanning · ` : '') +
+        (L.analysed < n ? `analysing ${L.analysed}/${n}` : L.styled < n ? `styles ${L.styled}/${n}` :
+          LIB.list != null || c === n ? `${c} track${c === 1 ? '' : 's'}` : `${c} of ${n}`) +
+        (L.missing ? ` · ${L.missing} missing` : '');
+      jyState();
     }
 
-    function libRows(q, ref, names) {
-      const rows = lib.tracks.map((t, i) => ({ i, name: t[0], bpm: t[1], camelot: t[2], key: t[3], styles: styles(t[4]) }))
-        .filter((r) => q.every(({ w, exact }) => exact ? r.styles.some((s) => s.name.toLowerCase() === w) :
-          r.name.toLowerCase().includes(w) || r.camelot.toLowerCase() === w || r.styles.some((s) => s.name.toLowerCase().includes(w))));
-      const refTrack = ref && lib.tracks.find((t) => t[0] === ref.name);
-      const refStyles = new Set(styles(refTrack?.[4]).map((s) => s.name));
-      const camKey = (r) => { const c = cam(r.camelot); return c ? c[0] * 2 + (c[1] === 'B') : 99; };
-      const by = { i: (r) => r.i, name: (r) => r.name.toLowerCase(), bpm: (r) => r.bpm || 999, key: camKey, style: (r) => r.styles[0]?.name || '~' }[sort];
-      rows.sort((x, y) => (by(x) < by(y) ? -1 : by(x) > by(y) ? 1 : x.i - y.i) * (asc ? 1 : -1));
-      const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-      $('libRows').innerHTML = rows.map((r) => {
-        const off = ref && r.bpm ? bpmOff(r.bpm, ref.bpm) : null;
-        const bc = off == null ? '' : Math.abs(off) <= 0.03 ? 'ok' : Math.abs(off) <= 0.08 ? 'near' : '';
-        const kc = ref && keyMatch(r.camelot, ref.camelot) ? 'ok' : '';
-        const tags = DECKS.filter((d, j) => names[j] === r.name).map((d) => `<span class="tag ${d}">${d.toUpperCase()}</span>`).join('');
-        const bpm = r.bpm ? r.bpm.toFixed(1) + (bc ? `<small>${off >= 0 ? '+' : ''}${(off * 100).toFixed(1)}%</small>` : '') : '…';
-        return `<tr data-i="${r.i}"><td class="n">${r.i + 1}</td><td class="t">${tags}${esc(r.name)}</td>` +
-          `<td class="${bc}">${bpm}</td><td class="${kc}" title="${esc(r.key)}">${r.camelot}</td><td>` +
-          r.styles.map((s) => `<span class="st s${s.score >= 0.6 ? 3 : s.score >= 0.4 ? 2 : 1}${refStyles.has(s.name) ? ' ok' : ''}" ` +
-            `title="${esc(s.label)} ${s.score.toFixed(2)}">${esc(s.name)}</span>`).join('') + `</td>` +
-          `<td><button class="ld a" data-d="a">A</button> <button class="ld b" data-d="b">B</button></td></tr>`;
-      }).join('');
-      document.querySelectorAll('.lib th').forEach((th) => th.classList.toggle('sorted', th.dataset.s === sort));
-      const n = lib.tracks.length;
-      $('libProg').textContent = lib.analysed < n ? `analysing ${lib.analysed}/${n}` : lib.styled < n ? `styles ${lib.styled}/${n}` :
-        rows.length < n ? `${rows.length} of ${n}` : `${n} tracks`;
-      const view = rows.map((r) => r.i).join(',');
-      if (view !== sentView) { sentView = view; fetch('/api/library/view', { method: 'POST', body: view }).catch(() => {}); }
-      libMark(false);
-    }
-
-    // Highlights the cursor's row, and scrolls the list to it.
-    function libMark(scroll) {
-      document.querySelectorAll('#libRows tr.cur').forEach((r) => r.classList.remove('cur'));
-      const row = document.querySelector(`#libRows tr[data-i="${lib.cursor}"]`);
-      if (!row) return;
-      row.classList.add('cur');
-      if (!scroll) return;
+    // The rows the list shows: [first, how many].
+    function libShown() {
       const box = $('libList'), head = box.querySelector('thead').offsetHeight;
-      const top = row.offsetTop, bot = top + row.offsetHeight;
-      if (top - head < box.scrollTop) box.scrollTop = top - head;
-      else if (bot > box.scrollTop + box.clientHeight) box.scrollTop = bot - box.clientHeight;
+      return [Math.max(0, Math.floor(box.scrollTop / LIB.H)), Math.ceil((box.clientHeight - head) / LIB.H) + 1];
     }
 
+    // One fetch at a time; the latest wish goes next.
+    function libFetch() {
+      if (LIB.busy) { LIB.again = true; return; }
+      const [first, n] = libShown(), from = Math.max(0, first - 40), key = libKey();
+      LIB.busy = true; LIB.again = false; LIB.at = performance.now();
+      fetch(`/api/library?q=${encodeURIComponent(LIB.q)}&sort=${LIB.sort}&desc=${+LIB.desc}&from=${from}&n=${n + 80}${LIB.list != null ? '&list=' + LIB.list : ''}`)
+        .then((r) => r.json()).then((j) => {
+          if (key !== libKey()) return;
+          LIB.win = { key, from: j.from, rows: j.rows, count: j.count };
+          LIB.deckRows = j.decks;
+          libRender();
+        }).catch(() => {}).finally(() => { LIB.busy = false; if (LIB.again || key !== libKey()) libFetch(); });
+    }
+
+    function libRender() {
+      const w = LIB.win; if (!w || !S) return;
+      const [first, n] = libShown();
+      const lo = Math.max(0, first - 10), hi = Math.min(w.count, first + n + 10);
+      const ref = reference(), decks = S.library?.decks || [null, null];
+      const refStyles = new Set(styles(ref && LIB.deckRows[ref.j]?.[6]).map((s) => s.name));
+      const pad = (h) => `<tr class="pad"><td colspan="6" style="height:${h}px"></td></tr>`;
+      let html = lo > 0 ? pad(lo * LIB.H) : '';
+      for (let i = lo; i < hi; i++) {
+        const r = w.rows[i - w.from];
+        html += r ? libRow(r, ref, refStyles, decks) : '<tr class="ph"><td colspan="6"></td></tr>';
+      }
+      if (hi < w.count) html += pad((w.count - hi) * LIB.H);
+      $('libRows').innerHTML = html;
+      // Every row as tall as the tallest, so that rows and pixels line up.
+      if (!LIB.sized && w.rows.length) {
+        const h = Math.ceil(Math.max(...[...$('libRows').querySelectorAll('tr[data-i]')].map((r) => r.getBoundingClientRect().height)));
+        if (h > 0) { LIB.sized = true; LIB.H = h; document.documentElement.style.setProperty('--rh', h + 'px'); return libRender(); }
+      }
+      document.querySelectorAll('.lib th').forEach((th) => th.classList.toggle('sorted', th.dataset.s === LIB.sort));
+      if (lo < w.from || hi > w.from + w.rows.length) libFetch();
+    }
+
+    // [id, number, name, bpm, camelot, key, styles]
+    function libRow([id, num, name, bpm, camelot, key, st], ref, refStyles, decks) {
+      const off = ref && bpm ? bpmOff(bpm, ref.bpm) : null;
+      const bc = off == null ? '' : Math.abs(off) <= 0.03 ? 'ok' : Math.abs(off) <= 0.08 ? 'near' : '';
+      const kc = ref && keyMatch(camelot, ref.camelot) ? 'ok' : '';
+      const tags = DECKS.filter((d, j) => decks[j] === id).map((d) => `<span class="tag ${d}">${d.toUpperCase()}</span>`).join('');
+      const b = bpm == null ? '…' : bpm === 0 ? '–' : bpm.toFixed(1) + (bc ? `<small>${off >= 0 ? '+' : ''}${(off * 100).toFixed(1)}%</small>` : '');
+      return `<tr data-i="${id}"${id === LIB.cursor ? ' class="cur"' : ''}><td class="n">${num ?? ''}</td><td class="t">${tags}${esc(name)}</td>` +
+        `<td class="${bc}">${b}</td><td class="${kc}" title="${esc(key)}">${camelot}</td><td>` +
+        styles(st).map((s) => `<span class="st s${s.score >= 0.6 ? 3 : s.score >= 0.4 ? 2 : 1}${refStyles.has(s.name) ? ' ok' : ''}" ` +
+          `title="${esc(s.label)} ${s.score.toFixed(2)}">${esc(s.name)}</span>`).join('') + `</td>` +
+        `<td><button class="ld a" data-d="a">A</button> <button class="ld b" data-d="b">B</button>` +
+        (LIB.list != null ? ` <button class="ld rm" data-rm="1" title="Take out of this list">×</button>` : '') + `</td></tr>`;
+    }
+
+    // Scrolls the list just enough to show row `row`.
+    function libReveal(row) {
+      const box = $('libList'), head = box.querySelector('thead').offsetHeight;
+      const top = row * LIB.H, view = box.clientHeight - head;
+      if (top < box.scrollTop) box.scrollTop = top;
+      else if (top + LIB.H > box.scrollTop + view) box.scrollTop = top + LIB.H - view;
+    }
+
+    let libFrame = 0;
+    $('libList').addEventListener('scroll', () => {
+      if (!libFrame) libFrame = requestAnimationFrame(() => { libFrame = 0; libRender(); });
+    }, { passive: true });
+    function libQuery() { $('libList').scrollTop = 0; libFetch(); }
     $('libRows').addEventListener('click', async (e) => {
-      const tr = e.target.closest('tr'); if (!tr) return;
+      const tr = e.target.closest('tr[data-i]'); if (!tr || DRAG.dropped) return;
+      if (e.target.dataset.rm) return listChange({ op: 'remove', list: LIB.list, track: +tr.dataset.i });
       if (e.target.classList.contains('st')) {
         const f = `"${e.target.textContent}"`;
-        $('q').value = $('q').value === f ? '' : f; libDraw(); return;
+        $('q').value = LIB.q = $('q').value === f ? '' : f; libQuery(); return;
       }
       const d = e.target.dataset.d;
-      lib.cursor = shownCursor = +tr.dataset.i; libMark(false);
+      document.querySelectorAll('#libRows tr.cur').forEach((r) => r.classList.remove('cur'));
+      tr.classList.add('cur'); LIB.cursor = +tr.dataset.i;
       const r = await fetch(`/api/library?i=${tr.dataset.i}${d ? '&deck=' + d : ''}`, { method: 'POST' });
       if (!r.ok) toast(await r.text());
     });
     document.querySelector('.lib thead').addEventListener('click', (e) => {
       const s = e.target.dataset.s; if (!s) return;
-      asc = sort === s ? !asc : true; sort = s; libDraw();
+      LIB.desc = LIB.sort === s ? !LIB.desc : false; LIB.sort = s; libQuery();
     });
-    $('q').addEventListener('input', libDraw);
-    $('q').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = ''; libDraw(); } });
+    $('q').addEventListener('input', (e) => { LIB.q = e.target.value; libQuery(); });
+    $('q').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = LIB.q = ''; libQuery(); } });
+
+    // ═══ tree: the library, its history, gigs and crates ═══
+    const TREE = { lists: [], gen: -1, total: -1, keeps: true, shut: { history: true }, edit: null, arm: null, armT: 0 };
+    try { TREE.shut = JSON.parse(localStorage.getItem('djinn.shut')) || TREE.shut; } catch {}
+    const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const dd = (n) => String(n).padStart(2, '0');
+    const night = (t) => { const d = new Date(t * 1000); return `${DAYS[d.getDay()]} ${dd(d.getDate())}/${dd(d.getMonth() + 1)}`; };
+    const listOf = (id) => TREE.lists.find((x) => x.id === id);
+    const listName = (x) => x.kind === 'history' ? night(x.first) : x.name;
+
+    async function listChange(body) {
+      const r = await fetch('/api/lists', { method: 'POST', body: JSON.stringify(body) });
+      if (!r.ok && r.status !== 409) toast(await r.text());
+      return r;
+    }
+
+    function treeFetch() {
+      fetch('/api/lists').then((r) => r.json()).then((j) => {
+        TREE.lists = j.lists; TREE.keeps = j.keeps;
+        if (LIB.list != null && !listOf(LIB.list)) { LIB.list = null; libQuery(); }
+        else if (LIB.list != null) libFetch();
+        treeRender();
+      }).catch(() => {});
+    }
+
+    function treeRender() {
+      if (TREE.edit) return;
+      const item = (x) => {
+        const arm = TREE.arm === x.id;
+        return `<div class="ti${LIB.list === x.id && !JY.on ? ' on' : ''}${arm ? ' arm' : ''}" data-l="${x.id}" data-kind="${x.kind}">` +
+          `<span class="nm">${arm ? 'delete?' : esc(listName(x))}</span><span class="n">${x.n}</span>` +
+          (TREE.keeps ? '<button class="x" title="Delete">×</button>' : '') + '</div>';
+      };
+      const folder = (kind, title, items, add) => {
+        const shut = TREE.shut[kind];
+        return `<div class="tf" data-f="${kind}">${shut ? '▸' : '▾'} ${title}</div>` +
+          (shut ? '' : items.map(item).join('') + (add && TREE.keeps ? `<div class="ti new" data-new="${kind}">+ ${kind}</div>` : ''));
+      };
+      const of = (k) => TREE.lists.filter((x) => x.kind === k);
+      $('tree').innerHTML =
+        `<div class="ti${JY.on ? ' on' : ''}" data-j="1"><span class="nm">⇢ Journey</span></div>` +
+        `<div class="ti${LIB.list == null && !JY.on ? ' on' : ''}" data-l=""><span class="nm">♫ Library</span><span class="n">${S?.library?.total ?? ''}</span></div>` +
+        folder('history', '◷ History', of('history').reverse(), false) + folder('gig', 'Gigs', of('gig'), true) + folder('crate', 'Crates', of('crate'), true);
+    }
+
+    // Names a new list of `kind` (id null) or list `id`, in place.
+    function treeEdit(el, kind, id, value) {
+      TREE.edit = { kind, id };
+      el.innerHTML = `<input class="ti-in" maxlength="80" placeholder="${kind === 'gig' ? 'Venue 19/12' : 'Name'}" value="${esc(value)}">`;
+      const inp = el.querySelector('input'); inp.focus(); inp.select();
+      let done = false;
+      const finish = async (keep) => {
+        if (done) return; done = true;
+        const name = inp.value.trim();
+        if (keep && name && name !== value) await listChange(id == null ? { op: 'new', kind, name } : { op: 'rename', list: id, name });
+        TREE.edit = null; treeRender();
+      };
+      inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); });
+      inp.addEventListener('blur', () => finish(true));
+    }
+
+    $('tree').addEventListener('click', async (e) => {
+      if (e.target.classList.contains('ti-in')) return;
+      const f = e.target.closest('.tf');
+      if (f) {
+        TREE.shut[f.dataset.f] = !TREE.shut[f.dataset.f];
+        try { localStorage.setItem('djinn.shut', JSON.stringify(TREE.shut)); } catch {}
+        return treeRender();
+      }
+      const nw = e.target.closest('.ti.new');
+      if (nw) return treeEdit(nw, nw.dataset.new, null, '');
+      if (e.target.closest('.ti[data-j]')) return jyShow(true);
+      const ti = e.target.closest('.ti[data-l]'); if (!ti) return;
+      const id = ti.dataset.l === '' ? null : +ti.dataset.l;
+      if (e.target.classList.contains('x')) {
+        clearTimeout(TREE.armT);
+        if (TREE.arm !== id) { TREE.arm = id; TREE.armT = setTimeout(() => { TREE.arm = null; treeRender(); }, 3000); return treeRender(); }
+        TREE.arm = null; treeRender();
+        return listChange({ op: 'delete', list: id });
+      }
+      if (JY.on && !e.target.classList.contains('x')) jyShow(false);
+      if (LIB.list !== id) { LIB.list = id; libQuery(); treeRender(); }
+    });
+    $('tree').addEventListener('dblclick', (e) => {
+      const ti = e.target.closest('.ti[data-l]'), x = ti && listOf(+ti.dataset.l);
+      if (x && x.kind !== 'history' && TREE.keeps) treeEdit(ti, x.kind, x.id, x.name);
+    });
+
+    // ═══ dragging a track onto a deck, a gig or a crate ═══
+    // A mouse drags at once; a finger holds still first, so that it can scroll.
+    const DRAG = { s: null, dropped: false };
+    const dropTarget = (x, y) => document.elementFromPoint(x, y)?.closest('#panelA, #panelB, .ti[data-kind=gig], .ti[data-kind=crate]');
+    function dragArm(e, id, name) {
+      DRAG.s = { id, name, x: e.clientX, y: e.clientY, touch: e.pointerType !== 'mouse', on: false, over: null };
+      if (DRAG.s.touch) DRAG.s.timer = setTimeout(() => dragStart(DRAG.s.x, DRAG.s.y), 350);
+    }
+    $('libRows').addEventListener('pointerdown', (e) => {
+      const tr = e.target.closest('tr[data-i]');
+      if (!tr || e.button > 0 || e.target.closest('button, .st')) return;
+      const id = +tr.dataset.i, row = LIB.win?.rows.find((r) => r[0] === id);
+      dragArm(e, id, row ? row[2] : '');
+    });
+    $('journey').addEventListener('pointerdown', (e) => {
+      const c = e.target.closest('.jb[data-i]');
+      if (!c || e.button > 0 || e.target.closest('button')) return;
+      dragArm(e, +c.dataset.i, JY.names[c.dataset.i] || '');
+    });
+    function dragStart(x, y) {
+      const d = DRAG.s; if (!d || d.on) return;
+      d.on = true;
+      d.ghost = document.createElement('div'); d.ghost.className = 'ghost'; d.ghost.textContent = d.name;
+      document.body.append(d.ghost); document.body.classList.add('dragging');
+      if (d.touch) navigator.vibrate?.(15);
+      dragMove(x, y);
+    }
+    function dragMove(x, y) {
+      const d = DRAG.s;
+      d.ghost.style.left = x + 'px'; d.ghost.style.top = y + 'px';
+      const t = dropTarget(x, y);
+      if (t !== d.over) { d.over?.classList.remove('over'); t?.classList.add('over'); d.over = t; }
+    }
+    function dragEnd() {
+      const d = DRAG.s; if (!d) return;
+      clearTimeout(d.timer); d.ghost?.remove(); d.over?.classList.remove('over');
+      document.body.classList.remove('dragging'); DRAG.s = null;
+      if (d.on) { DRAG.dropped = true; setTimeout(() => (DRAG.dropped = false)); }
+    }
+    async function drop(id, t) {
+      if (t.id === 'panelA' || t.id === 'panelB') {
+        const r = await fetch(`/api/library?i=${id}&deck=${t.id === 'panelA' ? 'a' : 'b'}`, { method: 'POST' });
+        if (!r.ok) toast(await r.text());
+        return;
+      }
+      const x = listOf(+t.dataset.l); if (!x) return;
+      const r = await listChange({ op: 'add', list: x.id, track: id });
+      if (r.status === 409) return toast(`already in ${listName(x)}`);
+      const el = $('tree').querySelector(`.ti[data-l="${x.id}"]`);
+      el?.classList.remove('got'); void el?.offsetWidth; el?.classList.add('got');
+    }
+    addEventListener('pointermove', (e) => {
+      const d = DRAG.s; if (!d) return;
+      if (!d.on) {
+        const far = Math.hypot(e.clientX - d.x, e.clientY - d.y) > 6;
+        if (d.touch) { if (far) dragEnd(); return; }
+        if (!far) return;
+        dragStart(e.clientX, e.clientY);
+      }
+      dragMove(e.clientX, e.clientY);
+    });
+    addEventListener('pointerup', (e) => {
+      const d = DRAG.s; if (!d) return;
+      const t = d.on && dropTarget(e.clientX, e.clientY);
+      dragEnd();
+      if (t) drop(d.id, t);
+    });
+    addEventListener('pointercancel', dragEnd);
+    document.addEventListener('touchmove', (e) => { if (DRAG.s?.on) e.preventDefault(); }, { passive: false });
+
+    // ═══ journey: from the track playing, the tracks to go to next on the
+    // course set on top; picking one goes on from it. The trail is the way
+    // picked so far.
+    // [param, label, [value, face], free]: a free one taps off to "any".
+    const COURSE = [
+      ['energy', 'Energy', [['up', '▲'], ['keep', '='], ['down', '▼']], true],
+      ['tempo', 'Tempo', [['up', '▲'], ['keep', '='], ['down', '▼']], true],
+      ['key', 'Key', [['mix', '≈'], ['up', '+1'], ['any', 'any']], false],
+      ['style', 'Style', [['stay', 'stay'], ['drift', 'drift'], ['jump', 'jump']], true],
+      ['fresh', 'Fresh', [['any', 'any'], ['new', 'new'], ['known', 'known']], false],
+      ['era', 'Era', [['down', 'older'], ['keep', 'same'], ['up', 'newer']], true],
+      ['from', 'From', [['any', 'any'], ['artist', 'artist'], ['label', 'label']], false],
+      ['vocals', 'Vocals', [['inst', 'inst'], ['vocal', 'vocal']], true],
+      ['tone', 'Tone', [['down', 'dark'], ['keep', 'same'], ['up', 'bright']], true],
+      ['dance', 'Dance', [['up', '▲'], ['keep', '='], ['down', '▼']], true],
+      ['mood', 'Mood', [['happy', 'happy'], ['sad', 'sad'], ['aggressive', 'hard'], ['relaxed', 'chill'], ['party', 'party']], true],
+      ['n', 'Picks', [['5', '5'], ['8', '8'], ['12', '12']], false],
+    ];
+    const JY = { on: false, trail: [], course: { energy: 'keep', tempo: 'keep', key: 'mix', style: 'stay', fresh: 'any', era: 'any', from: 'any', vocals: 'any', tone: 'any', dance: 'any', mood: 'any', n: '5' }, data: null, key: '', busy: false, again: false, gen: -1, at: 0, playing: null, names: {} };
+    try { JY.on = localStorage.getItem('djinn.mode') === 'journey'; } catch {}
+    try { Object.assign(JY.course, JSON.parse(localStorage.getItem('djinn.course'))); } catch {}
+
+    function courseRender() {
+      $('jyCourse').innerHTML = COURSE.map(([p, label, vals]) => `<div class="cg" data-p="${p}"><span class="cl">${label}</span>` +
+        vals.map(([v, face]) => `<button data-v="${v}"${JY.course[p] === v ? ' class="on"' : ''}>${face}</button>`).join('') + '</div>').join('');
+    }
+    $('jyCourse').addEventListener('click', (e) => {
+      const b = e.target.closest('button'), g = b?.closest('.cg'); if (!b) return;
+      const [p, , , free] = COURSE.find((c) => c[0] === g.dataset.p);
+      JY.course[p] = free && JY.course[p] === b.dataset.v ? 'any' : b.dataset.v;
+      try { localStorage.setItem('djinn.course', JSON.stringify(JY.course)); } catch {}
+      courseRender(); jyState();
+    });
+
+    function jyShow(on) {
+      JY.on = on;
+      try { localStorage.setItem('djinn.mode', on ? 'journey' : 'library'); } catch {}
+      $('journey').hidden = !on; document.querySelector('.lib-main').hidden = on;
+      treeRender();
+      if (on) jyState(true); else libRender();
+    }
+
+    function jyState(force) {
+      const L = S?.library; if (!JY.on || !L) return;
+      const ref = reference(), playing = ref ? L.decks[ref.j] : null;
+      if (playing != null && playing !== JY.playing) {
+        const at = JY.trail.indexOf(playing);
+        JY.trail = at >= 0 ? JY.trail.slice(at) : [playing];
+      }
+      JY.playing = playing ?? JY.playing;
+      if (!JY.trail.length) { const t = L.decks.find((x) => x != null) ?? LIB.cursor; if (t != null) JY.trail = [t]; }
+      const key = JSON.stringify([JY.trail, JY.course, L.decks, L.lists]);
+      if (force || key !== JY.key || (L.gen !== JY.gen && performance.now() - JY.at > 3000)) { JY.key = key; JY.gen = L.gen; jyFetch(); }
+    }
+
+    function jyFetch() {
+      if (JY.busy) { JY.again = true; return; }
+      const root = JY.trail.at(-1);
+      if (root == null) { JY.data = null; return jyRender(); }
+      const key = JY.key;
+      JY.busy = true; JY.again = false; JY.at = performance.now();
+      const c = Object.entries(JY.course).filter(([, v]) => v !== 'any').map(([p, v]) => `&${p}=${v}`).join('');
+      fetch(`/api/journey?i=${root}${c}&not=${JY.trail.slice(0, -1).join(',')}`)
+        .then((r) => r.ok ? r.json() : null).then((j) => { if (key === JY.key) { JY.data = j; jyRender(); } })
+        .catch(() => {}).finally(() => { JY.busy = false; if (JY.again || key !== JY.key) jyFetch(); });
+    }
+
+    // A row's [artist, title]: its tags', else from "Artist - Title".
+    function jyName(r) {
+      if (r[7]) return [r[8] || '', r[7]];
+      const s = shortName(r[1]), k = s.indexOf(' - ');
+      return k > 0 ? [s.slice(0, k), s.slice(k + 3)] : ['', s];
+    }
+    const MOOD = { happy: 'happy', sad: 'sad', aggressive: 'hard', relaxed: 'chill', party: 'party' };
+    const jyFeel = (r) => [r[11] ? 'vocal' : '', r[12], MOOD[r[13]]].filter(Boolean).map((x) => `<span class="jf">${x}</span>`).join('');
+    const jyMore = (r) => jyFeel(r) + (r[9] ? `<span>${r[9]}</span>` : '') + (r[10] ? `<span class="ja">${esc(r[10])}</span>` : '');
+    const dots = (e) => e ? `<span class="dots" title="energy ${e}/10">${Array.from({ length: 10 }, (_, k) => `<i${k < e ? ' class="on"' : ''}></i>`).join('')}</span>` : '';
+
+    function jyRender() {
+      const j = JY.data, L = S?.library, decks = L?.decks || [null, null];
+      for (const r of [j?.root, ...(j?.picks || [])]) if (r) JY.names[r[0]] = jyName(r)[1];
+      const tag = (id) => DECKS.filter((d, k) => decks[k] === id).map((d) => `<span class="tag ${d}">${d.toUpperCase()}</span>`).join('');
+      $('jyTrail').innerHTML = JY.trail.length > 1 ? JY.trail.map((id, k) =>
+        `<span class="jc${k === JY.trail.length - 1 ? ' last' : ''}" data-k="${k}">${tag(id)}${esc(JY.names[id] || '…')}</span>`).join('<span>›</span>') : '';
+      if (!j?.root) { $('jyRoot').innerHTML = ''; $('jyPicks').innerHTML = `<div class="jy-none">♫</div>`; return; }
+      const [id, , bpm, camelot, e, style] = j.root, [artist, title] = jyName(j.root);
+      $('jyRoot').innerHTML = `<div class="jr"><div class="jt">${tag(id)}${esc(title)}</div><div class="ja">${esc(artist)}</div>` +
+        `<div class="jm">${bpm ?? '…'} · ${camelot || '–'} ${dots(e)}</div><div class="jm">${style ? `<span class="jst">${esc(style)}</span>` : ''}${jyMore(j.root)}</div></div>`;
+      $('jyPicks').innerHTML = j.picks.length ? j.picks.map((p) => {
+        const [pid, , pbpm, pcam, pe, pst, miss] = p, [pa, pt] = jyName(p), off = pbpm && bpm ? bpmOff(pbpm, bpm) : null;
+        return `<div class="jb${miss.length ? ' off' : ''}" data-i="${pid}"><div class="jx">` +
+          `<div class="jt">${tag(pid)}${esc(pt)}<span class="ja">${esc(pa)}</span></div>` +
+          `<div class="jm">${pbpm ?? '…'}${off != null && Math.abs(off) >= 0.005 ? `<small>${off >= 0 ? '+' : ''}${(off * 100).toFixed(1)}%</small>` : ''} · ` +
+          `<span class="${miss.includes('key') ? 'clash' : ''}">${pcam || '–'}</span> ${dots(pe)}${pst ? `<span class="jst">${esc(pst)}</span>` : ''}${jyMore(p)}` +
+          miss.map((m) => `<span class="jmiss">≠ ${m}</span>`).join('') + `</div></div>` +
+          `<span class="jl"><button class="ld a" data-d="a">A</button><button class="ld b" data-d="b">B</button></span></div>`;
+      }).join('') : `<div class="jb none"><div class="jx">–</div></div>`;
+    }
+
+    $('journey').addEventListener('click', async (e) => {
+      if (DRAG.dropped) return;
+      const c = e.target.closest('.jc');
+      if (c) { JY.trail = JY.trail.slice(0, +c.dataset.k + 1); return jyState(true); }
+      const b = e.target.closest('.jb[data-i]'); if (!b) return;
+      const id = +b.dataset.i, d = e.target.dataset.d;
+      if (d) {
+        const r = await fetch(`/api/library?i=${id}&deck=${d}`, { method: 'POST' });
+        if (!r.ok) toast(await r.text());
+        return;
+      }
+      JY.trail.push(id); jyState(true);
+    });
+    courseRender();
+    jyShow(JY.on);
 
     // ═══ sounds like: under each deck, the tracks that sound most like it
     // and mix with it (tempo within 8%, a compatible key), for the other deck.
     const likes = { a: {}, b: {} };
     // "digx1_25_fm_-_tempomatic" → "fm - tempomatic": the catalogue number off.
     const shortName = (n) => n.replace(/^[a-z]*\d*[-_ ]?\d+[-_ ]+/i, '').replace(/_/g, ' ');
-    const escHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     function nextState() {
-      const embedded = S.library?.embedded ?? 0;
-      for (const d of DECKS) {
-        const k = S.decks[d], L = likes[d], name = k.loaded ? bare(k.name) : null;
-        if (L.busy || (name === L.name && embedded === L.embedded && lib.tracks.length === L.n)) continue;
-        const i = name ? lib.tracks.findIndex((t) => t[0] === name) : -1;
-        Object.assign(L, { name, embedded, n: lib.tracks.length, i, like: null });
-        if (i < 0) continue;
-        L.busy = true;
-        fetch(`/api/library/like?i=${i}`).then((r) => (r.ok ? r.json() : null))
-          .then((j) => { if (L.i === i) L.like = j?.like || null; }).catch(() => {}).finally(() => (L.busy = false));
-      }
-      drawNext();
-    }
-    function drawNext() {
-      for (const d of DECKS) {
-        const k = S.decks[d], L = likes[d], el = $(`${d}Next`);
-        const o = DECKS.find((x) => x !== d), other = S.decks[o].loaded ? bare(S.decks[o].name) : null;
+      const L = S.library; if (!L) return;
+      DECKS.forEach((d, j) => {
+        const k = S.decks[d], lk = likes[d], id = L.decks[j], other = L.decks[1 - j];
         const tempo = k.loaded && k.bpm ? k.bpm * (1 + k.pitch) : 0;
-        const key = JSON.stringify([L.i, !!L.like, L.embedded, tempo.toFixed(1), k.camelot, other]);
-        if (el.dataset.key === key) continue;
-        el.dataset.key = key;
-        const picks = !L.like || !tempo ? [] : lib.tracks.map((t, j) => ({ j, name: t[0], bpm: t[1], camelot: t[2], s: L.like[j] }))
-          .filter((r) => r.j !== L.i && r.s != null && r.name !== other && r.bpm &&
-            Math.abs(bpmOff(r.bpm, tempo)) <= 0.08 && keyMatch(r.camelot, k.camelot))
-          .sort((x, y) => y.s - x.s).slice(0, 5);
-        el.innerHTML = picks.length ? '<span class="nl">≈</span>' + picks.map((r) => {
-          const off = Math.abs(bpmOff(r.bpm, tempo)), bars = clamp(Math.floor(r.s * 10) - 1, 1, 5);
-          return `<button class="nx" data-i="${r.j}" data-d="${o}" title="${escHtml(r.name)} → deck ${o.toUpperCase()}">` +
-            `<span class="nn">${escHtml(shortName(r.name))}</span><span class="nm"><span class="${off <= 0.03 ? 'ok' : 'near'}">${r.bpm.toFixed(1)}</span>` +
-            `<span class="ok">${r.camelot}</span><span class="lk">${'<i class="on"></i>'.repeat(bars)}${'<i></i>'.repeat(5 - bars)}</span></span></button>`;
-        }).join('') : '';
-      }
+        const key = JSON.stringify([id, tempo.toFixed(1), k.camelot, other]);
+        // New classifications count too, every few seconds at most.
+        const stale = key !== lk.key || (L.embedded !== lk.embedded && performance.now() - lk.at > 5000);
+        if (!stale || lk.busy) return;
+        Object.assign(lk, { key, embedded: L.embedded, at: performance.now() });
+        if (id == null || !tempo) { lk.picks = []; drawNext(d); return; }
+        lk.busy = true;
+        fetch(`/api/library/alike?i=${id}&bpm=${tempo.toFixed(2)}&key=${k.camelot}${other != null ? '&not=' + other : ''}`)
+          .then((r) => (r.ok ? r.json() : [])).then((p) => { lk.picks = p; drawNext(d); }).catch(() => {}).finally(() => (lk.busy = false));
+      });
+    }
+    // [id, name, bpm, camelot, likeness]
+    function drawNext(d) {
+      const k = S.decks[d], el = $(`${d}Next`), o = DECKS.find((x) => x !== d), picks = likes[d].picks || [];
+      const tempo = k.bpm * (1 + k.pitch);
+      el.innerHTML = picks.length ? '<span class="nl">≈</span>' + picks.map(([id, name, bpm, camelot, s]) => {
+        const off = Math.abs(bpmOff(bpm, tempo)), bars = clamp(Math.floor(s * 10) - 1, 1, 5);
+        return `<button class="nx" data-i="${id}" data-d="${o}" title="${esc(name)} → deck ${o.toUpperCase()}">` +
+          `<span class="nn">${esc(shortName(name))}</span><span class="nm"><span class="${off <= 0.03 ? 'ok' : 'near'}">${bpm.toFixed(1)}</span>` +
+          `<span class="ok">${camelot}</span><span class="lk">${'<i class="on"></i>'.repeat(bars)}${'<i></i>'.repeat(5 - bars)}</span></span></button>`;
+      }).join('') : '';
     }
     document.addEventListener('click', async (e) => {
       const b = e.target.closest('.nx'); if (!b) return;

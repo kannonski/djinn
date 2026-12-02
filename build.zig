@@ -16,10 +16,12 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = djinn })).step);
-    // The weight readers and MAEST's windows are plain Zig; the rest of zig/stems needs MLX.
+    // The weight readers, MAEST's windows and EffNet's front end are plain Zig; the rest of zig/stems needs MLX.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/torch.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/safetensors.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/maest.zig"), .target = target }) })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/onnx.zig"), .target = target }) })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet.zig"), .target = target, .imports = &.{.{ .name = "djinn", .module = djinn }} }) })).step);
 
     // Always ReleaseFast, whatever -Doptimize says.
     const fast = b.createModule(.{
@@ -106,6 +108,17 @@ pub fn build(b: *std.Build) void {
         styles_mod.linkSystemLibrary("mlxc", .{});
         const styles = b.addExecutable(.{ .name = "djinn-styles", .root_module = styles_mod });
         b.step("styles", "Build djinn-styles, MAEST music styles on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(styles, .{}).step);
+        const moods_mod = b.createModule(.{
+            .root_source_file = b.path("zig/stems/moods.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{ .name = "djinn", .module = fast }},
+            .link_libc = true,
+        });
+        moods_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
+        moods_mod.linkSystemLibrary("mlxc", .{});
+        const moods = b.addExecutable(.{ .name = "djinn-moods", .root_module = moods_mod });
+        b.step("moods", "Build djinn-moods, EffNet-Discogs vocals, timbre and moods on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(moods, .{}).step);
     }
 }
 

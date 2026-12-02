@@ -7,6 +7,7 @@ const output = @import("output.zig");
 const Server = @import("server.zig").Server;
 const Rane = @import("rane.zig").Rane;
 const Library = @import("library.zig").Library;
+const Lists = @import("lists.zig").Lists;
 const Io = std.Io;
 
 const usage =
@@ -121,24 +122,30 @@ pub fn main(init: std.process.Init) !void {
     var server = try Server.init(gpa, io, &engine, out, marks_path, stems, beats);
     defer server.deinit();
 
-    var library: ?Library = null;
-    defer if (library) |*l| l.deinit(io);
+    var library: ?*Library = null;
+    defer if (library) |l| l.deinit();
+    var lists: ?*Lists = null;
+    defer if (lists) |ls| ls.deinit();
     var controller: Rane = .{ .gpa = gpa, .io = io, .engine = &engine, .server = &server, .library = null, .interrupted = &interrupted };
-    if (library_path) |p| {
-        library = Library.scan(gpa, io, p) catch |err| blk: {
+    if (library_path) |p| if (init.environ_map.get("HOME")) |h| {
+        const cache = try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn" });
+        library = Library.open(gpa, io, p, cache) catch |err| blk: {
             std.log.warn("library {s}: {t}", .{ p, err });
             break :blk null;
         };
-        if (library) |*l| {
-            std.log.info("library: {d} tracks in {s}", .{ l.paths.len, p });
+        if (library) |l| {
+            std.log.info("library: {d} tracks known in {s}", .{ l.total.load(.monotonic), l.root });
             controller.library = l;
             server.library = l;
-            if (init.environ_map.get("HOME")) |h| {
-                l.analyse(gpa, io, try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn/library.tsv" }));
-                l.classify(gpa, io, try sibling(init, "djinn-styles"), try std.fs.path.join(init.arena.allocator(), &.{ h, ".cache/djinn/styles.tsv" }));
-            }
+            l.busy = .{ .ctx = &engine, .f = decksPlaying };
+            lists = Lists.open(gpa, io, l, cache) catch |err| blk: {
+                std.log.warn("no gigs or crates: {t}", .{err});
+                break :blk null;
+            };
+            server.lists = lists;
+            l.start(.{ .styles = try sibling(init, "djinn-styles"), .moods = try sibling(init, "djinn-moods") });
         }
-    }
+    };
     if (rane) {
         const act: std.posix.Sigaction = .{ .handler = .{ .handler = onSignal }, .mask = std.posix.sigemptyset(), .flags = 0 };
         std.posix.sigaction(.INT, &act, null);
@@ -153,6 +160,12 @@ pub fn main(init: std.process.Init) !void {
     try server.serve(try .parse("0.0.0.0", port));
 }
 
+
+fn decksPlaying(ctx: *anyopaque) bool {
+    const e: *djinn.engine.Engine = @ptrCast(@alignCast(ctx));
+    for (&e.decks) |*d| if (d.playing.load(.monotonic)) return true;
+    return false;
+}
 
 fn printDevice(_: void, d: output.Device) void {
     std.debug.print("{s} {s}\n", .{ if (d.default) "*" else " ", d.name });
@@ -184,6 +197,8 @@ fn usageError() error{Usage} {
 test {
     _ = @import("server.zig");
     _ = @import("library.zig");
+    _ = @import("lists.zig");
+    _ = @import("tags.zig");
 }
 
 /// malloc for small blocks, the OS's pages for large ones: macOS malloc keeps

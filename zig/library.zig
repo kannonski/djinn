@@ -1,192 +1,812 @@
-//! The audio files under a folder, sorted by path, for a controller to browse,
-//! each with its tempo and key once analysed and its styles once classified
-//! (in the background, kept in cache files).
+//! The audio files under a folder, for a controller and the pages to browse,
+//! each with its tempo and key once analysed and its styles and sound once
+//! classified, in the background. Sized for hundreds of thousands of tracks:
+//! what is known goes to a journal that only grows, a line a fact, and each
+//! track's embedding to a file at its own offset; the folder is walked in the
+//! background; a page asks for the rows it shows of a view filtered and
+//! sorted here, which the browse knobs walk.
 
 const std = @import("std");
 const djinn = @import("djinn");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.library);
+const djinn_tags = @import("tags.zig");
+
+pub const none = std.math.maxInt(u32);
 
 pub const Library = struct {
+    gpa: Allocator,
+    io: Io,
+    /// The folder, absolute, without a trailing slash.
+    root: []const u8,
     arena: std.heap.ArenaAllocator,
-    /// Absolute paths.
-    paths: []const []const u8,
-    meta: []Meta,
-    /// The track the browse knob is on.
-    cursor: std.atomic.Value(usize) = .init(0),
-    analysed: std.atomic.Value(usize) = .init(0),
-    styled: std.atomic.Value(usize) = .init(0),
-    embedded: std.atomic.Value(usize) = .init(0),
-    /// Each track's sound as djinn-styles embeds it, `embedding_size`
-    /// float16 a track, from `classify` on.
-    embeddings: []f16 = &.{},
-    next: std.atomic.Value(usize) = .init(0),
+
+    /// Guards the shape: tracks and styles added, columns grown. Held shared
+    /// to read anything, or to set a track's fields.
+    lock: Io.RwLock = .init,
+    /// Each track's absolute path, by id; never moves.
+    paths: std.ArrayList([]const u8) = .empty,
+    ids: std.StringHashMapUnmanaged(u32) = .empty,
+    /// Each track's path under the root, folded, then a newline; track i's
+    /// starts at `fold_at[i]`, which has one more entry than there are tracks.
+    folded: std.ArrayList(u8) = .empty,
+    fold_at: std.ArrayList(u32) = .empty,
+    tracks: std.MultiArrayList(Track) = .empty,
+    /// Style labels ("Category---Style"), by id.
+    labels: std.ArrayList([]const u8) = .empty,
+    label_ids: std.StringHashMapUnmanaged(u16) = .empty,
+
+    /// Bumped by anything a view shows.
+    gen: std.atomic.Value(u64) = .init(1),
+    /// Bumped when tracks come or go.
+    shape: std.atomic.Value(u64) = .init(1),
+    /// Of the tracks shown (found under the root): how many, and how many
+    /// analysed, classified, embedded; and how many the last walk missed.
+    total: std.atomic.Value(u32) = .init(0),
+    analysed: std.atomic.Value(u32) = .init(0),
+    styled: std.atomic.Value(u32) = .init(0),
+    embedded: std.atomic.Value(u32) = .init(0),
+    missing: std.atomic.Value(u32) = .init(0),
+    scanning: std.atomic.Value(bool) = .init(true),
+
+    journal: ?Io.File = null,
+    journal_len: u64 = 0,
+    journal_lock: Io.Mutex = .init,
+
+    /// Embeddings, `embedding_size` float16 at id × `record`; mapped while
+    /// `alike` reads them, so that the pages it touched leave with it.
+    emb_file: ?Io.File = null,
+    emb_map: []align(std.heap.page_size_min) const u8 = &.{},
+    /// Guards the map and the per-dimension sums `alike` standardizes with.
+    emb_lock: Io.Mutex = .init,
+    stats: ?*Stats = null,
+
+    /// The view the browse knobs walk: the last a page asked for, all tracks
+    /// by path until then. Guarded by `query_lock`, as is all below.
+    query_lock: Io.Mutex = .init,
+    view: std.ArrayList(u32) = .empty,
+    view_q: std.ArrayList(u8) = .empty,
+    view_sort: Sort = .i,
+    view_desc: bool = false,
+    view_gen: u64 = 0,
+    view_scope: u64 = 0,
+    /// Each row's number in its scope's order, when the view has a scope.
+    view_num: std.ArrayList(u32) = .empty,
+    /// Shown tracks by path, and each track's place there (none if hidden).
+    by_path: std.ArrayList(u32) = .empty,
+    rank: std.ArrayList(u32) = .empty,
+    by_name: std.ArrayList(u32) = .empty,
+    orders_shape: u64 = 0,
+    /// By bpm, key, style: (sort key << 32 | rank), sorted.
+    sorted: [3]Sorted = @splat(.{}),
+    /// The track the browse knob is on, and its row in the view (none: not in it).
+    cursor: std.atomic.Value(u32) = .init(none),
+    cursor_row: std.atomic.Value(u32) = .init(none),
+    /// Rows in the view.
+    view_count: std.atomic.Value(u32) = .init(0),
+
+    /// Tracks a page shows that want analysing or classifying first.
+    wanted: [128]u32 = undefined,
+    wanted_len: usize = 0,
+    want_lock: Io.Mutex = .init,
+    next_analysis: std.atomic.Value(u32) = .init(0),
+    next_styles: std.atomic.Value(u32) = .init(0),
+    next_moods: std.atomic.Value(u32) = .init(0),
+    /// Whether a deck plays: then only two analyses run at a time.
+    busy: ?Busy = null,
     tasks: Io.Group = .init,
-    save_lock: Io.Mutex = .init,
-    /// The rows a page shows, in its order, which the browse knobs walk;
-    /// all tracks until a page says.
-    view: []u32,
-    view_len: ?usize = null,
-    view_lock: Io.Mutex = .init,
 
-    pub const Meta = struct {
-        ready: std.atomic.Value(bool) = .init(false),
+    pub const Track = struct {
         bpm: f32 = 0,
-        camelot: [3]u8 = @splat(' '),
-        key: [12]u8 = @splat(' '),
-        has_styles: std.atomic.Value(bool) = .init(false),
-        has_embedding: std.atomic.Value(bool) = .init(false),
-        styles_len: u8 = 0,
-        /// djinn-styles' top styles: "Category---Style:score", semicolon-separated.
-        styles_buf: [200]u8 = undefined,
-
-        pub fn styles(m: *const Meta) ?[]const u8 {
-            return if (m.has_styles.load(.acquire)) m.styles_buf[0..m.styles_len] else null;
-        }
+        /// Camelot: (number - 1) × 2, + 1 for B; `no_key` unknown.
+        key: u8 = no_key,
+        /// `Flag`s; read and set atomically.
+        flags: u16 = 0,
+        styles: [3]u16 = @splat(no_style),
+        /// Score × 250.
+        scores: [3]u8 = @splat(0),
+        /// All 0: unknown.
+        energy: Energy = .{},
+        /// From the tags (0 unknown), and title, artist, album and label
+        /// separated by `tag_sep`, in the arena.
+        year: u16 = 0,
+        tags: []const u8 = "",
+        /// Each `Feel`'s probability × 250; `no_feel` unknown.
+        feels: [feels_n]u8 = @splat(no_feel),
     };
 
+    /// djinn-moods' columns, in order.
+    pub const Feel = enum { voice, bright, dance, happy, sad, aggressive, relaxed, party };
+    const feels_n = std.enums.values(Feel).len;
+    const no_feel: u8 = 255;
+
+    /// What runs the models: djinn-styles and djinn-moods.
+    pub const Tools = struct { styles: ?[]const u8 = null, moods: ?[]const u8 = null };
+
+    const tag_sep = 0x1f;
+
+    pub const Energy = djinn.analysis.Energy;
+
+    pub const Flag = struct {
+        pub const analysed: u16 = 1;
+        pub const styled: u16 = 2;
+        pub const embedded: u16 = 4;
+        /// Not found by the last walk.
+        pub const missing: u16 = 8;
+        /// Not under this library's folder (the journal keeps other folders').
+        pub const outside: u16 = 16;
+        const claimed_analysis: u16 = 32;
+        const claimed_styles: u16 = 64;
+        pub const energized: u16 = 128;
+        pub const tagged: u16 = 256;
+        pub const mooded: u16 = 512;
+        const claimed_moods: u16 = 1024;
+        const hidden = missing | outside;
+    };
+
+    pub const Busy = struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool };
+    pub const Sort = enum { i, name, bpm, key, style };
+    /// Tracks a view keeps to, in their order, which "#" sorts by; `key`
+    /// (not 0) changes whenever they do.
+    pub const Scope = struct { key: u64, ids: []const u32 };
+    const Sorted = struct { keys: std.ArrayList(u64) = .empty, gen: u64 = 0, shape: u64 = 0 };
+
+    pub const no_key: u8 = 255;
+    const no_style: u16 = std.math.maxInt(u16);
+    /// Styles scored less are not shown, nor matched.
+    const min_score: u8 = 50;
+
     pub const embedding_size = 2304;
-    const embedding_b64 = std.base64.standard.Encoder.calcSize(2 * embedding_size);
+    const record = 2 * embedding_size;
+    const embedding_b64 = std.base64.standard.Encoder.calcSize(record);
+
+    const Stats = struct {
+        sum: [embedding_size]f64 = @splat(0),
+        sq: [embedding_size]f64 = @splat(0),
+        count: f64 = 0,
+    };
 
     const exts = [_][]const u8{ ".mp3", ".flac", ".wav", ".aif", ".aiff", ".m4a", ".aac", ".ogg", ".opus", ".alac" };
 
-    pub fn scan(gpa: Allocator, io: Io, root: []const u8) !Library {
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        errdefer arena.deinit();
-        const a = arena.allocator();
-        var list: std.ArrayList([]const u8) = .empty;
-        var dir = try Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
-        defer dir.close(io);
-        var walker = try dir.walk(gpa);
-        defer walker.deinit();
-        while (walker.next(io) catch null) |e| {
-            if (e.kind != .file or e.basename[0] == '.') continue;
-            const ext = std.fs.path.extension(e.basename);
-            for (exts) |x| if (std.ascii.eqlIgnoreCase(ext, x)) {
-                try list.append(a, try std.fs.path.join(a, &.{ root, e.path }));
-                break;
-            };
-        }
-        std.mem.sort([]const u8, list.items, {}, lessIgnoreCase);
-        const meta = try a.alloc(Meta, list.items.len);
-        @memset(meta, .{});
-        return .{ .arena = arena, .paths = list.items, .meta = meta, .view = try a.alloc(u32, list.items.len) };
+    /// The library of `root`, with what `cache` (a folder) knows of it; the
+    /// tracks are those found last time until `start` walks the folder.
+    pub fn open(gpa: Allocator, io: Io, root: []const u8, cache: []const u8) !*Library {
+        const l = try gpa.create(Library);
+        errdefer gpa.destroy(l);
+        l.* = .{ .gpa = gpa, .io = io, .root = undefined, .arena = .init(gpa) };
+        errdefer l.free();
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const real = if (Io.Dir.cwd().realPathFile(io, root, &buf)) |n| buf[0..n] else |_| root;
+        l.root = try l.arena.allocator().dupe(u8, std.mem.trimEnd(u8, real, "/"));
+        try l.fold_at.append(gpa, 0);
+
+        const cwd = Io.Dir.cwd();
+        cwd.createDirPath(io, cache) catch {};
+        const jpath = try std.fs.path.join(gpa, &.{ cache, "library.journal" });
+        defer gpa.free(jpath);
+        const epath = try std.fs.path.join(gpa, &.{ cache, "library.f16" });
+        defer gpa.free(epath);
+        const new_journal = if (cwd.access(io, jpath, .{})) false else |_| true;
+        // One djinn keeps a library at a time; another only reads it.
+        l.journal = cwd.createFile(io, jpath, .{ .read = true, .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |err| blk: {
+            log.warn("{s}: {t}: nothing learnt is kept", .{ jpath, err });
+            break :blk null;
+        };
+        if (l.journal != null) l.emb_file = cwd.createFile(io, epath, .{ .read = true, .truncate = false }) catch null;
+        if (l.emb_file == null) l.emb_file = cwd.openFile(io, epath, .{}) catch null;
+
+        const data = cwd.readFileAlloc(io, jpath, gpa, .unlimited) catch |err| switch (err) {
+            error.FileNotFound => try gpa.alloc(u8, 0),
+            else => return err,
+        };
+        defer gpa.free(data);
+        // A line cut short by a crash goes.
+        const whole = if (std.mem.lastIndexOfScalar(u8, data, '\n')) |n| n + 1 else 0;
+        try l.replay(data[0..whole]);
+        l.journal_len = whole;
+        if (whole < data.len) if (l.journal) |f| f.setLength(io, whole) catch {};
+        if (new_journal) l.import(cache);
+        l.recount();
+        return l;
     }
 
-    pub fn deinit(l: *Library, io: Io) void {
-        l.tasks.cancel(io);
+    /// Walks the folder, then analyses and (with `tools`) classifies what is
+    /// not known yet, in the background.
+    pub fn start(l: *Library, tools: Tools) void {
+        l.tasks.concurrent(l.io, background, .{ l, tools }) catch |err| log.warn("no background work: {t}", .{err});
+    }
+
+    pub fn deinit(l: *Library) void {
+        l.tasks.cancel(l.io);
+        l.free();
+        l.gpa.destroy(l);
+    }
+
+    fn free(l: *Library) void {
+        const gpa = l.gpa;
+        if (l.journal) |f| f.close(l.io);
+        if (l.emb_file) |f| f.close(l.io);
+        if (l.emb_map.len > 0) std.posix.munmap(l.emb_map);
+        if (l.stats) |s| gpa.destroy(s);
+        l.paths.deinit(gpa);
+        l.ids.deinit(gpa);
+        l.folded.deinit(gpa);
+        l.fold_at.deinit(gpa);
+        l.tracks.deinit(gpa);
+        l.labels.deinit(gpa);
+        l.label_ids.deinit(gpa);
+        l.view.deinit(gpa);
+        l.view_q.deinit(gpa);
+        l.view_num.deinit(gpa);
+        l.by_path.deinit(gpa);
+        l.rank.deinit(gpa);
+        l.by_name.deinit(gpa);
+        for (&l.sorted) |*s| s.keys.deinit(gpa);
         l.arena.deinit();
     }
 
+    // ── tracks ──────────────────────────────────────────
+
+    /// Whether this djinn keeps what it learns (another may hold the library).
+    pub fn keeps(l: *const Library) bool {
+        return l.journal != null;
+    }
+
+    pub fn len(l: *Library) usize {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        return l.paths.items.len;
+    }
+
+    /// Track `id`'s path; it stays valid as long as the library.
+    pub fn path(l: *Library, id: u32) []const u8 {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        return l.paths.items[id];
+    }
+
     /// File name without its extension.
-    pub fn name(l: *const Library, i: usize) []const u8 {
-        const b = std.fs.path.basename(l.paths[i]);
+    pub fn name(l: *Library, id: u32) []const u8 {
+        return baseName(l.path(id));
+    }
+
+    fn baseName(p: []const u8) []const u8 {
+        const b = std.fs.path.basename(p);
         return b[0 .. b.len - std.fs.path.extension(b).len];
     }
 
-    /// The rows shown: track indices, comma-separated.
-    pub fn setView(l: *Library, io: Io, rows: []const u8) !void {
-        l.view_lock.lockUncancelable(io);
-        defer l.view_lock.unlock(io);
-        errdefer l.view_len = null;
+    pub fn find(l: *Library, p: []const u8) ?u32 {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        return l.ids.get(p);
+    }
+
+    fn under(l: *const Library, p: []const u8) bool {
+        return p.len > l.root.len + 1 and std.mem.startsWith(u8, p, l.root) and p[l.root.len] == '/';
+    }
+
+    /// Adds a track; the caller holds `lock` (or is alone) and journals it.
+    fn add(l: *Library, p: []const u8) !u32 {
+        const gpa = l.gpa;
+        const id: u32 = @intCast(l.paths.items.len);
+        const own = try l.arena.allocator().dupe(u8, p);
+        const in = l.under(own);
+        try l.paths.ensureUnusedCapacity(gpa, 1);
+        try l.tracks.ensureUnusedCapacity(gpa, 1);
+        try l.fold_at.ensureUnusedCapacity(gpa, 1);
+        const gop = try l.ids.getOrPut(gpa, own);
+        // A path twice (a journal written by hand): the second one stays hidden.
+        const dup = gop.found_existing;
+        if (!dup) gop.value_ptr.* = id;
+        try fold(gpa, &l.folded, if (in) own[l.root.len + 1 ..] else own);
+        try l.folded.append(gpa, '\n');
+        l.paths.appendAssumeCapacity(own);
+        l.tracks.appendAssumeCapacity(.{ .flags = if (in and !dup) 0 else Flag.outside });
+        l.fold_at.appendAssumeCapacity(@intCast(l.folded.items.len));
+        return id;
+    }
+
+    fn flagsPtr(l: *Library, id: u32) *u16 {
+        return &l.tracks.items(.flags)[id];
+    }
+
+    fn flagsOf(l: *Library, id: u32) u16 {
+        return @atomicLoad(u16, l.flagsPtr(id), .acquire);
+    }
+
+    /// Sets `bit`, counting it for a shown track the first time; the caller
+    /// holds `lock` shared.
+    fn mark(l: *Library, id: u32, bit: u16, counter: ?*std.atomic.Value(u32)) void {
+        const old = @atomicRmw(u16, l.flagsPtr(id), .Or, bit, .acq_rel);
+        if (old & bit == 0 and old & Flag.hidden == 0) if (counter) |c| {
+            _ = c.fetchAdd(1, .monotonic);
+        };
+        _ = l.gen.fetchAdd(1, .release);
+    }
+
+    fn setAnalysis(l: *Library, id: u32, bpm: f32, key: u8) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return;
+        l.tracks.items(.bpm)[id] = bpm;
+        l.tracks.items(.key)[id] = key;
+        l.mark(id, Flag.analysed, &l.analysed);
+    }
+
+    fn setEnergy(l: *Library, id: u32, e: Energy) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return;
+        l.tracks.items(.energy)[id] = e;
+        l.mark(id, Flag.energized, null);
+    }
+
+    /// "title\x1fartist\x1falbum\x1flabel".
+    fn setTags(l: *Library, id: u32, year: u16, packed_tags: []const u8) void {
+        const own = blk: {
+            l.lock.lockUncancelable(l.io);
+            defer l.lock.unlock(l.io);
+            break :blk l.arena.allocator().dupe(u8, packed_tags) catch return;
+        };
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return;
+        l.tracks.items(.year)[id] = year;
+        l.tracks.items(.tags)[id] = own;
+        l.mark(id, Flag.tagged, null);
+    }
+
+    fn readTags(l: *Library, id: u32) void {
+        var t: djinn_tags.Tags = undefined;
+        djinn_tags.read(l.io, l.path(id), &t) catch {};
+        var buf: [1100]u8 = undefined;
+        const packed_tags = std.fmt.bufPrint(&buf, "{s}\x1f{s}\x1f{s}\x1f{s}", .{ t.title, t.artist, t.album, t.label }) catch return;
+        l.setTags(id, t.year, packed_tags);
+        var line: [1200]u8 = undefined;
+        l.append(std.fmt.bufPrint(&line, "G\t{d}\t{d}\t{s}\t{s}\t{s}\t{s}\n", .{ id, t.year, t.title, t.artist, t.album, t.label }) catch return);
+    }
+
+    /// Track `id`'s tag `k` (0 title, 1 artist, 2 album, 3 label).
+    fn tag(t: TrackSlice, id: u32, k: usize) []const u8 {
+        var it = std.mem.splitScalar(u8, t.items(.tags)[id], tag_sep);
+        var j: usize = 0;
+        while (it.next()) |x| : (j += 1) if (j == k) return x;
+        return "";
+    }
+
+    fn setFeels(l: *Library, id: u32, v: [feels_n]u8) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return;
+        l.tracks.items(.feels)[id] = v;
+        l.mark(id, Flag.mooded, null);
+    }
+
+    /// djinn-moods' probabilities, "0.123\t…" (empty: could not be had).
+    fn parseFeels(text: []const u8) [feels_n]u8 {
+        var v: [feels_n]u8 = @splat(no_feel);
+        var it = std.mem.splitScalar(u8, text, '\t');
+        for (&v) |*x| {
+            const p = std.fmt.parseFloat(f32, it.next() orelse return @splat(no_feel)) catch return @splat(no_feel);
+            x.* = @intFromFloat(@round(std.math.clamp(p, 0, 1) * 250));
+        }
+        return v;
+    }
+
+    fn journalEnergy(l: *Library, id: u32, e: Energy) void {
+        l.appendFmt("E\t{d}\t{d:.4}\t{d:.4}\t{d:.4}\t{d:.4}\n", .{ id, e.flux, e.kick, e.low, e.high });
+    }
+
+    /// `styles`: "Category---Style:score;…", best first.
+    fn setStyles(l: *Library, id: u32, styles: []const u8, embedded: bool) void {
+        var sid: [3]u16 = @splat(no_style);
+        var score: [3]u8 = @splat(0);
         var n: usize = 0;
-        var it = std.mem.tokenizeAny(u8, rows, ", \n");
-        while (it.next()) |row| : (n += 1) {
-            if (n == l.view.len) return error.TooManyRows;
-            const i = try std.fmt.parseInt(u32, row, 10);
-            if (i >= l.paths.len) return error.NoSuchTrack;
-            l.view[n] = i;
+        var it = std.mem.splitScalar(u8, styles, ';');
+        while (it.next()) |e| {
+            if (n == 3) break;
+            const c = std.mem.lastIndexOfScalar(u8, e, ':') orelse continue;
+            const s = std.fmt.parseFloat(f32, e[c + 1 ..]) catch continue;
+            sid[n] = l.intern(e[0..c]) catch continue;
+            score[n] = @intFromFloat(@round(std.math.clamp(s, 0, 1) * 250));
+            n += 1;
         }
-        l.view_len = n;
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return;
+        l.tracks.items(.styles)[id] = sid;
+        l.tracks.items(.scores)[id] = score;
+        l.mark(id, Flag.styled, &l.styled);
+        if (embedded) l.mark(id, Flag.embedded, &l.embedded);
     }
 
-    /// Moves the cursor `by` rows of the view; off the view, to its first row.
-    pub fn browse(l: *Library, io: Io, by: i32) ?usize {
-        l.view_lock.lockUncancelable(io);
-        defer l.view_lock.unlock(io);
-        const cur = l.cursor.load(.monotonic);
-        const at: usize = if (l.view_len) |n| blk: {
-            if (n == 0) return null;
-            const v = l.view[0..n];
-            const j = std.mem.indexOfScalar(u32, v, @intCast(cur)) orelse break :blk v[0];
-            break :blk v[step(j, by, n)];
-        } else if (l.paths.len == 0) return null else step(cur, by, l.paths.len);
-        l.cursor.store(at, .monotonic);
-        return at;
+    fn intern(l: *Library, label: []const u8) !u16 {
+        {
+            l.lock.lockSharedUncancelable(l.io);
+            defer l.lock.unlockShared(l.io);
+            if (l.label_ids.get(label)) |id| return id;
+        }
+        l.lock.lockUncancelable(l.io);
+        defer l.lock.unlock(l.io);
+        const gop = try l.label_ids.getOrPut(l.gpa, label);
+        if (!gop.found_existing) {
+            errdefer _ = l.label_ids.remove(label);
+            if (l.labels.items.len == no_style) return error.TooManyStyles;
+            const own = try l.arena.allocator().dupe(u8, label);
+            try l.labels.append(l.gpa, own);
+            gop.key_ptr.* = own;
+            gop.value_ptr.* = @intCast(l.labels.items.len - 1);
+        }
+        return gop.value_ptr.*;
     }
 
-    fn step(at: usize, by: i32, n: usize) usize {
-        return @intCast(std.math.clamp(@as(i64, @intCast(at)) + by, 0, @as(i64, @intCast(n)) - 1));
+    /// Counts the shown tracks again; the caller holds `lock` (or is alone).
+    fn recount(l: *Library) void {
+        var c: [5]u32 = @splat(0);
+        for (l.tracks.items(.flags)) |f| {
+            if (f & Flag.outside != 0) continue;
+            if (f & Flag.missing != 0) {
+                c[4] += 1;
+                continue;
+            }
+            c[0] += 1;
+            if (f & Flag.analysed != 0) c[1] += 1;
+            if (f & Flag.styled != 0) c[2] += 1;
+            if (f & Flag.embedded != 0) c[3] += 1;
+        }
+        l.total.store(c[0], .monotonic);
+        l.analysed.store(c[1], .monotonic);
+        l.styled.store(c[2], .monotonic);
+        l.embedded.store(c[3], .monotonic);
+        l.missing.store(c[4], .monotonic);
+        _ = l.shape.fetchAdd(1, .release);
+        _ = l.gen.fetchAdd(1, .release);
     }
 
-    /// Reads what `cache` (a file) knows, then analyses the rest in the
-    /// background, writing them to it as it goes.
-    pub fn analyse(l: *Library, gpa: Allocator, io: Io, cache: []const u8) void {
-        l.load(gpa, io, cache) catch |err| if (err != error.FileNotFound) log.warn("{s}: {t}", .{ cache, err });
-        log.info("{d} of {d} tracks analysed", .{ l.analysed.load(.monotonic), l.paths.len });
-        // Two at a time: the decks play meanwhile.
-        for (0..2) |_| l.tasks.concurrent(io, worker, .{ l, gpa, io, cache }) catch break;
-    }
+    // ── journal ─────────────────────────────────────────
+    //
+    //   T path                 a track; ids count from 0 in order
+    //   A id bpm camelot       analysed ("0 -": could not be)
+    //   S id embedded styles   classified (embedded: 1 if its embedding is in
+    //                          the .f16 file, written before this line)
+    //   E id flux kick low high  its energy (all 0: could not be measured)
+    //   G id year title artist album label  its tags (year 0: unknown)
+    //   M id voice bright dance happy sad aggressive relaxed party
+    //                          djinn-moods' probabilities (none: could not be)
 
-    fn load(l: *Library, gpa: Allocator, io: Io, cache: []const u8) !void {
-        const data = try Io.Dir.cwd().readFileAlloc(io, cache, gpa, .limited(64 << 20));
-        defer gpa.free(data);
-        var lines = std.mem.tokenizeScalar(u8, data, '\n');
+    fn replay(l: *Library, data: []const u8) !void {
+        var lines = std.mem.splitScalar(u8, data, '\n');
         while (lines.next()) |line| {
-            // bpm, camelot, key, path
-            var f = std.mem.splitScalar(u8, line, '\t');
-            const bpm = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
-            const camelot = f.next() orelse continue;
-            const key = f.next() orelse continue;
-            const path = f.rest();
-            const i = l.find(path) orelse continue;
-            l.set(i, bpm, camelot, key);
+            if (line.len < 2 or line[1] != '\t') continue;
+            const rest = line[2..];
+            switch (line[0]) {
+                'T' => _ = try l.add(rest),
+                'A' => {
+                    var f = std.mem.splitScalar(u8, rest, '\t');
+                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
+                    const bpm = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
+                    l.setAnalysis(id, bpm, camelotCode(f.next() orelse continue));
+                },
+                'S' => {
+                    var f = std.mem.splitScalar(u8, rest, '\t');
+                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
+                    const e = f.next() orelse continue;
+                    l.setStyles(id, f.rest(), std.mem.eql(u8, e, "1"));
+                },
+                'G' => {
+                    var f = std.mem.splitScalar(u8, rest, '\t');
+                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
+                    const year = std.fmt.parseInt(u16, f.next() orelse continue, 10) catch continue;
+                    var buf: [1100]u8 = undefined;
+                    var w: Io.Writer = .fixed(&buf);
+                    var k: usize = 0;
+                    while (f.next()) |x| : (k += 1) {
+                        if (k > 0) w.writeByte(tag_sep) catch break;
+                        w.writeAll(x) catch break;
+                    }
+                    l.setTags(id, year, w.buffered());
+                },
+                'M' => {
+                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len;
+                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
+                    l.setFeels(id, parseFeels(if (tab < rest.len) rest[tab + 1 ..] else ""));
+                },
+                'E' => {
+                    var f = std.mem.splitScalar(u8, rest, '\t');
+                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
+                    var v: [4]f32 = undefined;
+                    const ok = for (&v) |*x| {
+                        x.* = std.fmt.parseFloat(f32, f.next() orelse break false) catch break false;
+                    } else true;
+                    if (ok) l.setEnergy(id, .{ .flux = v[0], .kick = v[1], .low = v[2], .high = v[3] });
+                },
+                else => {},
+            }
         }
     }
 
-    fn find(l: *const Library, path: []const u8) ?usize {
-        const i = std.sort.lowerBound([]const u8, l.paths, path, orderIgnoreCase);
-        return if (i < l.paths.len and std.mem.eql(u8, l.paths[i], path)) i else null;
+    fn append(l: *Library, bytes: []const u8) void {
+        const f = l.journal orelse return;
+        l.journal_lock.lockUncancelable(l.io);
+        defer l.journal_lock.unlock(l.io);
+        f.writePositionalAll(l.io, bytes, l.journal_len) catch |err| return log.warn("journal: {t}", .{err});
+        l.journal_len += bytes.len;
     }
 
-    fn set(l: *Library, i: usize, bpm: f32, camelot: []const u8, key: []const u8) void {
-        const m = &l.meta[i];
-        if (m.ready.load(.acquire)) return;
-        m.bpm = bpm;
-        @memcpy(m.camelot[0..@min(camelot.len, 3)], camelot[0..@min(camelot.len, 3)]);
-        @memcpy(m.key[0..@min(key.len, 12)], key[0..@min(key.len, 12)]);
-        m.ready.store(true, .release);
-        _ = l.analysed.fetchAdd(1, .monotonic);
+    fn appendFmt(l: *Library, comptime fmt: []const u8, args: anytype) void {
+        var buf: [1024]u8 = undefined;
+        l.append(std.fmt.bufPrint(&buf, fmt, args) catch return);
     }
 
-    fn worker(l: *Library, gpa: Allocator, io: Io, cache: []const u8) Io.Cancelable!void {
+    /// The track at `p`, added and journalled if new.
+    fn getOrAdd(l: *Library, p: []const u8) !u32 {
+        if (l.find(p)) |id| return id;
+        l.lock.lockUncancelable(l.io);
+        defer l.lock.unlock(l.io);
+        if (l.ids.get(p)) |id| return id;
+        const id = try l.add(p);
+        l.appendFmt("T\t{s}\n", .{p});
+        return id;
+    }
+
+    /// What djinn kept before the journal: library.tsv and styles.tsv.
+    fn import(l: *Library, cache: []const u8) void {
+        const gpa = l.gpa;
+        const cwd = Io.Dir.cwd();
+        var n: usize = 0;
+        const lp = std.fs.path.join(gpa, &.{ cache, "library.tsv" }) catch return;
+        defer gpa.free(lp);
+        if (cwd.readFileAlloc(l.io, lp, gpa, .unlimited)) |data| {
+            defer gpa.free(data);
+            var lines = std.mem.tokenizeScalar(u8, data, '\n');
+            while (lines.next()) |line| {
+                // bpm, camelot, key, path
+                var f = std.mem.splitScalar(u8, line, '\t');
+                const bpm = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
+                const cam = f.next() orelse continue;
+                _ = f.next() orelse continue;
+                const id = l.getOrAdd(f.rest()) catch continue;
+                l.setAnalysis(id, bpm, camelotCode(cam));
+                l.appendFmt("A\t{d}\t{d:.2}\t{s}\n", .{ id, bpm, camelotName(camelotCode(cam)) });
+                n += 1;
+            }
+        } else |_| {}
+        const sp = std.fs.path.join(gpa, &.{ cache, "styles.tsv" }) catch return;
+        defer gpa.free(sp);
+        if (cwd.readFileAlloc(l.io, sp, gpa, .unlimited)) |data| {
+            defer gpa.free(data);
+            var lines = std.mem.tokenizeScalar(u8, data, '\n');
+            while (lines.next()) |line| {
+                // styles, embedding (base64 float16, or empty), path
+                const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
+                const tab2 = std.mem.indexOfScalarPos(u8, line, tab + 1, '\t') orelse continue;
+                const id = l.getOrAdd(line[tab2 + 1 ..]) catch continue;
+                l.classified(id, line[0..tab], line[tab + 1 .. tab2]);
+            }
+        } else |_| {}
+        if (n > 0) log.info("imported {d} analysed tracks from {s}", .{ n, lp });
+    }
+
+    /// djinn-styles' answer for track `id`: styles, and its embedding in
+    /// base64 float16 (or empty).
+    fn classified(l: *Library, id: u32, styles: []const u8, b64: []const u8) void {
+        var e: [record]u8 align(8) = undefined;
+        const embedded = b64.len == embedding_b64 and l.emb_file != null and blk: {
+            std.base64.standard.Decoder.decode(&e, b64) catch break :blk false;
+            l.emb_file.?.writePositionalAll(l.io, &e, @as(u64, id) * record) catch |err| {
+                log.warn("embeddings: {t}", .{err});
+                break :blk false;
+            };
+            break :blk true;
+        };
+        if (embedded) {
+            l.emb_lock.lockUncancelable(l.io);
+            defer l.emb_lock.unlock(l.io);
+            if (l.stats) |s| addStats(s, std.mem.bytesAsSlice(f16, &e));
+        }
+        l.setStyles(id, styles, embedded);
+        var buf: [512]u8 = undefined;
+        l.append(std.fmt.bufPrint(&buf, "S\t{d}\t{d}\t{s}\n", .{ id, @intFromBool(embedded), styles }) catch return);
+    }
+
+    // ── the walk, and the work it leaves ────────────────
+
+    fn background(l: *Library, tools: Tools) Io.Cancelable!void {
+        l.scan() catch |err| {
+            if (err == error.Canceled) return error.Canceled;
+            log.warn("{s}: {t}", .{ l.root, err });
+        };
+        l.scanning.store(false, .release);
+        // The orders by path and name, ready for the first page.
+        l.query("", .i, false) catch {};
+        const cpus = std.Thread.getCpuCount() catch 4;
+        const n = std.math.clamp(cpus / 2, 2, 6);
+        for (0..n) |k| l.tasks.concurrent(l.io, analysisWorker, .{ l, k }) catch break;
+        if (tools.styles != null or tools.moods != null) l.tasks.concurrent(l.io, modelWorker, .{ l, tools }) catch |err| log.warn("styles: {t}", .{err});
+    }
+
+    /// Adds what is new under the root, and flags what is not there any more.
+    pub fn scan(l: *Library) !void {
+        const io = l.io;
+        const gpa = l.gpa;
+        const t0 = Io.Timestamp.now(io, .awake);
+        const known = l.len();
+        var seen: std.DynamicBitSetUnmanaged = try .initEmpty(gpa, known);
+        defer seen.deinit(gpa);
+        var fresh: std.ArrayList(u8) = .empty;
+        defer fresh.deinit(gpa);
+        var added: usize = 0;
+        var dir = try Io.Dir.cwd().openDir(io, l.root, .{ .iterate = true });
+        defer dir.close(io);
+        var walker = try dir.walk(gpa);
+        defer walker.deinit();
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        // Cut short, the walk flags nothing missing.
+        var whole = true;
         while (true) {
-            const i = l.next.fetchAdd(1, .monotonic);
-            if (i >= l.paths.len) return;
-            if (l.meta[i].ready.load(.acquire)) continue;
-            l.analyseOne(gpa, io, i) catch |err| {
+            const e = walker.next(io) catch |err| {
                 if (err == error.Canceled) return error.Canceled;
-                log.warn("{s}: {t}", .{ l.paths[i], err });
+                log.warn("{s}: {t}: the walk stops here", .{ l.root, err });
+                whole = false;
+                break;
+            } orelse break;
+            if (e.basename.len == 0 or e.basename[0] == '.') continue;
+            switch (e.kind) {
+                .file, .sym_link, .unknown => {},
+                else => continue,
+            }
+            if (!isAudio(e.basename)) continue;
+            const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ l.root, e.path }) catch continue;
+            if (l.find(p)) |id| {
+                if (id < known) seen.set(id);
+                continue;
+            }
+            try fresh.appendSlice(gpa, p);
+            try fresh.append(gpa, 0);
+            if (fresh.items.len > 1 << 20) added += try l.addAll(&fresh);
+        }
+        added += try l.addAll(&fresh);
+        {
+            l.lock.lockUncancelable(io);
+            defer l.lock.unlock(io);
+            const flags = l.tracks.items(.flags);
+            for (0..known) |i| {
+                if (flags[i] & Flag.outside != 0) continue;
+                if (seen.isSet(i)) {
+                    flags[i] &= ~Flag.missing;
+                } else if (whole) flags[i] |= Flag.missing;
+            }
+            l.recount();
+        }
+        const ms = @divTrunc(t0.untilNow(io, .awake).toNanoseconds(), std.time.ns_per_ms);
+        log.info("{d} tracks in {s} ({d} new, {d} missing), walked in {d} ms", .{ l.total.load(.monotonic), l.root, added, l.missing.load(.monotonic), ms });
+    }
+
+    /// Adds `paths` (each ended by a 0), journalled at once.
+    fn addAll(l: *Library, paths: *std.ArrayList(u8)) !usize {
+        if (paths.items.len == 0) return 0;
+        var lines: std.ArrayList(u8) = .empty;
+        defer lines.deinit(l.gpa);
+        var n: usize = 0;
+        {
+            l.lock.lockUncancelable(l.io);
+            defer l.lock.unlock(l.io);
+            var it = std.mem.splitScalar(u8, paths.items[0 .. paths.items.len - 1], 0);
+            while (it.next()) |p| {
+                if (l.ids.contains(p)) continue;
+                _ = try l.add(p);
+                try lines.print(l.gpa, "T\t{s}\n", .{p});
+                n += 1;
+            }
+            // In the order added, as ids count.
+            l.append(lines.items);
+            l.recount();
+        }
+        paths.clearRetainingCapacity();
+        return n;
+    }
+
+    fn isAudio(basename: []const u8) bool {
+        const ext = std.fs.path.extension(basename);
+        for (exts) |x| if (std.ascii.eqlIgnoreCase(ext, x)) return true;
+        return false;
+    }
+
+    /// The tracks a page shows: those not known yet go first. The caller
+    /// holds `lock` shared.
+    fn want(l: *Library, ids: []const u32) void {
+        l.want_lock.lockUncancelable(l.io);
+        defer l.want_lock.unlock(l.io);
+        l.wanted_len = 0;
+        for (ids) |id| {
+            if (l.wanted_len == l.wanted.len) break;
+            const f = l.flagsOf(id);
+            if (f & Flag.analysed == 0 or f & Flag.energized == 0 or f & Flag.tagged == 0 or f & Flag.styled == 0 or f & Flag.mooded == 0) {
+                l.wanted[l.wanted_len] = id;
+                l.wanted_len += 1;
+            }
+        }
+    }
+
+    /// The next track to analyse or classify, taken: a wanted one, else in
+    /// order; done when all of `done` is set.
+    fn claim(l: *Library, comptime done: u16, comptime taken: u16, next: *std.atomic.Value(u32)) ?u32 {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        {
+            l.want_lock.lockUncancelable(l.io);
+            defer l.want_lock.unlock(l.io);
+            for (l.wanted[0..l.wanted_len]) |id| if (l.take(id, done, taken)) return id;
+        }
+        while (true) {
+            const id = next.fetchAdd(1, .monotonic);
+            if (id >= l.paths.items.len) return null;
+            if (l.take(id, done, taken)) return id;
+        }
+    }
+
+    fn take(l: *Library, id: u32, done: u16, taken: u16) bool {
+        const f = l.flagsOf(id);
+        if (f & (Flag.hidden | taken) != 0 or f & done == done) return false;
+        return @atomicRmw(u16, l.flagsPtr(id), .Or, taken, .acq_rel) & taken == 0;
+    }
+
+    fn analysisWorker(l: *Library, k: usize) Io.Cancelable!void {
+        var n: usize = 0;
+        const t0 = Io.Timestamp.now(l.io, .awake);
+        while (true) {
+            // Two at a time while the decks play.
+            if (k >= 2) if (l.busy) |b| if (b.f(b.ctx)) {
+                try l.io.sleep(.fromSeconds(1), .awake);
                 continue;
             };
-            const n = l.analysed.load(.monotonic);
-            if (n % 10 == 0 or n == l.paths.len) l.save(gpa, io, cache);
+            const id = l.claim(Flag.analysed | Flag.energized | Flag.tagged, Flag.claimed_analysis, &l.next_analysis) orelse break;
+            l.analyseOne(id) catch |err| {
+                if (err == error.Canceled) return error.Canceled;
+                log.warn("{s}: {t}", .{ l.path(id), err });
+                if (err != error.FileNotFound) {
+                    if (l.flagsOf(id) & Flag.analysed == 0) {
+                        l.setAnalysis(id, 0, no_key);
+                        l.appendFmt("A\t{d}\t0\t-\n", .{id});
+                    }
+                    l.setEnergy(id, .{});
+                    l.journalEnergy(id, .{});
+                }
+                continue;
+            };
+            n += 1;
+        }
+        if (k == 0 and n > 0) {
+            const s = @as(f64, @floatFromInt(t0.untilNow(l.io, .awake).toNanoseconds())) / 1e9;
+            log.info("analysed {d} tracks here in {d:.0} s", .{ n, s });
         }
     }
 
-    fn analyseOne(l: *Library, gpa: Allocator, io: Io, i: usize) !void {
-        var d = try djinn.decode.file(gpa, io, l.paths[i]);
+    fn analyseOne(l: *Library, id: u32) !void {
+        const gpa = l.gpa;
+        if (l.flagsOf(id) & Flag.tagged == 0) l.readTags(id);
+        if (l.flagsOf(id) & (Flag.analysed | Flag.energized) == Flag.analysed | Flag.energized) return;
+        var d = try djinn.decode.file(gpa, l.io, l.path(id));
         defer d.deinit(gpa);
         // Mixed down in place, the rest handed back before the analysis
         // takes its own memory: a third less at its peak.
         const mono = downmix(d.samples, d.channels);
         if (gpa.resize(d.samples, mono.len)) d.samples.len = mono.len;
-        var a = try djinn.analysis.analyzeMono(gpa, io, mono, d.sample_rate, .{ .waveform_buckets = 1 });
+        // Analysed before energy was measured: only that.
+        if (l.flagsOf(id) & Flag.analysed != 0) {
+            const e = try djinn.analysis.energyOf(gpa, l.io, mono, d.sample_rate);
+            l.setEnergy(id, e);
+            l.journalEnergy(id, e);
+            return;
+        }
+        var a = try djinn.analysis.analyzeMono(gpa, l.io, mono, d.sample_rate, .{ .waveform_buckets = 1 });
         defer a.deinit(gpa);
-        var key_buf: [24]u8 = undefined;
-        const key = std.fmt.bufPrint(&key_buf, "{s} {s}", .{ a.key.tonic, a.key.mode }) catch "";
-        l.set(i, a.bpm, a.key.camelot, key);
+        const key = camelotCode(a.key.camelot);
+        l.setAnalysis(id, a.bpm, key);
+        l.setEnergy(id, a.energy);
+        l.appendFmt("A\t{d}\t{d:.2}\t{s}\n", .{ id, a.bpm, camelotName(key) });
+        l.journalEnergy(id, a.energy);
     }
 
     /// The channels' mean, over the first frames of `x`; as
@@ -203,138 +823,87 @@ pub const Library = struct {
         return x[0..n];
     }
 
-    /// Reads the styles and embeddings `cache` (a file) knows, then has `tool`
-    /// (djinn-styles) classify the rest in the background, writing them to it
-    /// as it goes.
-    pub fn classify(l: *Library, gpa: Allocator, io: Io, tool: []const u8, cache: []const u8) void {
-        l.embeddings = l.arena.allocator().alloc(f16, l.paths.len * embedding_size) catch |err| {
-            log.warn("styles: {t}", .{err});
-            return;
-        };
-        l.loadStyles(gpa, io, cache) catch |err| if (err != error.FileNotFound) log.warn("{s}: {t}", .{ cache, err });
-        log.info("{d} of {d} tracks classified", .{ @min(l.styled.load(.monotonic), l.embedded.load(.monotonic)), l.paths.len });
-        l.tasks.concurrent(io, styleWorker, .{ l, gpa, io, tool, cache }) catch |err| log.warn("styles: {t}", .{err});
-    }
-
-    fn loadStyles(l: *Library, gpa: Allocator, io: Io, cache: []const u8) !void {
-        const data = try Io.Dir.cwd().readFileAlloc(io, cache, gpa, .limited(64 << 20));
-        defer gpa.free(data);
-        var lines = std.mem.tokenizeScalar(u8, data, '\n');
-        while (lines.next()) |line| {
-            // styles, embedding (from 01/12/2026), path
-            const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
-            var rest = line[tab + 1 ..];
-            var embedding: []const u8 = "";
-            if (std.mem.indexOfScalar(u8, rest, '\t')) |t| if (t == 0 or t == embedding_b64) {
-                embedding = rest[0..t];
-                rest = rest[t + 1 ..];
-            };
-            const i = l.find(rest) orelse continue;
-            l.setStyles(i, line[0..tab], embedding);
-        }
-    }
-
-    /// `embedding`: base64 float16, as djinn-styles prints it, or empty.
-    fn setStyles(l: *Library, i: usize, styles: []const u8, embedding: []const u8) void {
-        const m = &l.meta[i];
-        if (!m.has_styles.load(.acquire)) {
-            // Whole entries only.
-            var n: usize = @min(styles.len, m.styles_buf.len);
-            if (n < styles.len) n = std.mem.lastIndexOfScalar(u8, styles[0 .. n + 1], ';') orelse 0;
-            @memcpy(m.styles_buf[0..n], styles[0..n]);
-            m.styles_len = @intCast(n);
-            m.has_styles.store(true, .release);
-            _ = l.styled.fetchAdd(1, .monotonic);
-        }
-        if (embedding.len == embedding_b64 and l.embeddings.len > 0 and !m.has_embedding.load(.acquire)) {
-            const out = std.mem.sliceAsBytes(l.embeddings[i * embedding_size ..][0..embedding_size]);
-            std.base64.standard.Decoder.decode(out, embedding) catch return;
-            m.has_embedding.store(true, .release);
-            _ = l.embedded.fetchAdd(1, .monotonic);
-        }
-    }
-
-    /// How alike each track sounds to track `i`: the cosine of their
-    /// embeddings, each dimension standardized over the library; NaN for a
-    /// track not embedded yet, null when `i` is not.
-    pub fn like(l: *const Library, gpa: Allocator, i: usize) !?[]f32 {
-        if (l.embeddings.len == 0 or !l.meta[i].has_embedding.load(.acquire)) return null;
-        const d = embedding_size;
-        const mean = try gpa.alloc(f64, 2 * d);
-        defer gpa.free(mean);
-        const sq = mean[d..];
-        @memset(mean, 0);
-        var count: f64 = 0;
-        for (l.meta, 0..) |*m, j| if (m.has_embedding.load(.acquire)) {
-            count += 1;
-            for (l.embeddings[j * d ..][0..d], mean[0..d], sq) |x, *a, *b| {
-                a.* += x;
-                b.* += @as(f64, x) * x;
-            }
-        };
-        const centre = try gpa.alloc(f32, 3 * d);
-        defer gpa.free(centre);
-        const scale = centre[d .. 2 * d];
-        const ref = centre[2 * d ..];
-        for (centre[0..d], scale, mean[0..d], sq) |*c, *k, a, b| {
-            const mu = a / count;
-            c.* = @floatCast(mu);
-            k.* = @floatCast(1 / @sqrt(@max(b / count - mu * mu, 1e-12)));
-        }
-        for (ref, l.embeddings[i * d ..][0..d], centre[0..d], scale) |*r, x, c, k| r.* = (x - c) * k;
-        var ref_norm: f32 = 0;
-        for (ref) |r| ref_norm += r * r;
-        const out = try gpa.alloc(f32, l.paths.len);
-        for (out, l.meta, 0..) |*o, *m, j| {
-            if (!m.has_embedding.load(.acquire)) {
-                o.* = std.math.nan(f32);
-                continue;
-            }
-            var dot: f32 = 0;
-            var norm: f32 = 0;
-            for (l.embeddings[j * d ..][0..d], centre[0..d], scale, ref) |x, c, k, r| {
-                const z = (x - c) * k;
-                dot += z * r;
-                norm += z * z;
-            }
-            o.* = dot / @sqrt(@max(norm * ref_norm, 1e-12));
-        }
-        return out;
-    }
-
-    /// One djinn-styles at a time on up to `per_run` tracks, so the model is
-    /// loaded once for many.
-    fn styleWorker(l: *Library, gpa: Allocator, io: Io, tool: []const u8, cache: []const u8) Io.Cancelable!void {
+    /// One model at a time, djinn-styles and djinn-moods in turn, each on up
+    /// to `per_run` tracks, so a model is loaded once for many.
+    fn modelWorker(l: *Library, tools: Tools) Io.Cancelable!void {
+        l.sumEmbeddings() catch |err| log.warn("embeddings: {t}", .{err});
         const per_run = 64;
+        const gpa = l.gpa;
         var argv: std.ArrayList([]const u8) = .empty;
         defer argv.deinit(gpa);
-        var from: usize = 0;
-        while (from < l.paths.len) {
-            argv.clearRetainingCapacity();
-            argv.appendSlice(gpa, &.{ tool, "--top", "5", "--embed" }) catch return;
-            while (from < l.paths.len and argv.items.len < 4 + per_run) : (from += 1) {
-                const m = &l.meta[from];
-                if (m.has_styles.load(.acquire) and m.has_embedding.load(.acquire)) continue;
-                argv.append(gpa, l.paths[from]) catch return;
+        var batch: std.ArrayList(u32) = .empty;
+        defer batch.deinit(gpa);
+        var styles = tools.styles;
+        var moods = tools.moods;
+        while (styles != null or moods != null) {
+            inline for (.{ .styles, .moods }) |which| {
+                const tool = if (which == .styles) &styles else &moods;
+                if (tool.*) |exe| {
+                    batch.clearRetainingCapacity();
+                    argv.clearRetainingCapacity();
+                    argv.appendSlice(gpa, if (which == .styles) &.{ exe, "--top", "5", "--embed" } else &.{ exe, "--patches", "64" }) catch return;
+                    while (batch.items.len < per_run) {
+                        const id = (if (which == .styles)
+                            l.claim(Flag.styled, Flag.claimed_styles, &l.next_styles)
+                        else
+                            l.claim(Flag.mooded, Flag.claimed_moods, &l.next_moods)) orelse break;
+                        batch.append(gpa, id) catch return;
+                        argv.append(gpa, l.path(id)) catch return;
+                    }
+                    const ran = if (batch.items.len == 0)
+                        error.NothingLeft
+                    else if (which == .styles) l.styleRun(argv.items, batch.items) else l.moodRun(argv.items, batch.items);
+                    ran catch |err| {
+                        if (err == error.Canceled) return error.Canceled;
+                        if (err == error.FileNotFound) {
+                            log.warn("no {t}: {s} not found (zig build {t})", .{ which, exe, which });
+                        } else if (err != error.NothingLeft) log.warn("{t}: {s}: {t}", .{ which, exe, err });
+                        tool.* = null;
+                    };
+                }
             }
-            if (argv.items.len == 4) break;
-            l.styleRun(gpa, io, argv.items, cache) catch |err| {
-                if (err == error.Canceled) return error.Canceled;
-                if (err == error.FileNotFound) {
-                    log.warn("no styles: {s} not found (zig build styles)", .{tool});
-                } else log.warn("styles: {s}: {t}", .{ tool, err });
-                return;
-            };
         }
-        l.saveStyles(gpa, io, cache);
     }
 
-    fn styleRun(l: *Library, gpa: Allocator, io: Io, argv: []const []const u8, cache: []const u8) !void {
+    fn moodRun(l: *Library, argv: []const []const u8, batch: []const u32) !void {
+        const io = l.io;
         var child = try std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .inherit });
         defer child.kill(io);
         var buf: [16 << 10]u8 = undefined;
         var r = child.stdout.?.reader(io, &buf);
-        var n: usize = 0;
+        var answered: std.DynamicBitSetUnmanaged = try .initEmpty(l.gpa, batch.len);
+        defer answered.deinit(l.gpa);
+        while (r.interface.takeDelimiter('\n') catch |err| switch (err) {
+            error.ReadFailed => return r.err orelse error.ReadFailed,
+            else => return err,
+        }) |line| {
+            // path, the probabilities, milliseconds
+            var at = std.mem.lastIndexOfScalar(u8, line, '\t') orelse continue;
+            const end = at;
+            for (0..feels_n) |_| at = std.mem.lastIndexOfScalar(u8, line[0..at], '\t') orelse break;
+            const id = l.find(line[0..at]) orelse continue;
+            const j = std.mem.indexOfScalar(u32, batch, id) orelse continue;
+            answered.set(j);
+            l.setFeels(id, parseFeels(line[at + 1 .. end]));
+            var out: [128]u8 = undefined;
+            l.append(std.fmt.bufPrint(&out, "M\t{d}\t{s}\n", .{ id, line[at + 1 .. end] }) catch continue);
+        }
+        const term = try child.wait(io);
+        if (!term.success()) return error.DjinnMoodsFailed;
+        for (batch, 0..) |id, j| if (!answered.isSet(j)) {
+            l.setFeels(id, @splat(no_feel));
+            l.appendFmt("M\t{d}\n", .{id});
+        };
+    }
+
+    fn styleRun(l: *Library, argv: []const []const u8, batch: []const u32) !void {
+        const io = l.io;
+        var child = try std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .inherit });
+        defer child.kill(io);
+        var buf: [16 << 10]u8 = undefined;
+        var r = child.stdout.?.reader(io, &buf);
+        var answered: std.DynamicBitSetUnmanaged = try .initEmpty(l.gpa, batch.len);
+        defer answered.deinit(l.gpa);
         while (r.interface.takeDelimiter('\n') catch |err| switch (err) {
             error.ReadFailed => return r.err orelse error.ReadFailed,
             else => return err,
@@ -343,112 +912,1415 @@ pub const Library = struct {
             const ms = std.mem.lastIndexOfScalar(u8, line, '\t') orelse continue;
             const e = std.mem.lastIndexOfScalar(u8, line[0..ms], '\t') orelse continue;
             const tab = std.mem.lastIndexOfScalar(u8, line[0..e], '\t') orelse continue;
-            const i = l.find(line[0..tab]) orelse continue;
-            l.setStyles(i, line[tab + 1 .. e], line[e + 1 .. ms]);
-            n += 1;
-            if (n % 10 == 0) l.saveStyles(gpa, io, cache);
+            const id = l.find(line[0..tab]) orelse continue;
+            if (std.mem.indexOfScalar(u32, batch, id)) |j| answered.set(j);
+            l.classified(id, line[tab + 1 .. e], line[e + 1 .. ms]);
         }
         const term = try child.wait(io);
         if (!term.success()) return error.DjinnStylesFailed;
-    }
-
-    fn saveStyles(l: *Library, gpa: Allocator, io: Io, cache: []const u8) void {
-        l.save_lock.lockUncancelable(io);
-        defer l.save_lock.unlock(io);
-        var out: Io.Writer.Allocating = .init(gpa);
-        defer out.deinit();
-        for (l.meta, l.paths, 0..) |*m, p, i| if (m.styles()) |st| {
-            var b64: [embedding_b64]u8 = undefined;
-            const e = if (m.has_embedding.load(.acquire))
-                std.base64.standard.Encoder.encode(&b64, std.mem.sliceAsBytes(l.embeddings[i * embedding_size ..][0..embedding_size]))
-            else
-                "";
-            out.writer.print("{s}\t{s}\t{s}\n", .{ st, e, p }) catch return;
+        // What it could not read is not asked again.
+        for (batch, 0..) |id, j| if (!answered.isSet(j)) {
+            l.setStyles(id, "", false);
+            l.appendFmt("S\t{d}\t0\t\n", .{id});
         };
-        if (std.fs.path.dirname(cache)) |dir| Io.Dir.cwd().createDirPath(io, dir) catch {};
-        Io.Dir.cwd().writeFile(io, .{ .sub_path = cache, .data = out.written() }) catch |err| log.warn("{s}: {t}", .{ cache, err });
     }
 
-    fn save(l: *Library, gpa: Allocator, io: Io, cache: []const u8) void {
-        l.save_lock.lockUncancelable(io);
-        defer l.save_lock.unlock(io);
-        var out: Io.Writer.Allocating = .init(gpa);
-        defer out.deinit();
-        for (l.meta, l.paths) |*m, p| if (m.ready.load(.acquire)) {
-            out.writer.print("{d:.2}\t{s}\t{s}\t{s}\n", .{ m.bpm, trim(&m.camelot), trim(&m.key), p }) catch return;
+    // ── views ───────────────────────────────────────────
+
+    /// Makes the view tracks matching every word of `q`, sorted.
+    /// A word matches a track's path under the root, its key ("8a") or one
+    /// of its styles; a "quoted" one, a style exactly. Case and accents do
+    /// not count.
+    pub fn query(l: *Library, q: []const u8, sort: Sort, desc: bool) !void {
+        return l.queryIn(q, sort, desc, null);
+    }
+
+    /// `query`, among the tracks of `scope` only.
+    pub fn queryIn(l: *Library, q: []const u8, sort: Sort, desc: bool, scope: ?Scope) !void {
+        l.query_lock.lockUncancelable(l.io);
+        defer l.query_lock.unlock(l.io);
+        try l.queryLocked(q, sort, desc, scope);
+    }
+
+    fn queryLocked(l: *Library, q: []const u8, sort: Sort, desc: bool, scope: ?Scope) !void {
+        const gpa = l.gpa;
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        const gen = l.gen.load(.acquire);
+        const skey = if (scope) |s| s.key else 0;
+        if (l.view_gen == gen and l.view_scope == skey and l.view_sort == sort and l.view_desc == desc and std.mem.eql(u8, l.view_q.items, q)) return;
+        try l.orders();
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const words = try l.matchers(arena.allocator(), q);
+        const n = l.paths.items.len;
+        const t = l.tracks.slice();
+        const rank = l.rank.items;
+        l.view.clearRetainingCapacity();
+        l.view_num.clearRetainingCapacity();
+        const room = @max(l.by_path.items.len, if (scope) |s| s.ids.len else 0);
+        try l.view.ensureTotalCapacity(gpa, room);
+        if (scope != null) try l.view_num.ensureTotalCapacity(gpa, room);
+        // Each shown member's number in the scope; twice in it, its first.
+        var place: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+        if (scope) |s| for (s.ids, 1..) |id, j| {
+            if (id >= n or rank[id] == none) continue;
+            const gop = try place.getOrPut(arena.allocator(), id);
+            if (!gop.found_existing) gop.value_ptr.* = @intCast(j);
         };
-        if (std.fs.path.dirname(cache)) |dir| Io.Dir.cwd().createDirPath(io, dir) catch {};
-        Io.Dir.cwd().writeFile(io, .{ .sub_path = cache, .data = out.written() }) catch |err| log.warn("{s}: {t}", .{ cache, err });
+        if (scope != null and sort == .i) {
+            const ids = scope.?.ids;
+            for (0..ids.len) |j| {
+                const at = if (desc) ids.len - 1 - j else j;
+                const id = ids[at];
+                if (id >= n or rank[id] == none) continue;
+                for (words) |*w| {
+                    if (!w.matches(t, id)) break;
+                } else {
+                    l.view.appendAssumeCapacity(id);
+                    l.view_num.appendAssumeCapacity(@intCast(at + 1));
+                }
+            }
+        } else {
+            const order: []const u32 = switch (sort) {
+                .i => l.by_path.items,
+                .name => l.by_name.items,
+                else => &.{},
+            };
+            const keys: []const u64 = if (order.len == 0 and l.by_path.items.len > 0) try l.sortedBy(sort) else &.{};
+            const count = @max(order.len, keys.len);
+            for (0..count) |j| {
+                const at = if (desc) count - 1 - j else j;
+                const id = if (order.len > 0) order[at] else l.by_path.items[@as(u32, @truncate(keys[at]))];
+                if (id >= n) continue;
+                const num: u32 = if (scope != null) (place.get(id) orelse continue) else 0;
+                for (words) |*w| {
+                    if (!w.matches(t, id)) break;
+                } else {
+                    l.view.appendAssumeCapacity(id);
+                    if (scope != null) l.view_num.appendAssumeCapacity(num);
+                }
+            }
+        }
+        l.view_q.clearRetainingCapacity();
+        try l.view_q.appendSlice(gpa, q);
+        l.view_sort = sort;
+        l.view_desc = desc;
+        l.view_gen = gen;
+        l.view_scope = skey;
+        l.view_count.store(@intCast(l.view.items.len), .monotonic);
+        l.placeCursor();
     }
 
-    pub fn trim(s: []const u8) []const u8 {
-        return std.mem.trimEnd(u8, s, " ");
+    const Matcher = struct {
+        /// Tracks whose path has the word; null for a quoted word.
+        paths: ?std.DynamicBitSetUnmanaged,
+        /// Styles whose name has (or, quoted, is) the word.
+        styles: std.DynamicBitSetUnmanaged,
+        key: u8,
+
+        fn matches(m: *const Matcher, t: std.MultiArrayList(Track).Slice, id: u32) bool {
+            if (m.paths) |p| if (p.isSet(id)) return true;
+            if (m.key != no_key and t.items(.key)[id] == m.key) return true;
+            for (t.items(.styles)[id], t.items(.scores)[id]) |s, sc| {
+                if (s != no_style and sc >= min_score and s < m.styles.bit_length and m.styles.isSet(s)) return true;
+            }
+            return false;
+        }
+    };
+
+    fn matchers(l: *Library, a: Allocator, q: []const u8) ![]Matcher {
+        var out: std.ArrayList(Matcher) = .empty;
+        var i: usize = 0;
+        while (i < q.len) {
+            while (i < q.len and std.ascii.isWhitespace(q[i])) i += 1;
+            if (i == q.len) break;
+            const quoted = q[i] == '"';
+            const from = i + @intFromBool(quoted);
+            var end = from;
+            while (end < q.len and (if (quoted) q[end] != '"' else !std.ascii.isWhitespace(q[end]))) end += 1;
+            i = if (quoted and end < q.len) end + 1 else end;
+            var w: std.ArrayList(u8) = .empty;
+            try fold(a, &w, std.mem.trim(u8, q[from..end], " "));
+            if (w.items.len == 0) continue;
+            var m: Matcher = .{ .paths = null, .styles = try .initEmpty(a, l.labels.items.len), .key = if (quoted) no_key else camelotCode(w.items) };
+            for (l.labels.items, 0..) |label, s| {
+                var sn: std.ArrayList(u8) = .empty;
+                try fold(a, &sn, styleName(label));
+                const hit = if (quoted) std.mem.eql(u8, sn.items, w.items) else contains(sn.items, w.items);
+                if (hit) m.styles.set(s);
+            }
+            if (!quoted) m.paths = try l.pathsWith(a, w.items);
+            try out.append(a, m);
+        }
+        return out.items;
     }
 
-    fn lessIgnoreCase(_: void, a: []const u8, b: []const u8) bool {
-        return std.ascii.lessThanIgnoreCase(a, b);
+    /// The tracks whose folded path has `w`: one pass over all of them.
+    fn pathsWith(l: *Library, a: Allocator, w: []const u8) !std.DynamicBitSetUnmanaged {
+        const n = l.paths.items.len;
+        var set: std.DynamicBitSetUnmanaged = try .initEmpty(a, n);
+        const hay = l.folded.items;
+        const at = l.fold_at.items;
+        var pos: usize = 0;
+        while (findFrom(hay, pos, w)) |hit| {
+            const id = std.sort.upperBound(u32, at[0 .. n + 1], @as(u32, @intCast(hit)), orderU32) - 1;
+            set.set(id);
+            pos = at[id + 1];
+        }
+        return set;
     }
 
-    fn orderIgnoreCase(key: []const u8, item: []const u8) std.math.Order {
-        return std.ascii.orderIgnoreCase(key, item);
+    fn orderU32(key: u32, item: u32) std.math.Order {
+        return std.math.order(key, item);
+    }
+
+    /// Where `w` is in `hay` from `pos`: anchored on its first byte, which
+    /// memchr finds fast, or Boyer-Moore-Horspool for longer words.
+    fn findFrom(hay: []const u8, pos: usize, w: []const u8) ?usize {
+        if (w.len > 4) return std.mem.indexOfPos(u8, hay, pos, w);
+        var i = pos;
+        while (i + w.len <= hay.len) {
+            i = std.mem.indexOfScalarPos(u8, hay, i, w[0]) orelse return null;
+            if (i + w.len > hay.len) return null;
+            if (std.mem.eql(u8, hay[i + 1 ..][0 .. w.len - 1], w[1..])) return i;
+            i += 1;
+        }
+        return null;
+    }
+
+    fn contains(hay: []const u8, w: []const u8) bool {
+        return std.mem.indexOf(u8, hay, w) != null;
+    }
+
+    /// "Electronic---Deep House" → "Deep House".
+    fn styleName(label: []const u8) []const u8 {
+        return if (std.mem.indexOf(u8, label, "---")) |i| label[i + 3 ..] else label;
+    }
+
+    /// The orders by path and by name, after tracks came or went.
+    fn orders(l: *Library) !void {
+        const shape = l.shape.load(.acquire);
+        if (l.orders_shape == shape) return;
+        const gpa = l.gpa;
+        const n = l.paths.items.len;
+        const flags = l.tracks.items(.flags);
+        l.by_path.clearRetainingCapacity();
+        for (0..n) |i| if (flags[i] & Flag.hidden == 0) try l.by_path.append(gpa, @intCast(i));
+        std.mem.sort(u32, l.by_path.items, @as(*const Library, l), lessPath);
+        try l.rank.resize(gpa, n);
+        @memset(l.rank.items, none);
+        for (l.by_path.items, 0..) |id, r| l.rank.items[id] = @intCast(r);
+        try l.by_name.resize(gpa, l.by_path.items.len);
+        @memcpy(l.by_name.items, l.by_path.items);
+        std.mem.sort(u32, l.by_name.items, @as(*const Library, l), lessName);
+        l.orders_shape = shape;
+    }
+
+    fn foldedOf(l: *const Library, id: u32) []const u8 {
+        return l.folded.items[l.fold_at.items[id] .. l.fold_at.items[id + 1] - 1];
+    }
+
+    fn lessPath(l: *const Library, a: u32, b: u32) bool {
+        return switch (std.mem.order(u8, l.foldedOf(a), l.foldedOf(b))) {
+            .lt => true,
+            .gt => false,
+            .eq => a < b,
+        };
+    }
+
+    fn lessName(l: *const Library, a: u32, b: u32) bool {
+        return switch (std.mem.order(u8, baseName(l.foldedOf(a)), baseName(l.foldedOf(b)))) {
+            .lt => true,
+            .gt => false,
+            .eq => l.rank.items[a] < l.rank.items[b],
+        };
+    }
+
+    /// Sort keys (key << 32 | rank) of the shown tracks by bpm, key or
+    /// style, sorted; made again when anything changed.
+    fn sortedBy(l: *Library, sort: Sort) ![]const u64 {
+        const s = &l.sorted[@intFromEnum(sort) - @intFromEnum(Sort.bpm)];
+        const gen = l.gen.load(.acquire);
+        if (s.gen == gen and s.shape == l.orders_shape) return s.keys.items;
+        const t = l.tracks.slice();
+        // Styles by name, for sorting by the first one.
+        var style_rank: []u32 = &.{};
+        defer l.gpa.free(style_rank);
+        if (sort == .style) {
+            const ids = try l.gpa.alloc(u16, l.labels.items.len);
+            defer l.gpa.free(ids);
+            for (ids, 0..) |*x, j| x.* = @intCast(j);
+            std.mem.sort(u16, ids, @as(*const Library, l), lessStyle);
+            style_rank = try l.gpa.alloc(u32, ids.len);
+            for (ids, 0..) |x, r| style_rank[x] = @intCast(r);
+        }
+        try s.keys.resize(l.gpa, l.by_path.items.len);
+        for (s.keys.items, l.by_path.items, 0..) |*k, id, r| {
+            const f = @atomicLoad(u16, &t.items(.flags)[id], .acquire);
+            const v: u32 = switch (sort) {
+                .bpm => if (f & Flag.analysed != 0 and t.items(.bpm)[id] > 0) @intFromFloat(@round(t.items(.bpm)[id] * 100)) else none,
+                .key => t.items(.key)[id],
+                .style => blk: {
+                    const st = t.items(.styles)[id];
+                    break :blk if (st[0] != no_style and t.items(.scores)[id][0] >= min_score) style_rank[st[0]] else none;
+                },
+                else => unreachable,
+            };
+            k.* = @as(u64, v) << 32 | r;
+        }
+        std.mem.sort(u64, s.keys.items, {}, std.sort.asc(u64));
+        s.gen = gen;
+        s.shape = l.orders_shape;
+        return s.keys.items;
+    }
+
+    fn lessStyle(l: *const Library, a: u16, b: u16) bool {
+        return std.ascii.lessThanIgnoreCase(styleName(l.labels.items[a]), styleName(l.labels.items[b]));
+    }
+
+    /// Where the cursor is in the view.
+    fn placeCursor(l: *Library) void {
+        const c = l.cursor.load(.monotonic);
+        const at = if (c == none) null else std.mem.indexOfScalar(u32, l.view.items, c);
+        l.cursor_row.store(if (at) |r| @intCast(r) else none, .monotonic);
+    }
+
+    /// Moves the cursor `by` rows of the view; off the view, to its first row.
+    pub fn browse(l: *Library, by: i32) ?u32 {
+        l.query_lock.lockUncancelable(l.io);
+        defer l.query_lock.unlock(l.io);
+        if (l.view_gen == 0) l.queryLocked("", .i, false, null) catch return null;
+        const v = l.view.items;
+        if (v.len == 0) return null;
+        const r = l.cursor_row.load(.monotonic);
+        const at: usize = if (r == none or r >= v.len or v[r] != l.cursor.load(.monotonic)) 0 else step(r, by, v.len);
+        l.cursor.store(v[at], .monotonic);
+        l.cursor_row.store(@intCast(at), .monotonic);
+        return v[at];
+    }
+
+    pub fn pick(l: *Library, id: u32) void {
+        l.query_lock.lockUncancelable(l.io);
+        defer l.query_lock.unlock(l.io);
+        l.cursor.store(id, .monotonic);
+        l.placeCursor();
+    }
+
+    pub fn viewLen(l: *Library) usize {
+        l.query_lock.lockUncancelable(l.io);
+        defer l.query_lock.unlock(l.io);
+        return l.view.items.len;
+    }
+
+    fn step(at: usize, by: i32, n: usize) usize {
+        return @intCast(std.math.clamp(@as(i64, @intCast(at)) + by, 0, @as(i64, @intCast(n)) - 1));
+    }
+
+    /// Rows `from` to `from + n` of the view `q` (see `queryIn`), as JSON:
+    /// {"count", "from", "rows": [[id, number, name, bpm, camelot, key, styles], …],
+    /// "decks": [the row of each of `decks`, or null]}; number in the scope
+    /// if any, else in the library; bpm null until analysed, 0 if it could
+    /// not be. Those not known yet are analysed and classified first.
+    pub fn window(l: *Library, w: *Io.Writer, q: []const u8, sort: Sort, desc: bool, scope: ?Scope, from: usize, n: usize, decks: []const u32) !void {
+        l.query_lock.lockUncancelable(l.io);
+        defer l.query_lock.unlock(l.io);
+        try l.queryLocked(q, sort, desc, scope);
+        const v = l.view.items;
+        const lo = @min(from, v.len);
+        const hi = @min(from +| n, v.len);
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        l.want(v[lo..hi]);
+        try w.print("{{\"count\":{d},\"from\":{d},\"rows\":[", .{ v.len, lo });
+        const nums = l.view_num.items;
+        for (v[lo..hi], lo..) |id, j| {
+            if (j > lo) try w.writeByte(',');
+            try l.writeRow(w, id, if (nums.len == v.len) nums[j] else null);
+        }
+        try w.writeAll("],\"decks\":[");
+        for (decks, 0..) |id, j| {
+            if (j > 0) try w.writeByte(',');
+            if (id < l.paths.items.len) try l.writeRow(w, id, null) else try w.writeAll("null");
+        }
+        try w.writeAll("]}");
+    }
+
+    /// Numbered `num`, else by its place in the library. Needs `orders` done.
+    fn writeRow(l: *Library, w: *Io.Writer, id: u32, num: ?u32) !void {
+        const t = l.tracks.slice();
+        const f = @atomicLoad(u16, &t.items(.flags)[id], .acquire);
+        var js: std.json.Stringify = .{ .writer = w };
+        try js.beginArray();
+        try js.write(id);
+        const r = if (id < l.rank.items.len) l.rank.items[id] else none;
+        try js.write(num orelse if (r == none) null else r + 1);
+        try js.write(baseName(l.paths.items[id]));
+        if (f & Flag.analysed == 0) try js.write(null) else try js.print("{d:.1}", .{t.items(.bpm)[id]});
+        const k = t.items(.key)[id];
+        try js.write(camelotName(k));
+        try js.write(keyName(k));
+        var buf: [512]u8 = undefined;
+        var sw: Io.Writer = .fixed(&buf);
+        for (t.items(.styles)[id], t.items(.scores)[id], 0..) |s, sc, j| {
+            if (s == no_style) break;
+            if (j > 0) sw.writeByte(';') catch break;
+            sw.print("{s}:{d:.3}", .{ l.labels.items[s], @as(f32, @floatFromInt(sc)) / 250 }) catch break;
+        }
+        try js.write(sw.buffered());
+        try js.endArray();
+    }
+
+    // ── sounds like ─────────────────────────────────────
+
+    /// Up to `n` tracks that sound most like `ref` and mix with it at `bpm`
+    /// (within 8%, half and double time too) in `key` (Camelot neighbours),
+    /// `not` aside, best first, as JSON rows [id, name, bpm, camelot, likeness]:
+    /// the cosine of their embeddings, each dimension standardized over the
+    /// library. Empty until `ref` is embedded.
+    pub fn alike(l: *Library, w: *Io.Writer, ref: u32, bpm: f32, key: u8, not: u32, n: usize) !void {
+        const io = l.io;
+        l.emb_lock.lockUncancelable(io);
+        defer l.emb_lock.unlock(io);
+        l.lock.lockSharedUncancelable(io);
+        defer l.lock.unlockShared(io);
+        const best = try l.gpa.alloc(Pick, n);
+        defer l.gpa.free(best);
+        var found: usize = 0;
+        if (ref < l.paths.items.len and l.flagsOf(ref) & Flag.embedded != 0 and bpm > 0 and l.stats != null and l.stats.?.count > 1) {
+            try l.mapEmbeddings();
+            defer l.unmapEmbeddings();
+            if ((@as(usize, ref) + 1) * record <= l.emb_map.len) found = l.rankAlike(best, ref, bpm, key, not);
+        }
+        try w.writeByte('[');
+        const t = l.tracks.slice();
+        for (best[0..found], 0..) |p, j| {
+            if (j > 0) try w.writeByte(',');
+            var js: std.json.Stringify = .{ .writer = w };
+            try js.beginArray();
+            try js.write(p.id);
+            try js.write(baseName(l.paths.items[p.id]));
+            try js.print("{d:.1}", .{t.items(.bpm)[p.id]});
+            try js.write(camelotName(t.items(.key)[p.id]));
+            try js.print("{d:.3}", .{p.score});
+            try js.endArray();
+        }
+        try w.writeByte(']');
+    }
+
+    const Pick = struct { id: u32, score: f32 };
+    const V = @Vector(16, f32);
+
+    fn rankAlike(l: *Library, best: []Pick, ref: u32, bpm: f32, key: u8, not: u32) usize {
+        var lk: Likeness = undefined;
+        lk.init(l, ref);
+        const t = l.tracks.slice();
+        var found: usize = 0;
+        const map_n = l.emb_map.len / record;
+        for (0..l.paths.items.len) |i| {
+            const id: u32 = @intCast(i);
+            if (id == ref or id == not or id >= map_n) continue;
+            const f = @atomicLoad(u16, &t.items(.flags)[id], .acquire);
+            if (f & (Flag.embedded | Flag.analysed | Flag.hidden) != Flag.embedded | Flag.analysed) continue;
+            const b = t.items(.bpm)[id];
+            if (b <= 0 or @abs(bpmOff(b, bpm)) > 0.08 or !keysMix(t.items(.key)[id], key)) continue;
+            const score = lk.of(l, id);
+            // Kept best first.
+            var at = found;
+            while (at > 0 and best[at - 1].score < score) : (at -= 1) {
+                if (at < best.len) best[at] = best[at - 1];
+            }
+            if (at < best.len) {
+                best[at] = .{ .id = id, .score = score };
+                found = @min(found + 1, best.len);
+            }
+        }
+        return found;
+    }
+
+    /// The cosine of an embedding with one track's, each dimension
+    /// standardized over the library; the embeddings mapped.
+    const Likeness = struct {
+        centre: [embedding_size]f32 align(64),
+        scale: [embedding_size]f32 align(64),
+        r: [embedding_size]f32 align(64),
+        rr: f32,
+
+        fn init(lk: *Likeness, l: *const Library, ref: u32) void {
+            const s = l.stats.?;
+            for (&lk.centre, &lk.scale, s.sum, s.sq) |*c, *k, a, b| {
+                const mu = a / s.count;
+                c.* = @floatCast(mu);
+                k.* = @floatCast(1 / @sqrt(@max(b / s.count - mu * mu, 1e-12)));
+            }
+            for (&lk.r, l.embedding(ref), lk.centre, lk.scale) |*x, e, c, k| x.* = (e - c) * k;
+            lk.rr = 0;
+            for (lk.r) |x| lk.rr += x * x;
+        }
+
+        /// Track `id`'s embedding, standardized, of length 1.
+        fn unit(lk: *const Likeness, l: *const Library, id: u32, out: *[embedding_size]f32) void {
+            var nn: f32 = 0;
+            for (out, l.embedding(id), lk.centre, lk.scale) |*o, e, c, k| {
+                o.* = (e - c) * k;
+                nn += o.* * o.*;
+            }
+            const inv = 1 / @sqrt(@max(nn, 1e-12));
+            for (out) |*o| o.* *= inv;
+        }
+
+        fn of(lk: *const Likeness, l: *const Library, id: u32) f32 {
+            const x = l.embedding(id);
+            var dot: V = @splat(0);
+            var nn: V = @splat(0);
+            var k: usize = 0;
+            while (k < embedding_size) : (k += 16) {
+                const xv: V = @floatCast(@as(@Vector(16, f16), x[k..][0..16].*));
+                const z = (xv - @as(V, lk.centre[k..][0..16].*)) * @as(V, lk.scale[k..][0..16].*);
+                dot += z * @as(V, lk.r[k..][0..16].*);
+                nn += z * z;
+            }
+            return @reduce(.Add, dot) / @sqrt(@max(@reduce(.Add, nn) * lk.rr, 1e-12));
+        }
+    };
+
+    // ── journey ─────────────────────────────────────────
+
+    /// Where the DJ wants the next track to take the night, relative to the
+    /// one it follows; `any` leaves it free.
+    pub const Course = struct {
+        energy: Move = .any,
+        tempo: Move = .any,
+        key: KeyMove = .any,
+        style: StyleMove = .any,
+        fresh: Fresh = .any,
+        /// `up`: newer, `down`: older, by the tags' years.
+        era: Move = .any,
+        from: From = .any,
+        vocals: Vocals = .any,
+        /// `up`: brighter, `down`: darker.
+        tone: Move = .any,
+        dance: Move = .any,
+        /// Towards it, or well in it.
+        mood: Mood = .any,
+        /// Tracks played (in a history) before: for `fresh`.
+        played: []const u32 = &.{},
+    };
+    pub const Move = enum { any, up, keep, down };
+    /// `mix`: a Camelot neighbour; `up`: one step clockwise, same letter.
+    pub const KeyMove = enum { any, mix, up };
+    /// `drift`: another style that sounds close; `jump`: one that does not.
+    pub const StyleMove = enum { any, stay, drift, jump };
+    pub const Fresh = enum { any, new, known };
+    /// The same artist, or label, as the track before.
+    pub const From = enum { any, artist, label };
+    pub const Vocals = enum { any, vocal, inst };
+    pub const Mood = enum { any, happy, sad, aggressive, relaxed, party };
+    /// What a pick misses of the course, when nothing fits all of it.
+    const Miss = struct {
+        const energy: u16 = 1;
+        const tempo: u16 = 2;
+        const key: u16 = 4;
+        const style: u16 = 8;
+        const fresh: u16 = 16;
+        const era: u16 = 32;
+        const from: u16 = 64;
+        const vocals: u16 = 128;
+        const tone: u16 = 256;
+        const dance: u16 = 512;
+        const mood: u16 = 1024;
+        const names = [_][]const u8{ "energy", "tempo", "key", "style", "fresh", "era", "from", "vocals", "tone", "dance", "mood" };
+    };
+
+    /// Up to `n` tracks to go to from `ref` on `course`: within 8% of its
+    /// tempo (half and double time too), not in `not`, those that keep to
+    /// all the course first, then those that sound most like `ref`, each
+    /// unlike the ones before it. JSON {"root": row, "picks": [row, …]}; a
+    /// row is [id, name, bpm, camelot, energy 1-10 (0: unknown), style,
+    /// [what of the course it misses], title, artist, year (0: unknown),
+    /// label, vocals (null: unknown), "dark"/"bright"/"", its mood or ""].
+    pub fn journey(l: *Library, w: *Io.Writer, ref: u32, course: Course, not: []const u32, n: usize) !void {
+        const io = l.io;
+        const gpa = l.gpa;
+        l.emb_lock.lockUncancelable(io);
+        defer l.emb_lock.unlock(io);
+        l.lock.lockSharedUncancelable(io);
+        defer l.lock.unlockShared(io);
+        if (ref >= l.paths.items.len) return w.writeAll("{\"root\":null,\"picks\":[]}");
+        const t = l.tracks.slice();
+        const index = try l.energyIndex(gpa, t);
+        defer gpa.free(index);
+        const fz = l.feelNorm(t);
+        var skip: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        defer skip.deinit(gpa);
+        for (not) |id| try skip.put(gpa, id, {});
+        var played: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        defer played.deinit(gpa);
+        for (course.played) |id| try played.put(gpa, id, {});
+
+        const lk = try gpa.create(Likeness);
+        defer gpa.destroy(lk);
+        var mapped = false;
+        defer if (mapped) l.unmapEmbeddings();
+        var likeable = false;
+        if (l.flagsOf(ref) & Flag.embedded != 0 and l.stats != null and l.stats.?.count > 1) {
+            try l.mapEmbeddings();
+            mapped = true;
+            if ((@as(usize, ref) + 1) * record <= l.emb_map.len) {
+                lk.init(l, ref);
+                likeable = true;
+            }
+        }
+        const map_n = if (likeable) l.emb_map.len / record else 0;
+
+        var cands: std.ArrayList(Cand) = .empty;
+        defer cands.deinit(gpa);
+        const rbpm = t.items(.bpm)[ref];
+        const rkey = t.items(.key)[ref];
+        if (l.flagsOf(ref) & Flag.analysed != 0 and rbpm > 0) for (0..l.paths.items.len) |i| {
+            const id: u32 = @intCast(i);
+            if (id == ref or skip.contains(id)) continue;
+            const f = l.flagsOf(id);
+            if (f & (Flag.analysed | Flag.hidden) != Flag.analysed) continue;
+            const b = t.items(.bpm)[id];
+            if (b <= 0) continue;
+            const off = bpmOff(b, rbpm);
+            if (@abs(off) > 0.08) continue;
+            const embedded = f & Flag.embedded != 0 and id < map_n;
+            const sim: f32 = if (embedded) lk.of(l, id) else 0;
+            var c: Cand = .{ .id = id, .score = 0, .miss = 0, .embedded = embedded };
+            const de = index[id] - index[ref];
+            switch (course.tempo) {
+                .any => c.score -= 2 * @abs(off),
+                .keep => {
+                    c.score -= 3 * @abs(off);
+                    if (@abs(off) > 0.02) c.miss |= Miss.tempo;
+                },
+                .up => {
+                    c.score -= 3 * @abs(off - 0.03);
+                    if (off < 0.005) c.miss |= Miss.tempo;
+                },
+                .down => {
+                    c.score -= 3 * @abs(off + 0.03);
+                    if (off > -0.005) c.miss |= Miss.tempo;
+                },
+            }
+            steer(&c, course.energy, if (std.math.isNan(de)) null else de, Miss.energy);
+            steer(&c, course.tone, fz.change(t, ref, id, .bright), Miss.tone);
+            steer(&c, course.dance, fz.change(t, ref, id, .dance), Miss.dance);
+            const voice = t.items(.feels)[id][@intFromEnum(Feel.voice)];
+            switch (course.vocals) {
+                .any => {},
+                .vocal => if (voice == no_feel or voice < 125) {
+                    c.miss |= Miss.vocals;
+                },
+                .inst => if (voice == no_feel or voice >= 125) {
+                    c.miss |= Miss.vocals;
+                },
+            }
+            if (course.mood != .any) {
+                const feel: Feel = switch (course.mood) {
+                    .any => unreachable,
+                    inline else => |m| @field(Feel, @tagName(m)),
+                };
+                const zc = fz.z(t, id, feel);
+                const zr = fz.z(t, ref, feel);
+                if (zc == null or (zc.? < 0.5 and (zr == null or zc.? < zr.? + 0.5))) {
+                    c.miss |= Miss.mood;
+                } else c.score += 0.2 * zc.?;
+            }
+            const k = t.items(.key)[id];
+            switch (course.key) {
+                .any => {},
+                .mix => if (!keysMix(k, rkey)) {
+                    c.miss |= Miss.key;
+                },
+                .up => if (rkey >= 24 or k != (rkey + 2) % 24) {
+                    c.miss |= Miss.key;
+                },
+            }
+            const other = otherStyle(t, ref, id);
+            const styled = sharesStyle(t, ref, id);
+            switch (course.style) {
+                .any => c.score += sim,
+                .stay => {
+                    c.score += sim;
+                    if (!styled) c.miss |= Miss.style;
+                },
+                .drift => {
+                    c.score += sim;
+                    if (!other) c.miss |= Miss.style;
+                },
+                .jump => {
+                    c.score -= 0.5 * sim;
+                    if (!other) c.miss |= Miss.style;
+                },
+            }
+            switch (course.fresh) {
+                .any => {},
+                .new => if (played.contains(id)) {
+                    c.miss |= Miss.fresh;
+                },
+                .known => if (!played.contains(id)) {
+                    c.miss |= Miss.fresh;
+                },
+            }
+            const ry = t.items(.year)[ref];
+            const cy = t.items(.year)[id];
+            const dy = @as(f32, @floatFromInt(cy)) - @as(f32, @floatFromInt(ry));
+            switch (course.era) {
+                .any => {},
+                .keep => if (ry == 0 or cy == 0 or @abs(dy) > 3) {
+                    c.miss |= Miss.era;
+                } else {
+                    c.score -= 0.02 * @abs(dy);
+                },
+                .up => if (ry == 0 or cy == 0 or dy < 3) {
+                    c.miss |= Miss.era;
+                } else {
+                    c.score -= 0.01 * @abs(dy - 8);
+                },
+                .down => if (ry == 0 or cy == 0 or dy > -3) {
+                    c.miss |= Miss.era;
+                } else {
+                    c.score -= 0.01 * @abs(dy + 8);
+                },
+            }
+            const same_artist = sameTag(t, ref, id, 1);
+            // Another version of the same song is not where a night goes.
+            if (sameSong(t, ref, id)) c.score -= 1;
+            switch (course.from) {
+                // Not the same artist twice running, unless asked.
+                .any => if (same_artist) {
+                    c.score -= 0.1;
+                },
+                .artist => if (!same_artist) {
+                    c.miss |= Miss.from;
+                },
+                .label => if (!sameTag(t, ref, id, 3)) {
+                    c.miss |= Miss.from;
+                },
+            }
+            // What keeps to more of the course comes first.
+            c.score -= 10 * @as(f32, @floatFromInt(@popCount(c.miss)));
+            try cands.append(gpa, c);
+        };
+
+        std.mem.sort(Cand, cands.items, {}, Cand.better);
+        const picks = try gpa.alloc(Cand, @min(n, cands.items.len));
+        defer gpa.free(picks);
+        try l.diverse(lk, likeable, cands.items[0..@min(cands.items.len, 64)], picks);
+
+        try w.writeAll("{\"root\":");
+        try l.journeyRow(w, t, index, &fz, ref, 0);
+        try w.writeAll(",\"picks\":[");
+        for (picks, 0..) |c, j| {
+            if (j > 0) try w.writeByte(',');
+            try l.journeyRow(w, t, index, &fz, c.id, c.miss);
+        }
+        try w.writeAll("]}");
+    }
+
+    /// `keep`: within half a standard deviation; `up` and `down`: by a third
+    /// of one at least, best by one. `d` null: unknown, so a miss.
+    fn steer(c: *Cand, m: Move, d: ?f32, bit: u16) void {
+        switch (m) {
+            .any => {},
+            .keep => if (d == null or @abs(d.?) > 0.5) {
+                c.miss |= bit;
+            } else {
+                c.score -= 0.3 * @abs(d.?);
+            },
+            .up => if (d == null or d.? < 0.3) {
+                c.miss |= bit;
+            } else {
+                c.score -= 0.2 * @abs(d.? - 1);
+            },
+            .down => if (d == null or d.? > -0.3) {
+                c.miss |= bit;
+            } else {
+                c.score -= 0.2 * @abs(d.? + 1);
+            },
+        }
+    }
+
+    /// Each feel's mean and spread over the library, in logits: the models'
+    /// probabilities sit where the library puts them (brightness within
+    /// 0.40-0.48 for most of a techno one, danceability above 0.9).
+    const FeelNorm = struct {
+        mu: [feels_n]f32 = @splat(0),
+        k: [feels_n]f32 = @splat(0),
+
+        fn z(fz: *const FeelNorm, t: TrackSlice, id: u32, f: Feel) ?f32 {
+            const i = @intFromEnum(f);
+            const v = t.items(.feels)[id][i];
+            if (v == no_feel or fz.k[i] == 0) return null;
+            return (logit(v) - fz.mu[i]) * fz.k[i];
+        }
+
+        fn change(fz: *const FeelNorm, t: TrackSlice, from: u32, to: u32, f: Feel) ?f32 {
+            return (fz.z(t, to, f) orelse return null) - (fz.z(t, from, f) orelse return null);
+        }
+    };
+
+    fn logit(v: u8) f32 {
+        const p = std.math.clamp(@as(f32, @floatFromInt(v)) / 250, 0.004, 0.996);
+        return @log(p / (1 - p));
+    }
+
+    /// The caller holds `lock` shared.
+    fn feelNorm(l: *Library, t: TrackSlice) FeelNorm {
+        var sum: [feels_n]f64 = @splat(0);
+        var sq: [feels_n]f64 = @splat(0);
+        var count: f64 = 0;
+        for (t.items(.feels)[0..l.paths.items.len], 0..) |v, i| {
+            if (v[0] == no_feel or l.flagsOf(@intCast(i)) & Flag.hidden != 0) continue;
+            for (v, &sum, &sq) |x, *a, *b| {
+                const y = logit(x);
+                a.* += y;
+                b.* += y * y;
+            }
+            count += 1;
+        }
+        var fz: FeelNorm = .{};
+        if (count < 2) return fz;
+        for (&fz.mu, &fz.k, sum, sq) |*m, *k, a, b| {
+            const mean = a / count;
+            m.* = @floatCast(mean);
+            k.* = @floatCast(1 / @sqrt(@max(b / count - mean * mean, 1e-6)));
+        }
+        return fz;
+    }
+
+    const Cand = struct {
+        id: u32,
+        score: f32,
+        miss: u16,
+        embedded: bool,
+
+        fn better(_: void, a: Cand, b: Cand) bool {
+            return a.score > b.score;
+        }
+    };
+
+    /// The best of `best` (sorted) into `out`, each next one paying for how
+    /// much it sounds like one already in: no five takes of one record.
+    fn diverse(l: *Library, lk: *const Likeness, likeable: bool, best: []const Cand, out: []Cand) !void {
+        if (out.len == 0) return;
+        if (!likeable) return @memcpy(out, best[0..out.len]);
+        const gpa = l.gpa;
+        const units = try gpa.alloc([embedding_size]f32, best.len);
+        defer gpa.free(units);
+        for (best, units) |c, *u| if (c.embedded) lk.unit(l, c.id, u);
+        const taken = try gpa.alloc(bool, best.len);
+        defer gpa.free(taken);
+        @memset(taken, false);
+        var chosen: [64]usize = undefined;
+        for (out, 0..) |*o, j| {
+            var at: usize = 0;
+            var top = -std.math.inf(f32);
+            for (best, 0..) |c, i| {
+                if (taken[i]) continue;
+                var near: f32 = 0;
+                if (c.embedded) for (chosen[0..j]) |q| {
+                    if (best[q].embedded) near = @max(near, dotUnits(&units[i], &units[q]));
+                };
+                const sc = c.score - 0.5 * near;
+                if (sc > top) {
+                    top = sc;
+                    at = i;
+                }
+            }
+            taken[at] = true;
+            chosen[j] = at;
+            o.* = best[at];
+        }
+    }
+
+    fn dotUnits(a: *const [embedding_size]f32, b: *const [embedding_size]f32) f32 {
+        var acc: V = @splat(0);
+        var k: usize = 0;
+        while (k < embedding_size) : (k += 16) acc += @as(V, a[k..][0..16].*) * @as(V, b[k..][0..16].*);
+        return @reduce(.Add, acc);
+    }
+
+    /// The same artist and title, versions in brackets aside.
+    fn sameSong(t: TrackSlice, a: u32, b: u32) bool {
+        if (!sameTag(t, a, b, 1)) return false;
+        const x = songTitle(tag(t, a, 0));
+        return x.len > 0 and std.ascii.eqlIgnoreCase(x, songTitle(tag(t, b, 0)));
+    }
+
+    fn songTitle(title: []const u8) []const u8 {
+        const end = std.mem.indexOfAny(u8, title, "([") orelse title.len;
+        return std.mem.trim(u8, title[0..end], " ");
+    }
+
+    /// Both tracks' tag `k` known and the same, case aside.
+    fn sameTag(t: TrackSlice, a: u32, b: u32, k: usize) bool {
+        const x = tag(t, a, k);
+        return x.len > 0 and std.ascii.eqlIgnoreCase(x, tag(t, b, k));
+    }
+
+    /// Both styled, and the first style of one among the other's.
+    fn sharesStyle(t: TrackSlice, a: u32, b: u32) bool {
+        const sa = t.items(.styles)[a];
+        const ka = t.items(.scores)[a];
+        const sb = t.items(.styles)[b];
+        const kb = t.items(.scores)[b];
+        if (sa[0] == no_style or sb[0] == no_style or ka[0] < min_score or kb[0] < min_score) return false;
+        return hasStyle(sa, ka, sb[0]) or hasStyle(sb, kb, sa[0]);
+    }
+
+    /// Neither's first style among the other's.
+    fn otherStyle(t: TrackSlice, a: u32, b: u32) bool {
+        const sa = t.items(.styles)[a];
+        const ka = t.items(.scores)[a];
+        const sb = t.items(.styles)[b];
+        const kb = t.items(.scores)[b];
+        if (sa[0] == no_style or sb[0] == no_style or ka[0] < min_score or kb[0] < min_score) return false;
+        return !hasStyle(sa, ka, sb[0]) and !hasStyle(sb, kb, sa[0]);
+    }
+
+    fn hasStyle(s: [3]u16, k: [3]u8, x: u16) bool {
+        for (s, k) |y, c| if (y == x and c >= min_score) return true;
+        return false;
+    }
+
+    const TrackSlice = std.MultiArrayList(Track).Slice;
+
+    /// Each track's energy in standard deviations from the library's mean
+    /// (nan: unknown): the mean of its measures' z-scores, tempo among them
+    /// (folded into 80-160), as the DJ-mix study made it. The caller holds
+    /// `lock` shared.
+    fn energyIndex(l: *Library, gpa: Allocator, t: TrackSlice) ![]f32 {
+        const n = l.paths.items.len;
+        const index = try gpa.alloc(f32, n);
+        @memset(index, std.math.nan(f32));
+        var sum: [5]f64 = @splat(0);
+        var sq: [5]f64 = @splat(0);
+        var count: f64 = 0;
+        for (0..n) |i| {
+            const v = l.measures(t, @intCast(i)) orelse continue;
+            for (v, &sum, &sq) |x, *a, *b| {
+                a.* += x;
+                b.* += x * x;
+            }
+            count += 1;
+        }
+        if (count < 2) return index;
+        var mu: [5]f64 = undefined;
+        var k: [5]f64 = undefined;
+        for (&mu, &k, sum, sq) |*m, *kk, a, b| {
+            m.* = a / count;
+            kk.* = 1 / @sqrt(@max(b / count - m.* * m.*, 1e-12));
+        }
+        var isum: f64 = 0;
+        var isq: f64 = 0;
+        for (0..n) |i| {
+            const v = l.measures(t, @intCast(i)) orelse continue;
+            var z: f64 = 0;
+            for (v, mu, k) |x, m, kk| z += (x - m) * kk;
+            z /= 5;
+            index[i] = @floatCast(z);
+            isum += z;
+            isq += z * z;
+        }
+        const im = isum / count;
+        const isd: f32 = @floatCast(@sqrt(@max(isq / count - im * im, 1e-12)));
+        for (index) |*x| x.* = (x.* - @as(f32, @floatCast(im))) / isd;
+        return index;
+    }
+
+    fn measures(l: *Library, t: TrackSlice, id: u32) ?[5]f64 {
+        const f = l.flagsOf(id);
+        if (f & (Flag.analysed | Flag.energized | Flag.hidden) != Flag.analysed | Flag.energized) return null;
+        const e = t.items(.energy)[id];
+        var bpm: f64 = t.items(.bpm)[id];
+        if (e.flux <= 0 or bpm <= 0) return null;
+        while (bpm >= 160) bpm /= 2;
+        while (bpm < 80) bpm *= 2;
+        return .{ bpm, e.flux, e.kick, e.low, e.high };
+    }
+
+    /// 1-10: where `x` falls among the energies known, by tenths; 0 unknown.
+    fn level(index: []const f32, x: f32) u8 {
+        if (std.math.isNan(x)) return 0;
+        var below: usize = 0;
+        var n: usize = 0;
+        for (index) |v| {
+            if (std.math.isNan(v)) continue;
+            n += 1;
+            if (v < x) below += 1;
+        }
+        return @intCast(@min(10, 1 + below * 10 / n));
+    }
+
+    fn journeyRow(l: *Library, w: *Io.Writer, t: TrackSlice, index: []const f32, fz: *const FeelNorm, id: u32, miss: u16) !void {
+        var js: std.json.Stringify = .{ .writer = w };
+        try js.beginArray();
+        try js.write(id);
+        try js.write(baseName(l.paths.items[id]));
+        const bpm = t.items(.bpm)[id];
+        if (l.flagsOf(id) & Flag.analysed == 0 or bpm <= 0) try js.write(null) else try js.print("{d:.1}", .{bpm});
+        try js.write(camelotName(t.items(.key)[id]));
+        try js.write(level(index, index[id]));
+        const s = t.items(.styles)[id][0];
+        if (s != no_style and t.items(.scores)[id][0] >= min_score) {
+            const label = l.labels.items[s];
+            const at = std.mem.indexOf(u8, label, "---");
+            try js.write(if (at) |x| label[x + 3 ..] else label);
+        } else try js.write("");
+        try js.beginArray();
+        for (Miss.names, 0..) |what, b| if (miss & (@as(u16, 1) << @intCast(b)) != 0) try js.write(what);
+        try js.endArray();
+        try js.write(tag(t, id, 0));
+        try js.write(tag(t, id, 1));
+        try js.write(t.items(.year)[id]);
+        try js.write(tag(t, id, 3));
+        const voice = t.items(.feels)[id][@intFromEnum(Feel.voice)];
+        if (voice == no_feel) try js.write(null) else try js.write(voice >= 125);
+        const tone = fz.z(t, id, .bright) orelse 0;
+        try js.write(if (tone <= -1) "dark" else if (tone >= 1) "bright" else "");
+        var mood: []const u8 = "";
+        var top: f32 = 1;
+        for ([_]Feel{ .happy, .sad, .aggressive, .relaxed, .party }) |f| if (fz.z(t, id, f)) |x| if (x >= top) {
+            top = x;
+            mood = @tagName(f);
+        };
+        try js.write(mood);
+        try js.endArray();
+    }
+
+    fn embedding(l: *const Library, id: u32) []const f16 {
+        return @alignCast(std.mem.bytesAsSlice(f16, l.emb_map[@as(usize, id) * record ..][0..record]));
+    }
+
+    /// Maps the embeddings file; the caller holds `emb_lock`.
+    fn mapEmbeddings(l: *Library) !void {
+        const f = l.emb_file orelse return;
+        const size: usize = @intCast(try f.length(l.io));
+        if (size <= l.emb_map.len) return;
+        l.unmapEmbeddings();
+        if (size == 0) return;
+        l.emb_map = try std.posix.mmap(null, size, .{ .READ = true }, .{ .TYPE = .SHARED }, f.handle, 0);
+    }
+
+    fn unmapEmbeddings(l: *Library) void {
+        if (l.emb_map.len > 0) std.posix.munmap(l.emb_map);
+        l.emb_map = &.{};
+    }
+
+    /// The sums `alike` standardizes with, over the embeddings known; then
+    /// each new one adds to them. Read, not mapped: the pages stay out of
+    /// djinn's memory.
+    fn sumEmbeddings(l: *Library) !void {
+        const io = l.io;
+        const gpa = l.gpa;
+        const t0 = Io.Timestamp.now(io, .awake);
+        const s = try gpa.create(Stats);
+        errdefer gpa.destroy(s);
+        s.* = .{};
+        var have: std.DynamicBitSetUnmanaged = .{};
+        defer have.deinit(gpa);
+        {
+            l.lock.lockSharedUncancelable(io);
+            defer l.lock.unlockShared(io);
+            const flags = l.tracks.items(.flags);
+            have = try .initEmpty(gpa, flags.len);
+            for (flags, 0..) |*f, i| if (@atomicLoad(u16, f, .acquire) & Flag.embedded != 0) have.set(i);
+        }
+        l.emb_lock.lockUncancelable(io);
+        defer l.emb_lock.unlock(io);
+        if (l.emb_file) |f| {
+            const per: usize = 256;
+            const buf = try gpa.alignedAlloc(u8, .@"64", per * record);
+            defer gpa.free(buf);
+            var at: usize = 0;
+            while (at < have.bit_length) : (at += per) {
+                const n: usize = @min(per, have.bit_length - at);
+                const got = try f.readPositionalAll(io, buf[0 .. n * record], @as(u64, at) * record);
+                for (0..@min(n, got / record)) |j| if (have.isSet(at + j)) {
+                    addStats(s, @alignCast(std.mem.bytesAsSlice(f16, buf[j * record ..][0..record])));
+                };
+            }
+        }
+        if (l.stats) |old| gpa.destroy(old);
+        l.stats = s;
+        if (s.count > 0) log.info("{d} embeddings summed in {d} ms", .{ s.count, @divTrunc(t0.untilNow(io, .awake).toNanoseconds(), std.time.ns_per_ms) });
+    }
+
+    fn addStats(s: *Stats, e: []const f16) void {
+        s.count += 1;
+        for (&s.sum, &s.sq, e) |*a, *b, x| {
+            const v: f64 = x;
+            a.* += v;
+            b.* += v * v;
+        }
     }
 };
 
-test "the browse knob walks the rows a page shows" {
-    const io = std.testing.io;
-    var view: [4]u32 = undefined;
-    var l: Library = .{ .arena = .init(std.testing.allocator), .paths = &.{ "a", "b", "c", "d" }, .meta = &.{}, .view = &view };
-    try std.testing.expectEqual(@as(?usize, 1), l.browse(io, 1));
-    try std.testing.expectEqual(@as(?usize, 3), l.browse(io, 9));
-    try l.setView(io, "3,0,2");
-    try std.testing.expectEqual(@as(?usize, 0), l.browse(io, 1));
-    try std.testing.expectEqual(@as(?usize, 3), l.browse(io, -5));
-    try l.setView(io, "2,1");
-    // Off the view: to its first row.
-    try std.testing.expectEqual(@as(?usize, 2), l.browse(io, -1));
-    try l.setView(io, "");
-    try std.testing.expectEqual(@as(?usize, null), l.browse(io, 1));
-    try std.testing.expectError(error.NoSuchTrack, l.setView(io, "4"));
-    try std.testing.expectEqual(@as(?usize, 3), l.browse(io, 1));
-}
-
-test "styles too long for a track keep their whole first entries" {
-    var meta: [1]Library.Meta = .{.{}};
-    var view: [1]u32 = undefined;
-    var l: Library = .{ .arena = .init(std.testing.allocator), .paths = &.{"a"}, .meta = &meta, .view = &view };
-    const one = "Folk, World, & Country---Fado:0.521";
-    const long = comptime blk: {
-        var x: []const u8 = one;
-        for (0..8) |_| x = x ++ ";" ++ one;
-        break :blk x;
-    };
-    l.setStyles(0, long, "");
-    const got = meta[0].styles().?;
-    try std.testing.expect(got.len <= meta[0].styles_buf.len);
-    try std.testing.expectEqualStrings(long[0..got.len], got);
-    try std.testing.expectEqual(@as(usize, 0), (got.len + 1) % (one.len + 1));
-    try std.testing.expectEqual(@as(usize, 1), l.styled.load(.monotonic));
-}
-
-test "tracks that sound alike score highest, each dimension standardized" {
-    const gpa = std.testing.allocator;
-    const d = Library.embedding_size;
-    var meta: [3]Library.Meta = .{ .{}, .{}, .{} };
-    var view: [3]u32 = undefined;
-    var emb: [3 * d]f16 = undefined;
-    var l: Library = .{ .arena = .init(gpa), .paths = &.{ "a", "b", "c" }, .meta = &meta, .view = &view, .embeddings = &emb };
-    // A large shared offset on every dimension: standardizing removes it.
-    for (0..d) |k| {
-        const x: f16 = if (k % 2 == 0) 1 else -1;
-        emb[k] = 100 + x;
-        emb[d + k] = 100 + x * 0.8;
-        emb[2 * d + k] = 100 - x;
+/// Off by this share, counting half and double time.
+pub fn bpmOff(bpm: f32, ref: f32) f32 {
+    var best = std.math.inf(f32);
+    for ([_]f32{ 0.5, 1, 2 }) |m| {
+        const o = bpm * m / ref - 1;
+        if (@abs(o) < @abs(best)) best = o;
     }
-    try std.testing.expectEqual(@as(?[]f32, null), try l.like(gpa, 0));
-    for (&meta) |*m| m.has_embedding.store(true, .release);
-    const s = (try l.like(gpa, 0)).?;
-    defer gpa.free(s);
-    try std.testing.expectApproxEqAbs(@as(f32, 1), s[0], 1e-3);
-    try std.testing.expect(s[1] > 0.9);
-    try std.testing.expect(s[2] < -0.9);
+    return best;
+}
+
+/// Camelot neighbours: the same, one step round the wheel, or the other letter.
+pub fn keysMix(a: u8, b: u8) bool {
+    if (a >= 24 or b >= 24) return false;
+    const na = a / 2;
+    const nb = b / 2;
+    if (a % 2 == b % 2) {
+        const d = (na + 12 - nb) % 12;
+        return d == 0 or d == 1 or d == 11;
+    }
+    return na == nb;
+}
+
+/// "8A" (any case) → 14; `no_key` for anything else.
+pub fn camelotCode(s: []const u8) u8 {
+    if (s.len < 2 or s.len > 3) return Library.no_key;
+    const n = std.fmt.parseInt(u8, s[0 .. s.len - 1], 10) catch return Library.no_key;
+    const letter = std.ascii.toUpper(s[s.len - 1]);
+    if (n < 1 or n > 12 or (letter != 'A' and letter != 'B')) return Library.no_key;
+    return (n - 1) * 2 + @intFromBool(letter == 'B');
+}
+
+const camelot_names = blk: {
+    var names: [24][]const u8 = undefined;
+    for (0..24) |c| names[c] = std.fmt.comptimePrint("{d}{c}", .{ c / 2 + 1, @as(u8, if (c % 2 == 1) 'B' else 'A') });
+    break :blk names;
+};
+
+pub fn camelotName(code: u8) []const u8 {
+    return if (code < 24) camelot_names[code] else "";
+}
+
+/// The keys of the Camelot wheel, as the analysis names them.
+const key_names = blk: {
+    const notes = [12][]const u8{ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    // Camelot number of each tonic, minor (A) and major (B).
+    const minor = [12]u8{ 5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10 };
+    const major = [12]u8{ 8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1 };
+    var names: [24][]const u8 = undefined;
+    for (0..12) |t| {
+        names[(minor[t] - 1) * 2] = notes[t] ++ " minor";
+        names[(major[t] - 1) * 2 + 1] = notes[t] ++ " major";
+    }
+    break :blk names;
+};
+
+pub fn keyName(code: u8) []const u8 {
+    return if (code < 24) key_names[code] else "";
+}
+
+/// Lower case, accents off (Latin letters), combining marks dropped: what
+/// a search matches on.
+pub fn fold(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+    try out.ensureUnusedCapacity(gpa, s.len);
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        if (c < 0x80) {
+            out.appendAssumeCapacity(std.ascii.toLower(c));
+            i += 1;
+            continue;
+        }
+        if (i + 1 < s.len and c >= 0xC3 and c <= 0xCD and s[i + 1] & 0xC0 == 0x80) {
+            const cp = (@as(u21, c & 0x1F) << 6) | (s[i + 1] & 0x3F);
+            // Combining diacritical marks (decomposed names, as macOS writes some).
+            if (cp >= 0x300 and cp <= 0x36F) {
+                i += 2;
+                continue;
+            }
+            if (cp >= 0xC0 and cp <= 0x17F) {
+                const base = latin[cp - 0xC0];
+                if (base != '-') {
+                    const two: ?[]const u8 = switch (cp) {
+                        0xC6, 0xE6 => "ae",
+                        0xDE, 0xFE => "th",
+                        0xDF => "ss",
+                        0x132, 0x133 => "ij",
+                        0x152, 0x153 => "oe",
+                        else => null,
+                    };
+                    if (two) |t| try out.appendSlice(gpa, t) else out.appendAssumeCapacity(base);
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        try out.append(gpa, c);
+        i += 1;
+    }
+}
+
+/// U+00C0 to U+017F without their accents; '?' two letters, '-' kept.
+const latin = "aaaaaa?ceeeeiiii" ++ "dnooooo-ouuuuy??" ++ "aaaaaa?ceeeeiiii" ++ "dnooooo-ouuuuy?y" ++
+    "aaaaaaccccccccdd" ++ "ddeeeeeeeeeegggg" ++ "gggghhhhiiiiiiii" ++ "ii??jjkkklllllll" ++
+    "lllnnnnnnnnnoooo" ++ "oo??rrrrrrssssss" ++ "ssttttttuuuuuuuu" ++ "uuuuwwyyyzzzzzzs";
+
+comptime {
+    std.debug.assert(latin.len == 0x180 - 0xC0);
+}
+
+// ── tests ───────────────────────────────────────────────
+
+const testing = std.testing;
+
+fn folded(s: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try fold(testing.allocator, &out, s);
+    return out.toOwnedSlice(testing.allocator);
+}
+
+test "a search ignores case and accents, composed or not" {
+    const cases = [_][2][]const u8{
+        .{ "Röyksopp – Été", "royksopp – ete" },
+        .{ "Ete\u{301}", "ete" },
+        .{ "Işık Ğüç", "isik guc" },
+        .{ "Æther Straße Œuvre", "aether strasse oeuvre" },
+        .{ "Łódź ×2", "lodz ×2" },
+        .{ "日本", "日本" },
+    };
+    for (cases) |c| {
+        const got = try folded(c[0]);
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(c[1], got);
+    }
+}
+
+test "Camelot codes, names and neighbours" {
+    try testing.expectEqual(@as(u8, 14), camelotCode("8A"));
+    try testing.expectEqual(@as(u8, 15), camelotCode("8b"));
+    try testing.expectEqual(Library.no_key, camelotCode("13A"));
+    try testing.expectEqual(Library.no_key, camelotCode("dub"));
+    try testing.expectEqualStrings("12B", camelotName(23));
+    try testing.expectEqualStrings("A minor", keyName(camelotCode("8A")));
+    try testing.expectEqualStrings("C major", keyName(camelotCode("8B")));
+    try testing.expectEqualStrings("E major", keyName(camelotCode("12B")));
+    try testing.expect(keysMix(camelotCode("8A"), camelotCode("9A")));
+    try testing.expect(keysMix(camelotCode("1A"), camelotCode("12A")));
+    try testing.expect(keysMix(camelotCode("8A"), camelotCode("8B")));
+    try testing.expect(!keysMix(camelotCode("8A"), camelotCode("9B")));
+    try testing.expect(!keysMix(camelotCode("8A"), Library.no_key));
+}
+
+/// A library of `files` under a temporary folder, its cache beside.
+const TestLib = struct {
+    tmp: testing.TmpDir,
+    root: []u8,
+    cache: []u8,
+
+    fn init(files: []const []const u8) !TestLib {
+        var tmp = testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        for (files) |f| {
+            if (std.fs.path.dirname(f)) |d| try tmp.dir.createDirPath(testing.io, d);
+            (try tmp.dir.createFile(testing.io, f, .{})).close(testing.io);
+        }
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const n = try tmp.dir.realPath(testing.io, &buf);
+        const root = try std.fs.path.join(testing.allocator, &.{ buf[0..n], "music" });
+        errdefer testing.allocator.free(root);
+        const cache = try std.fs.path.join(testing.allocator, &.{ buf[0..n], "cache" });
+        return .{ .tmp = tmp, .root = root, .cache = cache };
+    }
+
+    fn open(t: *TestLib) !*Library {
+        return Library.open(testing.allocator, testing.io, t.root, t.cache);
+    }
+
+    fn deinit(t: *TestLib) void {
+        testing.allocator.free(t.root);
+        testing.allocator.free(t.cache);
+        t.tmp.cleanup();
+    }
+};
+
+fn viewNames(l: *Library, buf: [][]const u8) [][]const u8 {
+    const n = @min(buf.len, l.view.items.len);
+    for (buf[0..n], l.view.items[0..n]) |*b, id| b.* = l.name(id);
+    return buf[0..n];
+}
+
+fn expectView(l: *Library, want: []const []const u8) !void {
+    var buf: [16][]const u8 = undefined;
+    const got = viewNames(l, &buf);
+    try testing.expectEqual(want.len, l.view.items.len);
+    for (want, got) |w, g| try testing.expectEqualStrings(w, g);
+}
+
+test "the walk finds tracks, the journal keeps them, a new walk sees what went" {
+    var t = try TestLib.init(&.{ "music/b/Zed.mp3", "music/a/Été.flac", "music/a/cover.jpg", "music/.hidden.mp3" });
+    defer t.deinit();
+    {
+        const l = try t.open();
+        defer l.deinit();
+        try l.scan();
+        try testing.expectEqual(@as(u32, 2), l.total.load(.monotonic));
+        try l.query("", .i, false);
+        try expectView(l, &.{ "Été", "Zed" });
+        // A record cut short by a crash.
+        l.append("A\t0\t12");
+    }
+    try t.tmp.dir.deleteFile(testing.io, "music/b/Zed.mp3");
+    {
+        const l = try t.open();
+        defer l.deinit();
+        // Known before the walk.
+        try testing.expectEqual(@as(u32, 2), l.total.load(.monotonic));
+        try l.scan();
+        try testing.expectEqual(@as(u32, 1), l.total.load(.monotonic));
+        try testing.expectEqual(@as(u32, 1), l.missing.load(.monotonic));
+        try l.query("", .i, false);
+        try expectView(l, &.{"Été"});
+    }
+}
+
+test "views: words, keys and styles filter, columns sort, the knobs walk them" {
+    var t = try TestLib.init(&.{ "music/Label/Alpha - Deep One.mp3", "music/Label/Beta - Night.mp3", "music/Other/Gamma - Deep Two.mp3" });
+    defer t.deinit();
+    const l = try t.open();
+    defer l.deinit();
+    try l.scan();
+    const id = struct {
+        fn of(lib: *Library, n: []const u8) u32 {
+            for (0..lib.len()) |i| if (std.mem.eql(u8, lib.name(@intCast(i)), n)) return @intCast(i);
+            unreachable;
+        }
+    }.of;
+    l.setAnalysis(id(l, "Alpha - Deep One"), 126, camelotCode("8A"));
+    l.setAnalysis(id(l, "Beta - Night"), 122, camelotCode("3B"));
+    l.setStyles(id(l, "Beta - Night"), "Electronic---Deep House:0.6;Electronic---Techno:0.3", false);
+    l.setStyles(id(l, "Gamma - Deep Two"), "Electronic---Techno:0.5;Electronic---Deep House:0.1", false);
+
+    try l.query("deep", .i, false);
+    // Beta by its style.
+    try expectView(l, &.{ "Alpha - Deep One", "Beta - Night", "Gamma - Deep Two" });
+    try l.query("label deep", .i, false);
+    try expectView(l, &.{ "Alpha - Deep One", "Beta - Night" });
+    try l.query("8a", .i, false);
+    try expectView(l, &.{"Alpha - Deep One"});
+    try l.query("\"techno\"", .i, false);
+    try expectView(l, &.{ "Beta - Night", "Gamma - Deep Two" });
+    try l.query("\"tech\"", .i, false);
+    try expectView(l, &.{});
+    try l.query("", .bpm, false);
+    // Not analysed last.
+    try expectView(l, &.{ "Beta - Night", "Alpha - Deep One", "Gamma - Deep Two" });
+    try l.query("", .bpm, true);
+    try expectView(l, &.{ "Gamma - Deep Two", "Alpha - Deep One", "Beta - Night" });
+    try l.query("", .style, false);
+    try expectView(l, &.{ "Beta - Night", "Gamma - Deep Two", "Alpha - Deep One" });
+    try l.query("", .name, true);
+    try expectView(l, &.{ "Gamma - Deep Two", "Beta - Night", "Alpha - Deep One" });
+
+    // The knobs walk the view; off it, they start at its first row.
+    try testing.expectEqual(id(l, "Gamma - Deep Two"), l.browse(1).?);
+    try testing.expectEqual(id(l, "Beta - Night"), l.browse(1).?);
+    try testing.expectEqual(id(l, "Alpha - Deep One"), l.browse(5).?);
+    try l.query("night", .i, false);
+    try testing.expectEqual(none, l.cursor_row.load(.monotonic));
+    try testing.expectEqual(id(l, "Beta - Night"), l.browse(-1).?);
+    try testing.expectEqual(@as(u32, 0), l.cursor_row.load(.monotonic));
+    try l.query("nothing like it", .i, false);
+    try testing.expectEqual(@as(?u32, null), l.browse(1));
+
+    var buf: [512]u8 = undefined;
+    var w: Io.Writer = .fixed(&buf);
+    try l.window(&w, "", .bpm, false, null, 1, 5, &.{none});
+    var want_buf: [512]u8 = undefined;
+    const want = try std.fmt.bufPrint(&want_buf, "{{\"count\":3,\"from\":1,\"rows\":[[{d},1,\"Alpha - Deep One\",126.0,\"8A\",\"A minor\",\"\"],[{d},3,\"Gamma - Deep Two\",null,\"\",\"\",\"Electronic---Techno:0.500;Electronic---Deep House:0.100\"]],\"decks\":[null]}}", .{ id(l, "Alpha - Deep One"), id(l, "Gamma - Deep Two") });
+    try testing.expectEqualStrings(want, w.buffered());
+
+    // A list: its order and numbers; words and columns apply within it.
+    const ids = [_]u32{ id(l, "Gamma - Deep Two"), id(l, "Alpha - Deep One") };
+    try l.queryIn("", .i, false, .{ .key = 1, .ids = &ids });
+    try expectView(l, &.{ "Gamma - Deep Two", "Alpha - Deep One" });
+    try testing.expectEqualSlices(u32, &.{ 1, 2 }, l.view_num.items);
+    try l.queryIn("alpha", .i, false, .{ .key = 1, .ids = &ids });
+    try expectView(l, &.{"Alpha - Deep One"});
+    try l.queryIn("", .name, false, .{ .key = 1, .ids = &ids });
+    try expectView(l, &.{ "Alpha - Deep One", "Gamma - Deep Two" });
+    try testing.expectEqualSlices(u32, &.{ 2, 1 }, l.view_num.items);
+    try l.query("", .name, false);
+    try testing.expectEqual(@as(usize, 3), l.view.items.len);
+}
+
+test "what is learnt survives a restart" {
+    var t = try TestLib.init(&.{ "music/a.mp3", "music/b.mp3" });
+    defer t.deinit();
+    var e: [Library.record]u8 = undefined;
+    for (std.mem.bytesAsSlice(f16, &e), 0..) |*x, k| x.* = @floatFromInt(k % 7);
+    var b64: [Library.embedding_b64]u8 = undefined;
+    _ = std.base64.standard.Encoder.encode(&b64, &e);
+    {
+        const l = try t.open();
+        defer l.deinit();
+        try l.scan();
+        l.setAnalysis(1, 128.5, camelotCode("11B"));
+        l.appendFmt("A\t{d}\t{d:.2}\t{s}\n", .{ 1, 128.5, "11B" });
+        l.classified(1, "Electronic---Techno:0.7", &b64);
+    }
+    const l = try t.open();
+    defer l.deinit();
+    try testing.expectEqual(@as(u32, 1), l.analysed.load(.monotonic));
+    try testing.expectEqual(@as(u32, 1), l.embedded.load(.monotonic));
+    try testing.expectEqual(@as(f32, 128.5), l.tracks.items(.bpm)[1]);
+    try testing.expectEqualStrings("11B", camelotName(l.tracks.items(.key)[1]));
+    try testing.expectEqualStrings("Electronic---Techno", l.labels.items[l.tracks.items(.styles)[1][0]]);
+    try l.sumEmbeddings();
+    try testing.expectEqual(@as(f64, 1), l.stats.?.count);
+    try l.mapEmbeddings();
+    try testing.expectEqualSlices(u8, &e, std.mem.sliceAsBytes(l.embedding(1)));
+}
+
+test "sounds like: the closest that mix, each dimension standardized" {
+    var t = try TestLib.init(&.{ "music/ref.mp3", "music/close.mp3", "music/far.mp3", "music/off-key.mp3", "music/slow.mp3" });
+    defer t.deinit();
+    const l = try t.open();
+    defer l.deinit();
+    try l.scan();
+    const id = struct {
+        fn of(lib: *Library, n: []const u8) u32 {
+            for (0..lib.len()) |i| if (std.mem.eql(u8, lib.name(@intCast(i)), n)) return @intCast(i);
+            unreachable;
+        }
+    }.of;
+    // A large shared offset on every dimension: standardizing removes it.
+    const shapes = [_]struct { []const u8, f16, f32, []const u8 }{
+        .{ "ref", 1, 126, "8A" },   .{ "close", 0.8, 127, "9A" },  .{ "far", -1, 125, "8B" },
+        .{ "off-key", 1, 126, "3A" }, .{ "slow", 1, 100, "8A" },
+    };
+    try l.sumEmbeddings();
+    for (shapes) |s| {
+        var e: [Library.record]u8 = undefined;
+        for (std.mem.bytesAsSlice(f16, &e), 0..) |*x, k| x.* = 100 + (if (k % 2 == 0) s[1] else -s[1]);
+        var b64: [Library.embedding_b64]u8 = undefined;
+        _ = std.base64.standard.Encoder.encode(&b64, &e);
+        l.setAnalysis(id(l, s[0]), s[2], camelotCode(s[3]));
+        l.classified(id(l, s[0]), "", &b64);
+    }
+    try testing.expectEqual(@as(u32, 5), l.embedded.load(.monotonic));
+    var buf: [512]u8 = undefined;
+    var w: Io.Writer = .fixed(&buf);
+    try l.alike(&w, id(l, "ref"), 126, camelotCode("8A"), none, 5);
+    const parsed = try std.json.parseFromSlice([][5]std.json.Value, testing.allocator, w.buffered(), .{});
+    defer parsed.deinit();
+    const rows = parsed.value;
+    try testing.expectEqual(@as(usize, 2), rows.len);
+    try testing.expectEqualStrings("close", rows[0][1].string);
+    try testing.expect(rows[0][4].float > 0.9);
+    try testing.expectEqualStrings("far", rows[1][1].string);
+    try testing.expect(rows[1][4].float < -0.9);
+    // Not the track on the other deck.
+    w = .fixed(&buf);
+    try l.alike(&w, id(l, "ref"), 126, camelotCode("8A"), id(l, "close"), 1);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "\"far\"") != null);
 }
