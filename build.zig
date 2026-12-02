@@ -157,6 +157,11 @@ fn addMiniaudio(b: *std.Build, mod: *std.Build.Module) void {
     mod.link_libc = true;
     mod.addIncludePath(b.dependency("miniaudio", .{}).path(""));
     mod.addCSourceFiles(.{ .root = b.path("zig"), .files = &.{ "miniaudio.c", "ma_decode.c" }, .flags = &ma_flags });
+    if (mod.resolved_target.?.result.os.tag == .macos) {
+        mod.addCSourceFile(.{ .file = b.path("zig/at_length.c") });
+        mod.linkFramework("AudioToolbox", .{});
+        mod.linkFramework("CoreFoundation", .{});
+    }
     if (mod.resolved_target.?.result.os.tag == .linux) {
         // miniaudio loads libasound with dlopen: no ALSA headers or library needed to build.
         for ([_][]const u8{ "dl", "pthread", "m" }) |lib| mod.linkSystemLibrary(lib, .{});

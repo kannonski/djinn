@@ -316,9 +316,10 @@ pub const Server = struct {
             else => return log.err("{s}: {t}", .{ path, err }),
         };
         if (streamed) return;
+        const t0 = Io.Timestamp.now(s.io, .awake);
         var decoded = djinn.decode.file(s.gpa, s.io, path) catch |err| return log.err("{s}: {t}", .{ path, err });
         defer decoded.deinit(s.gpa);
-        _ = s.load(d, gen, decoded, std.fs.path.basename(path)) catch |err| switch (err) {
+        _ = s.load(d, gen, decoded, std.fs.path.basename(path), t0) catch |err| switch (err) {
             error.Replaced => return,
             else => return log.err("{s}: {t}", .{ path, err }),
         };
@@ -363,7 +364,7 @@ pub const Server = struct {
     /// on. The track may be freed as soon as another load replaces it, so read
     /// it under `engine.lock` only. `gen` is from `ask`: a load asked of the
     /// deck later goes on it instead, error.Replaced.
-    fn load(s: *Server, d: u1, gen: u64, decoded: djinn.track.Decoded, name: []const u8) !*djinn.engine.Track {
+    fn load(s: *Server, d: u1, gen: u64, decoded: djinn.track.Decoded, name: []const u8, t0: Io.Timestamp) !*djinn.engine.Track {
         const id = djinn.marks.trackId(decoded.samples, decoded.channels, decoded.sample_rate);
         const saved: ?djinn.marks.Saved = if (s.marks_dir) |dir| djinn.marks.load(s.gpa, s.io, dir, id) else null;
         errdefer if (s.stream) |*x| x.unload(d, gen);
@@ -382,7 +383,7 @@ pub const Server = struct {
             };
             break t;
         };
-        log.info("deck {c}: {s}", .{ @as(u8, 'a') + d, name });
+        log.info("deck {c}: {s} decoded whole, in {d:.0} ms", .{ @as(u8, 'a') + d, name, @as(f64, @floatFromInt(t0.untilNow(s.io, .awake).toNanoseconds())) / 1e6 });
         if (asking) |*f| {
             f.await(s.io);
             asking = null;
@@ -808,13 +809,14 @@ pub const Server = struct {
         defer s.gpa.free(body);
         const part = multipartFile(body, boundary) orelse return text(req, .bad_request, "no file field");
 
+        const t0 = Io.Timestamp.now(s.io, .awake);
         var decoded = djinn.decode.memory(s.gpa, s.io, part.data, part.name) catch |err|
             return text(req, .unsupported_media_type, @errorName(err));
         defer decoded.deinit(s.gpa);
         var json: Io.Writer.Allocating = .init(s.gpa);
         defer json.deinit();
         {
-            const t = s.load(d, gen, decoded, part.name) catch |err| switch (err) {
+            const t = s.load(d, gen, decoded, part.name, t0) catch |err| switch (err) {
                 error.Replaced => return text(req, .conflict, "replaced by another load"),
                 else => return err,
             };

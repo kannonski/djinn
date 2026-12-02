@@ -35,8 +35,12 @@ Differences from the Rust engine:
   and analysed at 330 ms, or at 255 ms when the library found its key in
   the same audio (its audio hash still the file's) and the key network,
   the longest part of the analysis, need not run (M5 Pro; 0.5 s before,
-  all of it before the deck got it). Files miniaudio cannot decode, or whose length it does not
-  know, and uploads still decode whole first; there analysis and
+  all of it before the deck got it). M4A (ALAC, AAC, HE-AAC) streams too,
+  from ffmpeg's pipe, its length read from the container by Core Audio:
+  on the deck in 25 to 33 ms, most of it ffmpeg starting (650 to 780 ms
+  whole). Its id is the same as decoded whole, so its marks and stems
+  stay. Files with no length known (Ogg, M4A off macOS) and uploads still
+  decode whole first; there analysis and
   resampling run concurrently, each stereo channel on its own task.
 - The mixer processes both decks' left and right channels as one 4-lane
   vector.
@@ -52,7 +56,9 @@ Differences from the Rust engine:
 - Decoding: WAV, FLAC and MP3 with miniaudio's decoders (dr_libs; MP3 gapless),
   everything else through `ffmpeg` if it is on PATH, instead of symphonia;
   ffmpeg's output is read from the pipe as it comes, so a long AAC or Opus
-  file costs its decoded size once. NaN and infinite samples decode as silence.
+  file costs its decoded size once. MP4 files go to ffmpeg at once:
+  miniaudio would search them for MP3 frames first (13 ms in a 13 MB
+  file, 34 ms in 47 MB). NaN and infinite samples decode as silence.
 - Resampling keeps timing: djinn trimmed rubato's `output_delay` from output
   that has none, so tracks resampled at load (e.g. 48 kHz files on a
   44.1 kHz device) played early, by 1.3 ms from 48 kHz.

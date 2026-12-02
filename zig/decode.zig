@@ -3,6 +3,7 @@
 //! on PATH.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Decoded = @import("track.zig").Decoded;
 const wav = @import("wav.zig");
 const Allocator = std.mem.Allocator;
@@ -13,6 +14,7 @@ extern fn djinn_dec_open(path: ?[*:0]const u8, data: ?[*]const u8, len: usize, o
 extern fn djinn_dec_read(d: *Dec, out: [*]f32, frames: u64, read: *u64) c_int;
 extern fn djinn_dec_close(d: *Dec) void;
 extern fn djinn_dec_length(d: *Dec) u64;
+extern fn djinn_at_length(path: [*:0]const u8, frames: *u64, rate: *f64) c_int;
 
 const ma_does_not_exist = -7;
 const ma_at_end = -17;
@@ -20,6 +22,7 @@ const ma_at_end = -17;
 pub const Error = error{ FileNotFound, UnsupportedFormat, DecodeFailed } || Allocator.Error;
 
 pub fn file(gpa: Allocator, io: Io, path: []const u8) !Decoded {
+    if (isMp4(io, path)) return ffmpeg(gpa, io, path);
     const z = try gpa.dupeSentinel(u8, path, 0);
     defer gpa.free(z);
     var d: *Dec = undefined;
@@ -38,7 +41,8 @@ pub fn memory(gpa: Allocator, io: Io, bytes: []const u8, name: []const u8) !Deco
     var d: *Dec = undefined;
     var channels: u32 = 0;
     var rate: u32 = 0;
-    if (djinn_dec_open(null, bytes.ptr, bytes.len, &d, &channels, &rate) == 0) {
+    const mp4 = bytes.len >= 8 and std.mem.eql(u8, bytes[4..8], "ftyp");
+    if (!mp4 and djinn_dec_open(null, bytes.ptr, bytes.len, &d, &channels, &rate) == 0) {
         defer djinn_dec_close(d);
         return readAll(gpa, d, channels, rate);
     }
@@ -55,46 +59,132 @@ pub fn memory(gpa: Allocator, io: Io, bytes: []const u8, name: []const u8) !Deco
     return ffmpeg(gpa, io, path);
 }
 
-/// A file decoded a piece at a time, for one miniaudio decodes and knows the
-/// length of.
+/// A file decoded a piece at a time: by miniaudio, else by ffmpeg when Core
+/// Audio knows its length.
 pub const Stream = struct {
-    d: *Dec,
+    src: union(enum) { ma: *Dec, ffmpeg: *Pipe },
     channels: u16,
     sample_rate: u32,
     /// Frames, as the file says; the stream may end a little off it.
     frames: u64,
 
-    /// Null when the file needs ffmpeg or its length is unknown.
-    pub fn open(gpa: Allocator, path: []const u8) Error!?Stream {
+    /// Null when the length is unknown or the file cannot be decoded.
+    pub fn open(gpa: Allocator, io: Io, path: []const u8) Error!?Stream {
         const z = try gpa.dupeSentinel(u8, path, 0);
         defer gpa.free(z);
+        if (isMp4(io, path)) return piped(gpa, io, z);
         var d: *Dec = undefined;
         var channels: u32 = 0;
         var rate: u32 = 0;
         const r = djinn_dec_open(z, null, 0, &d, &channels, &rate);
         if (r == ma_does_not_exist) return error.FileNotFound;
-        if (r != 0) return null;
+        if (r != 0) return piped(gpa, io, z);
         const frames = djinn_dec_length(d);
         if (channels == 0 or channels > 64 or rate == 0 or frames == 0) {
             djinn_dec_close(d);
             return null;
         }
-        return .{ .d = d, .channels = @intCast(channels), .sample_rate = rate, .frames = frames };
+        return .{ .src = .{ .ma = d }, .channels = @intCast(channels), .sample_rate = rate, .frames = frames };
+    }
+
+    fn piped(gpa: Allocator, io: Io, path: [:0]const u8) Error!?Stream {
+        if (builtin.os.tag != .macos) return null;
+        var frames: u64 = 0;
+        var at_rate: f64 = 0;
+        if (djinn_at_length(path.ptr, &frames, &at_rate) != 0) return null;
+        const p = try gpa.create(Pipe);
+        p.* = .{ .gpa = gpa, .io = io, .child = undefined, .out = undefined };
+        // No ffmpeg: the whole decode says so.
+        p.child = std.process.spawn(io, .{ .argv = &ffmpegArgs(path), .stdin = .ignore, .stdout = .pipe, .stderr = .inherit }) catch {
+            gpa.destroy(p);
+            return null;
+        };
+        p.out = p.child.stdout.?.readerStreaming(io, &p.buf);
+        const h = wavHeader(&p.out.interface) catch {
+            killNow(&p.child);
+            p.child.kill(io);
+            gpa.destroy(p);
+            return null;
+        };
+        // Should Core Audio and ffmpeg disagree on the rate (HE-AAC agrees).
+        if (@as(f64, @floatFromInt(h.rate)) != at_rate) frames = @intFromFloat(@round(@as(f64, @floatFromInt(frames)) * @as(f64, @floatFromInt(h.rate)) / at_rate));
+        return .{ .src = .{ .ffmpeg = p }, .channels = h.channels, .sample_rate = h.rate, .frames = frames };
     }
 
     pub fn close(s: *Stream) void {
-        djinn_dec_close(s.d);
+        switch (s.src) {
+            .ma => |d| djinn_dec_close(d),
+            .ffmpeg => |p| {
+                killNow(&p.child);
+                p.child.kill(p.io);
+                p.gpa.destroy(p);
+            },
+        }
     }
 
     /// Up to `out.len / channels` frames into `out`, finite; 0 at the end.
     pub fn read(s: *Stream, out: []f32) error{DecodeFailed}!usize {
-        var n: u64 = 0;
-        const r = djinn_dec_read(s.d, out.ptr, out.len / s.channels, &n);
-        if (r != 0 and r != ma_at_end) return error.DecodeFailed;
+        const n: usize = switch (s.src) {
+            .ma => |d| blk: {
+                var n: u64 = 0;
+                const r = djinn_dec_read(d, out.ptr, out.len / s.channels, &n);
+                if (r != 0 and r != ma_at_end) return error.DecodeFailed;
+                break :blk @intCast(n);
+            },
+            .ffmpeg => |p| try p.read(out[0 .. out.len / s.channels * s.channels], s.channels),
+        };
         _ = finite(out[0 .. n * s.channels]);
-        return @intCast(n);
+        return n;
     }
 };
+
+/// ffmpeg's float WAV on a pipe, as `ffmpeg` reads it whole.
+const Pipe = struct {
+    gpa: Allocator,
+    io: Io,
+    child: std.process.Child,
+    out: Io.File.Reader,
+    buf: [1 << 16]u8 = undefined,
+    ended: bool = false,
+    failed: bool = false,
+
+    /// Frames into `out` until it is full or the output ends, a frame cut
+    /// short at the end left out.
+    fn read(p: *Pipe, out: []f32, channels: usize) error{DecodeFailed}!usize {
+        if (p.failed) return error.DecodeFailed;
+        if (p.ended) return 0;
+        const bytes = std.mem.sliceAsBytes(out);
+        const n = p.out.interface.readSliceShort(bytes) catch return error.DecodeFailed;
+        if (n < bytes.len) {
+            p.ended = true;
+            const term = p.child.wait(p.io) catch return error.DecodeFailed;
+            // The frames before stay.
+            p.failed = !term.success();
+        }
+        return n / (4 * channels);
+    }
+};
+
+/// M4A (AAC, ALAC) and other MP4: for ffmpeg, as miniaudio would search all
+/// of it for MP3 frames first (13 ms in a 13 MB file, 34 ms in 47 MB).
+fn isMp4(io: Io, path: []const u8) bool {
+    const f = Io.Dir.cwd().openFile(io, path, .{}) catch return false;
+    defer f.close(io);
+    var h: [8]u8 = undefined;
+    const n = f.readPositionalAll(io, &h, 0) catch return false;
+    return n == h.len and std.mem.eql(u8, h[4..8], "ftyp");
+}
+
+/// Before `kill` or `wait` on ffmpeg with output unread: SIGTERM, as `kill`
+/// sends, would leave it on a write to a full pipe that `kill` closes only
+/// once it quits.
+fn killNow(child: *std.process.Child) void {
+    if (child.id) |pid| std.posix.kill(pid, .KILL) catch {};
+}
+
+fn ffmpegArgs(path: []const u8) [13][]const u8 {
+    return .{ "ffmpeg", "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-f", "wav", "-acodec", "pcm_f32le", "-" };
+}
 
 fn readAll(gpa: Allocator, d: *Dec, channels: u32, rate: u32) Error!Decoded {
     if (channels == 0 or rate == 0) return error.DecodeFailed;
@@ -125,7 +215,7 @@ fn finite(samples: []f32) []f32 {
 /// whole output besides the samples.
 fn ffmpeg(gpa: Allocator, io: Io, path: []const u8) !Decoded {
     var child = std.process.spawn(io, .{
-        .argv = &.{ "ffmpeg", "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-f", "wav", "-acodec", "pcm_f32le", "-" },
+        .argv = &ffmpegArgs(path),
         .stdin = .ignore,
         .stdout = .pipe,
         .stderr = .inherit,
@@ -140,6 +230,7 @@ fn ffmpeg(gpa: Allocator, io: Io, path: []const u8) !Decoded {
     var buf: [1 << 16]u8 = undefined;
     var out = child.stdout.?.readerStreaming(io, &buf);
     var d = readWavStream(gpa, &out.interface);
+    if (d) |_| {} else |_| killNow(&child);
     const term = try child.wait(io);
     if (!term.success()) {
         if (d) |*x| x.deinit(gpa) else |_| {}
@@ -154,6 +245,23 @@ fn ffmpeg(gpa: Allocator, io: Io, path: []const u8) !Decoded {
 /// A float32 WAV read from a stream to its end, whatever its header says the
 /// data size is (unknown to a writer that cannot seek back).
 fn readWavStream(gpa: Allocator, r: *Io.Reader) !Decoded {
+    const h = try wavHeader(r);
+    const channels = h.channels;
+    var samples: std.ArrayList(f32) = .empty;
+    errdefer samples.deinit(gpa);
+    while (true) {
+        try samples.ensureUnusedCapacity(gpa, 1 << 20);
+        const free = std.mem.sliceAsBytes(samples.unusedCapacitySlice());
+        const n = try r.readSliceShort(free);
+        samples.items.len += n / 4;
+        if (n < free.len) break;
+    }
+    samples.items.len -= samples.items.len % channels;
+    return .{ .samples = finite(try samples.toOwnedSlice(gpa)), .channels = channels, .sample_rate = h.rate };
+}
+
+/// A float32 WAV's header, up to its samples.
+fn wavHeader(r: *Io.Reader) !struct { channels: u16, rate: u32 } {
     const riff = try r.takeArray(12);
     if (!std.mem.eql(u8, riff[0..4], "RIFF") or !std.mem.eql(u8, riff[8..12], "WAVE")) return error.NotWav;
     var format: u16 = 0;
@@ -176,19 +284,8 @@ fn readWavStream(gpa: Allocator, r: *Io.Reader) !Decoded {
             try r.discardAll(size + (size & 1));
         }
     }
-    if (format != 3 or bits != 32 or channels == 0 or rate == 0) return error.BadFormat;
-
-    var samples: std.ArrayList(f32) = .empty;
-    errdefer samples.deinit(gpa);
-    while (true) {
-        try samples.ensureUnusedCapacity(gpa, 1 << 20);
-        const free = std.mem.sliceAsBytes(samples.unusedCapacitySlice());
-        const n = try r.readSliceShort(free);
-        samples.items.len += n / 4;
-        if (n < free.len) break;
-    }
-    samples.items.len -= samples.items.len % channels;
-    return .{ .samples = finite(try samples.toOwnedSlice(gpa)), .channels = channels, .sample_rate = rate };
+    if (format != 3 or bits != 32 or channels == 0 or channels > 64 or rate == 0) return error.BadFormat;
+    return .{ .channels = channels, .rate = rate };
 }
 
 test "non-finite samples decode as silence" {

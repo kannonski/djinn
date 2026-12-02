@@ -31,7 +31,7 @@ var serials: std.atomic.Value(u64) = .init(0);
 /// cannot be streamed, to be decoded whole.
 pub fn load(s: *Server, d: u1, gen: u64, path: []const u8) !bool {
     const t0 = Io.Timestamp.now(s.io, .awake);
-    var src = (try djinn.decode.Stream.open(s.gpa, path)) orelse return false;
+    var src = (try djinn.decode.Stream.open(s.gpa, s.io, path)) orelse return false;
     defer src.close();
     var l: Loader = .{
         .s = s,
