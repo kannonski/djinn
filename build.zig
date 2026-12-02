@@ -1,6 +1,8 @@
 // Zig port of the djinn engine, beside the Rust crates. See zig/README.md.
 
 const std = @import("std");
+const bundle_ffmpeg = @import("zig/bundle/ffmpeg.zig");
+const bundle_mlx = @import("zig/bundle/mlx.zig");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -13,6 +15,7 @@ pub fn build(b: *std.Build) void {
     });
     addPffft(b, djinn);
     addMiniaudio(b, djinn);
+    addConfig(b, djinn, false);
 
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = djinn })).step);
@@ -31,6 +34,7 @@ pub fn build(b: *std.Build) void {
     });
     addPffft(b, fast);
     addMiniaudio(b, fast);
+    addConfig(b, fast, false);
     const bench = b.addExecutable(.{
         .name = "djinn-bench",
         .root_module = b.createModule(.{
@@ -56,15 +60,7 @@ pub fn build(b: *std.Build) void {
     b.step("eval", "Build djinn-eval (analysis of files as TSV)").dependOn(&b.addInstallArtifact(eval, .{}).step);
 
     const host_mod = appModule(b, "zig/main.zig", target, fast);
-    const web = b.addOptions();
-    web.addOption([]const []const u8, "files", &web_files);
-    host_mod.addOptions("web", web);
-    for (web_files) |f| host_mod.addAnonymousImport(b.fmt("web/{s}", .{f}), .{ .root_source_file = b.path(b.fmt("web/{s}", .{f})) });
-    if (target.result.os.tag == .macos) {
-        // Controller mode (--rane) talks MIDI through CoreMIDI.
-        host_mod.linkFramework("CoreMIDI", .{});
-        host_mod.linkFramework("CoreFoundation", .{});
-    }
+    addHost(b, host_mod);
     const host = b.addExecutable(.{ .name = "djinn", .root_module = host_mod });
     b.installArtifact(host);
     const run_host = b.addRunArtifact(host);
@@ -119,7 +115,118 @@ pub fn build(b: *std.Build) void {
         moods_mod.linkSystemLibrary("mlxc", .{});
         const moods = b.addExecutable(.{ .name = "djinn-moods", .root_module = moods_mod });
         b.step("moods", "Build djinn-moods, EffNet-Discogs vocals, timbre and moods on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(moods, .{}).step);
+
+        addBundle(b, target);
     }
+}
+
+/// One binary, zig-out/bundle/djinn: the host with its tools as subcommands,
+/// their weights, MLX and FFmpeg built in, from source (zig/bundle/).
+fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
+    // M1 baseline: the one binary runs on every Apple silicon Mac.
+    var query = native.query;
+    query.cpu_model = .{ .explicit = &std.Target.aarch64.cpu.apple_m1 };
+    const target = b.resolveTargetQuery(query);
+    const step = b.step("bundle", "Build djinn as one binary (needs Xcode's Metal compiler)");
+    const home = b.graph.environ_map.get("HOME") orelse "";
+    const weights = b.option([]const u8, "weights", "the tools' weights (default ~/.cache/djinn, then ~/.cache/torch/hub/checkpoints)") orelse b.fmt("{s}/.cache/djinn", .{home});
+    const ffmpeg_dep = b.lazyDependency("ffmpeg", .{});
+    const deps: [5]?*std.Build.Dependency = .{ b.lazyDependency("mlx", .{}), b.lazyDependency("mlx_c", .{}), b.lazyDependency("metal_cpp", .{}), b.lazyDependency("json", .{}), b.lazyDependency("fmt", .{}) };
+    for (deps) |d| if (d == null) return;
+    const mlx = bundle_mlx.build(b, target, .{ .mlx = deps[0].?, .mlx_c = deps[1].?, .metal_cpp = deps[2].?, .json = deps[3].?, .fmt = deps[4].? });
+
+    const djinn = b.createModule(.{ .root_source_file = b.path("zig/root.zig"), .target = target, .optimize = .ReleaseFast });
+    addPffft(b, djinn);
+    addMiniaudio(b, djinn);
+    addConfig(b, djinn, true);
+    djinn.linkLibrary(bundle_ffmpeg.library(b, target, ffmpeg_dep orelse return));
+
+    const mod = appModule(b, "zig/bundle.zig", target, djinn);
+    addHost(b, mod);
+    for (mlx.includes) |p| mod.addIncludePath(p);
+    mod.addCSourceFile(.{ .file = b.path("zig/bundle/metallib.cpp"), .flags = &.{"-std=c++20"} });
+    mod.linkLibrary(mlx.lib);
+    mod.link_libcpp = true;
+    mod.addAnonymousImport("mlx.metallib", .{ .root_source_file = mlx.metallib });
+
+    var asm_src: std.Io.Writer.Allocating = .init(b.allocator);
+    var zig_src: std.Io.Writer.Allocating = .init(b.allocator);
+    const a = &asm_src.writer;
+    const z = &zig_src.writer;
+    a.writeAll("\t.section __TEXT,__const\n") catch @panic("OOM");
+    z.writeAll("const std = @import(\"std\");\n") catch @panic("OOM");
+    var table: std.Io.Writer.Allocating = .init(b.allocator);
+    for (bundled_files, 0..) |name, i| {
+        const path = found: {
+            for ([_][]const u8{ weights, b.fmt("{s}/.cache/torch/hub/checkpoints", .{home}) }) |dir| {
+                const p = b.fmt("{s}/{s}", .{ dir, name });
+                if (std.Io.Dir.cwd().access(b.graph.io, p, .{})) |_| break :found p else |_| {}
+            }
+            step.dependOn(&b.addFail(b.fmt("bundle: no {s} in {s} or ~/.cache/torch/hub/checkpoints", .{ name, weights })).step);
+            return;
+        };
+        a.print("\t.p2align 14\n\t.globl _djinn_file_{d}\n_djinn_file_{d}:\n\t.incbin \"{s}\"\n\t.globl _djinn_file_{d}_end\n_djinn_file_{d}_end:\n", .{ i, i, path, i, i }) catch @panic("OOM");
+        z.print("extern const djinn_file_{d}: u8;\nextern const djinn_file_{d}_end: u8;\n", .{ i, i }) catch @panic("OOM");
+        table.writer.print("    .{{ \"{s}\", &djinn_file_{d}, &djinn_file_{d}_end }},\n", .{ name, i, i }) catch @panic("OOM");
+    }
+    z.print(
+        \\const files = [_]struct {{ []const u8, *const u8, *const u8 }}{{
+        \\{s}}};
+        \\
+        \\pub fn get(name: []const u8) ?[]align(64) const u8 {{
+        \\    for (files) |f| if (std.mem.eql(u8, f[0], name)) {{
+        \\        const start: [*]align(64) const u8 = @ptrCast(@alignCast(f[1]));
+        \\        return start[0 .. @intFromPtr(f[2]) - @intFromPtr(f[1])];
+        \\    }};
+        \\    return null;
+        \\}}
+        \\
+    , .{table.written()}) catch @panic("OOM");
+    const wf = b.addWriteFiles();
+    mod.addAssemblyFile(wf.add("weights.S", asm_src.written()));
+    mod.addImport("weights", b.createModule(.{ .root_source_file = wf.add("weights.zig", zig_src.written()), .target = target, .optimize = .ReleaseFast }));
+
+    const exe = b.addExecutable(.{ .name = "djinn", .root_module = mod });
+    step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "bundle" } } }).step);
+}
+
+/// The tools' weights zig build bundle builds in, named as the tools look
+/// for them.
+const bundled_files = [_][]const u8{
+    "955717e8-8726e21a.th",
+    "beat_this-final0.ckpt",
+    "maest-519l/model.safetensors",
+    "maest-519l/config.json",
+    "effnet/discogs-effnet-bsdynamic-1.onnx",
+} ++ effnet_heads;
+
+const effnet_heads = blk: {
+    const heads = [_][]const u8{ "voice_instrumental", "timbre", "danceability", "mood_happy", "mood_sad", "mood_aggressive", "mood_relaxed", "mood_party" };
+    var out: [2 * heads.len][]const u8 = undefined;
+    for (heads, 0..) |h, i| {
+        out[2 * i] = "effnet/" ++ h ++ "-discogs-effnet-1.onnx";
+        out[2 * i + 1] = "effnet/" ++ h ++ "-discogs-effnet-1.json";
+    }
+    break :blk out;
+};
+
+/// The host's page, served from its binary, and CoreMIDI for --rane.
+fn addHost(b: *std.Build, mod: *std.Build.Module) void {
+    const web = b.addOptions();
+    web.addOption([]const []const u8, "files", &web_files);
+    mod.addOptions("web", web);
+    for (web_files) |f| mod.addAnonymousImport(b.fmt("web/{s}", .{f}), .{ .root_source_file = b.path(b.fmt("web/{s}", .{f})) });
+    if (mod.resolved_target.?.result.os.tag == .macos) {
+        mod.linkFramework("CoreMIDI", .{});
+        mod.linkFramework("CoreFoundation", .{});
+    }
+}
+
+/// `av`: FFmpeg's libraries built in (av.c), not ffmpeg on PATH.
+fn addConfig(b: *std.Build, mod: *std.Build.Module, av: bool) void {
+    const o = b.addOptions();
+    o.addOption(bool, "av", av);
+    mod.addOptions("config", o);
 }
 
 /// Served by the host, embedded in its binary.

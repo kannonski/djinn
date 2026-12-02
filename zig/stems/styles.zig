@@ -7,6 +7,7 @@ const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const maest = @import("maest.zig");
+const store = @import("store.zig");
 const Io = std.Io;
 
 const weights_dir = "maest-519l";
@@ -66,6 +67,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (files.items.len == 0) return usageError();
     const dir = weights orelse blk: {
+        if (store.embedded(weights_dir ++ "/model.safetensors") != null) break :blk store.builtin ++ weights_dir;
         const home = init.environ_map.get("HOME") orelse return usageError();
         const p = try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home, weights_dir });
         if (Io.Dir.cwd().access(io, try std.fs.path.join(arena, &.{ p, "model.safetensors" }), .{})) |_| break :blk p else |_| {}

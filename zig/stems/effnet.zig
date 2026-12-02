@@ -11,6 +11,7 @@
 const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
+const store = @import("store.zig");
 const onnx = @import("onnx.zig");
 const Allocator = std.mem.Allocator;
 const Array = mlx.Array;
@@ -216,9 +217,9 @@ fn loadGraph(gpa: Allocator, io: std.Io, dir: []const u8, name: []const u8, ctx:
 fn positiveClass(gpa: Allocator, io: std.Io, dir: []const u8, name: []const u8, class: []const u8) !usize {
     const path = try std.fmt.allocPrint(gpa, "{s}/{s}.json", .{ dir, name });
     defer gpa.free(path);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
-    defer gpa.free(bytes);
-    const meta = try std.json.parseFromSlice(struct { classes: []const []const u8 }, gpa, bytes, .{ .ignore_unknown_fields = true });
+    const f = try store.read(io, gpa, path, .limited(1 << 20));
+    defer f.deinit(gpa);
+    const meta = try std.json.parseFromSlice(struct { classes: []const []const u8 }, gpa, f.bytes, .{ .ignore_unknown_fields = true });
     defer meta.deinit();
     if (meta.value.classes.len != 2) return error.BadHead;
     for (meta.value.classes, 0..) |c, i| if (std.mem.eql(u8, c, class)) return i;

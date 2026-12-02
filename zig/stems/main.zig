@@ -6,6 +6,7 @@ const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const htdemucs = @import("htdemucs.zig");
 const serve = @import("serve.zig");
+const store = @import("store.zig");
 const Io = std.Io;
 
 pub const checkpoint = "955717e8-8726e21a.th";
@@ -75,6 +76,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (serving == (path != null)) return usageError();
     run.weights = weights orelse blk: {
+        if (store.embedded(checkpoint) != null) break :blk store.builtin ++ checkpoint;
         const home = init.environ_map.get("HOME") orelse return usageError();
         for ([_][]const u8{ ".cache/djinn", ".cache/torch/hub/checkpoints" }) |dir| {
             const p = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ home, dir, checkpoint });

@@ -1,0 +1,16 @@
+static const FFCodec * const codec_list[] = {
+    &ff_aac_decoder,
+    &ff_alac_decoder,
+    &ff_flac_decoder,
+    &ff_mp3float_decoder,
+    &ff_opus_decoder,
+    &ff_vorbis_decoder,
+    &ff_pcm_f32be_decoder,
+    &ff_pcm_f32le_decoder,
+    &ff_pcm_s16be_decoder,
+    &ff_pcm_s16le_decoder,
+    &ff_pcm_s24be_decoder,
+    &ff_pcm_s24le_decoder,
+    &ff_pcm_s32be_decoder,
+    &ff_pcm_s32le_decoder,
+    NULL };

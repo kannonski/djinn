@@ -27,7 +27,7 @@ pub const Stream = struct {
     io: Io,
     engine: *Engine,
     cache: *const stemcache.Cache,
-    tool: []const u8,
+    tool: []const []const u8,
 
     /// Guards the fields below up to `child`. Only the filler frees jobs and
     /// targets, and never holds it while it takes the engine's.
@@ -51,7 +51,7 @@ pub const Stream = struct {
     stdin: ?Io.File.Writer = null,
     tasks: Io.Group = .init,
 
-    pub fn init(gpa: Allocator, io: Io, engine: *Engine, cache: *const stemcache.Cache, tool: []const u8) Stream {
+    pub fn init(gpa: Allocator, io: Io, engine: *Engine, cache: *const stemcache.Cache, tool: []const []const u8) Stream {
         return .{ .gpa = gpa, .io = io, .engine = engine, .cache = cache, .tool = tool };
     }
 
@@ -59,13 +59,12 @@ pub const Stream = struct {
     /// cache work without djinn-stems.
     pub fn start(s: *Stream) void {
         s.tasks.concurrent(s.io, filler, .{s}) catch return log.warn("no stems: no thread", .{});
-        s.child = std.process.spawn(s.io, .{
-            .argv = &.{ s.tool, "--serve" },
-            .stdin = .pipe,
-            .stdout = .pipe,
-            .stderr = .inherit,
-        }) catch |err| {
-            log.warn("stems from the cache only: {s}: {t}", .{ s.tool, err });
+        s.child = spawn: {
+            const argv = std.mem.concat(s.gpa, []const u8, &.{ s.tool, &.{"--serve"} }) catch |err| break :spawn err;
+            defer s.gpa.free(argv);
+            break :spawn std.process.spawn(s.io, .{ .argv = argv, .stdin = .pipe, .stdout = .pipe, .stderr = .inherit });
+        } catch |err| {
+            log.warn("stems from the cache only: {s}: {t}", .{ s.tool[0], err });
             s.lock.lockUncancelable(s.io);
             defer s.lock.unlock(s.io);
             s.gone = true;

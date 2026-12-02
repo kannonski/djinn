@@ -46,6 +46,11 @@ fn onSignal(_: std.posix.SIG) callconv(.c) void {
 }
 
 pub fn main(init: std.process.Init) !void {
+    return run(init, false);
+}
+
+/// `bundled`: the tools are in this binary (bundle.zig).
+pub fn run(init: std.process.Init, bundled: bool) !void {
     const io = init.io;
     // Threads blocked for good (library workers, stems, connections) count
     // against the pool's limit of a thread per core, past which `io.async`
@@ -148,8 +153,8 @@ pub fn main(init: std.process.Init) !void {
     const info = out.info;
     std.log.info("output: {s} ({s}), {d} Hz, {d}ch, period {d} × {d}", .{ info.name, info.backend, info.sample_rate, info.channels, info.period_frames, info.periods });
 
-    const stems: ?Server.StemsConfig = if (stems_path) |p| .{ .path = p, .tool = try sibling(init, "djinn-stems") } else null;
-    const beats: ?Server.BeatsConfig = if (beats_path) |p| .{ .path = p, .tool = try sibling(init, "djinn-beats") } else null;
+    const stems: ?Server.StemsConfig = if (stems_path) |p| .{ .path = p, .tool = try tool(init, bundled, "stems") } else null;
+    const beats: ?Server.BeatsConfig = if (beats_path) |p| .{ .path = p, .tool = try tool(init, bundled, "beats") } else null;
 
     var server = try Server.init(gpa, io, &engine, out, marks_path, stems, beats);
     defer server.deinit();
@@ -174,7 +179,7 @@ pub fn main(init: std.process.Init) !void {
                 break :blk null;
             };
             server.lists = lists;
-            l.start(.{ .styles = try sibling(init, "djinn-styles"), .moods = try sibling(init, "djinn-moods") });
+            l.start(.{ .styles = try tool(init, bundled, "styles"), .moods = try tool(init, bundled, "moods") });
         }
     };
     if (rane) {
@@ -202,12 +207,16 @@ fn printDevice(_: void, d: output.Device) void {
     std.debug.print("{s} {s}\n", .{ if (d.default) "*" else " ", d.name });
 }
 
-/// `tool` next to this binary, else as is (looked for on PATH).
-fn sibling(init: std.process.Init, tool: []const u8) ![]const u8 {
-    const dir = std.process.executableDirPathAlloc(init.io, init.arena.allocator()) catch return tool;
-    const p = try std.fs.path.join(init.arena.allocator(), &.{ dir, tool });
-    std.Io.Dir.cwd().access(init.io, p, .{}) catch return tool;
-    return p;
+/// What starts tool `name`: this binary and `name` when bundled, else
+/// djinn-`name` next to this binary, else on PATH.
+fn tool(init: std.process.Init, bundled: bool, name: []const u8) ![]const []const u8 {
+    const a = init.arena.allocator();
+    if (bundled) return a.dupe([]const u8, &.{ try std.process.executablePathAlloc(init.io, a), name });
+    const exe = try std.fmt.allocPrint(a, "djinn-{s}", .{name});
+    const dir = std.process.executableDirPathAlloc(init.io, a) catch return a.dupe([]const u8, &.{exe});
+    const p = try std.fs.path.join(a, &.{ dir, exe });
+    std.Io.Dir.cwd().access(init.io, p, .{}) catch return a.dupe([]const u8, &.{exe});
+    return a.dupe([]const u8, &.{p});
 }
 
 /// The files of `from` that `to` lacks, copied there.

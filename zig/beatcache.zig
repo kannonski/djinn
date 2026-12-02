@@ -14,8 +14,9 @@ pub const Cache = struct {
     dir: Io.Dir,
     /// The directory's path, for djinn-beats.
     path: []const u8,
-    /// djinn-beats, as found next to the host or on PATH.
-    tool: []const u8,
+    /// What starts djinn-beats: as found next to the host or on PATH, or the
+    /// host itself and `beats`.
+    tool: []const []const u8,
 
     pub fn source(c: *Cache) djinn.track.BeatSource {
         return .{ .ctx = c, .get = get };
@@ -64,8 +65,10 @@ pub const Cache = struct {
         defer gpa.free(in_path);
         const out_path = try std.fs.path.join(gpa, &.{ c.path, name });
         defer gpa.free(out_path);
+        const argv = try std.mem.concat(gpa, []const u8, &.{ c.tool, &.{ "--out", out_path, in_path } });
+        defer gpa.free(argv);
         var child = std.process.spawn(io, .{
-            .argv = &.{ c.tool, "--out", out_path, in_path },
+            .argv = argv,
             .stdin = .ignore,
             .stdout = .ignore,
             .stderr = .inherit,

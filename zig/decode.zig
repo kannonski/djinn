@@ -1,9 +1,10 @@
 //! Audio files to samples: WAV, FLAC and MP3 with miniaudio's decoders
-//! (ma_decode.c), anything else (AAC, ALAC, Ogg...) through ffmpeg when it is
-//! on PATH.
+//! (ma_decode.c), anything else (AAC, ALAC, Ogg...) through FFmpeg: its
+//! libraries when built in (av.c, zig build bundle), else ffmpeg on PATH.
 
 const std = @import("std");
 const builtin = @import("builtin");
+const config = @import("config");
 const Decoded = @import("track.zig").Decoded;
 const wav = @import("wav.zig");
 const Allocator = std.mem.Allocator;
@@ -15,6 +16,11 @@ extern fn djinn_dec_read(d: *Dec, out: [*]f32, frames: u64, read: *u64) c_int;
 extern fn djinn_dec_close(d: *Dec) void;
 extern fn djinn_dec_length(d: *Dec) u64;
 extern fn djinn_at_length(path: [*:0]const u8, frames: *u64, rate: *f64) c_int;
+
+const Av = opaque {};
+extern fn djinn_av_open(path: ?[*:0]const u8, data: ?[*]const u8, len: usize, channels: *c_int, rate: *c_int) ?*Av;
+extern fn djinn_av_read(a: *Av, out: [*]f32, frames: usize, got: *usize) c_int;
+extern fn djinn_av_close(a: *Av) void;
 
 const ma_does_not_exist = -7;
 const ma_at_end = -17;
@@ -46,6 +52,7 @@ pub fn memory(gpa: Allocator, io: Io, bytes: []const u8, name: []const u8) !Deco
         defer djinn_dec_close(d);
         return readAll(gpa, d, channels, rate);
     }
+    if (config.av) return avAll(gpa, null, bytes);
     var ext = std.fs.path.extension(name);
     for (ext[@min(ext.len, 1)..]) |c| if (!std.ascii.isAlphanumeric(c)) {
         ext = "";
@@ -62,7 +69,7 @@ pub fn memory(gpa: Allocator, io: Io, bytes: []const u8, name: []const u8) !Deco
 /// A file decoded a piece at a time: by miniaudio, else by ffmpeg when Core
 /// Audio knows its length.
 pub const Stream = struct {
-    src: union(enum) { ma: *Dec, ffmpeg: *Pipe },
+    src: union(enum) { ma: *Dec, ffmpeg: *Pipe, av: *Av },
     channels: u16,
     sample_rate: u32,
     /// Frames, as the file says; the stream may end a little off it.
@@ -92,6 +99,16 @@ pub const Stream = struct {
         var frames: u64 = 0;
         var at_rate: f64 = 0;
         if (djinn_at_length(path.ptr, &frames, &at_rate) != 0) return null;
+        if (config.av) {
+            var channels: c_int = 0;
+            var rate: c_int = 0;
+            const a = djinn_av_open(path.ptr, null, 0, &channels, &rate) orelse return null;
+            if (channels > 64) {
+                djinn_av_close(a);
+                return null;
+            }
+            return .{ .src = .{ .av = a }, .channels = @intCast(channels), .sample_rate = @intCast(rate), .frames = scaled(frames, at_rate, @intCast(rate)) };
+        }
         const p = try gpa.create(Pipe);
         p.* = .{ .gpa = gpa, .io = io, .child = undefined, .out = undefined };
         // No ffmpeg: the whole decode says so.
@@ -106,9 +123,7 @@ pub const Stream = struct {
             gpa.destroy(p);
             return null;
         };
-        // Should Core Audio and ffmpeg disagree on the rate (HE-AAC agrees).
-        if (@as(f64, @floatFromInt(h.rate)) != at_rate) frames = @intFromFloat(@round(@as(f64, @floatFromInt(frames)) * @as(f64, @floatFromInt(h.rate)) / at_rate));
-        return .{ .src = .{ .ffmpeg = p }, .channels = h.channels, .sample_rate = h.rate, .frames = frames };
+        return .{ .src = .{ .ffmpeg = p }, .channels = h.channels, .sample_rate = h.rate, .frames = scaled(frames, at_rate, h.rate) };
     }
 
     pub fn close(s: *Stream) void {
@@ -119,6 +134,7 @@ pub const Stream = struct {
                 p.child.kill(p.io);
                 p.gpa.destroy(p);
             },
+            .av => |a| if (config.av) djinn_av_close(a) else unreachable,
         }
     }
 
@@ -132,11 +148,25 @@ pub const Stream = struct {
                 break :blk @intCast(n);
             },
             .ffmpeg => |p| try p.read(out[0 .. out.len / s.channels * s.channels], s.channels),
+            .av => |a| blk: {
+                if (!config.av) unreachable;
+                var n: usize = 0;
+                if (djinn_av_read(a, out.ptr, out.len / s.channels, &n) != 0) return error.DecodeFailed;
+                break :blk n;
+            },
         };
         _ = finite(out[0 .. n * s.channels]);
         return n;
     }
 };
+
+/// Core Audio's length in frames at FFmpeg's rate, should they disagree on
+/// the rate (HE-AAC agrees).
+fn scaled(frames: u64, at_rate: f64, rate: u32) u64 {
+    const r: f64 = @floatFromInt(rate);
+    if (r == at_rate) return frames;
+    return @intFromFloat(@round(@as(f64, @floatFromInt(frames)) * r / at_rate));
+}
 
 /// ffmpeg's float WAV on a pipe, as `ffmpeg` reads it whole.
 const Pipe = struct {
@@ -214,6 +244,11 @@ fn finite(samples: []f32) []f32 {
 /// ffmpeg decodes to float WAV on a pipe, read as it comes: no copy of the
 /// whole output besides the samples.
 fn ffmpeg(gpa: Allocator, io: Io, path: []const u8) !Decoded {
+    if (config.av) {
+        const z = try gpa.dupeSentinel(u8, path, 0);
+        defer gpa.free(z);
+        return avAll(gpa, z, &.{});
+    }
     var child = std.process.spawn(io, .{
         .argv = &ffmpegArgs(path),
         .stdin = .ignore,
@@ -240,6 +275,27 @@ fn ffmpeg(gpa: Allocator, io: Io, path: []const u8) !Decoded {
         error.OutOfMemory => error.OutOfMemory,
         else => error.DecodeFailed,
     };
+}
+
+/// All of `path`, else of `bytes`, through FFmpeg's libraries.
+fn avAll(gpa: Allocator, path: ?[*:0]const u8, bytes: []const u8) !Decoded {
+    var channels: c_int = 0;
+    var rate: c_int = 0;
+    const a = djinn_av_open(path, bytes.ptr, bytes.len, &channels, &rate) orelse return error.UnsupportedFormat;
+    defer djinn_av_close(a);
+    if (channels > 64) return error.UnsupportedFormat;
+    const ch: usize = @intCast(channels);
+    var samples: std.ArrayList(f32) = .empty;
+    errdefer samples.deinit(gpa);
+    while (true) {
+        try samples.ensureUnusedCapacity(gpa, 1 << 20);
+        const free = samples.unusedCapacitySlice();
+        var n: usize = 0;
+        if (djinn_av_read(a, free.ptr, free.len / ch, &n) != 0) return error.DecodeFailed;
+        if (n == 0) break;
+        samples.items.len += n * ch;
+    }
+    return .{ .samples = finite(try samples.toOwnedSlice(gpa)), .channels = @intCast(ch), .sample_rate = @intCast(rate) };
 }
 
 /// A float32 WAV read from a stream to its end, whatever its header says the

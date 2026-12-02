@@ -6,6 +6,7 @@
 //! tensors needs; anything else in the pickle becomes an opaque object.
 
 const std = @import("std");
+const store = @import("store.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -23,18 +24,18 @@ pub const Error = error{BadCheckpoint} || Allocator.Error;
 pub const Checkpoint = struct {
     gpa: Allocator,
     arena: std.heap.ArenaAllocator,
-    bytes: []align(64) u8,
+    file: store.File,
     tensors: std.StringHashMapUnmanaged(Tensor) = .empty,
 
     /// Reads `path`. A demucs file name ends in the first 8 hex digits of the
     /// file's SHA-256 (`955717e8-8726e21a.th`); those are checked when present.
     pub fn load(gpa: Allocator, io: Io, path: []const u8) !Checkpoint {
-        const bytes = try Io.Dir.cwd().readFileAllocOptions(io, path, gpa, .limited(1 << 32), .@"64", null);
-        checkHash(path, bytes) catch |err| {
-            gpa.free(bytes);
+        const f = try store.read(io, gpa, path, .limited(1 << 32));
+        checkHash(path, f.bytes) catch |err| {
+            f.deinit(gpa);
             return err;
         };
-        return fromOwned(gpa, bytes) catch |err| {
+        return fromFile(gpa, f) catch |err| {
             if (err == error.BadCheckpoint) std.log.err("{s}: not a PyTorch checkpoint this reader understands", .{path});
             return err;
         };
@@ -42,8 +43,13 @@ pub const Checkpoint = struct {
 
     /// Takes ownership of `bytes`.
     pub fn fromOwned(gpa: Allocator, bytes: []align(64) u8) Error!Checkpoint {
-        errdefer gpa.free(bytes);
-        var c: Checkpoint = .{ .gpa = gpa, .arena = .init(gpa), .bytes = bytes };
+        return fromFile(gpa, .{ .bytes = bytes, .owned = true });
+    }
+
+    /// Takes ownership of `f`.
+    pub fn fromFile(gpa: Allocator, f: store.File) Error!Checkpoint {
+        errdefer f.deinit(gpa);
+        var c: Checkpoint = .{ .gpa = gpa, .arena = .init(gpa), .file = f };
         errdefer c.arena.deinit();
         try c.parse();
         return c;
@@ -51,7 +57,7 @@ pub const Checkpoint = struct {
 
     pub fn deinit(c: *Checkpoint) void {
         c.arena.deinit();
-        c.gpa.free(c.bytes);
+        c.file.deinit(c.gpa);
     }
 
     fn parse(c: *Checkpoint) Error!void {
@@ -59,7 +65,7 @@ pub const Checkpoint = struct {
         var files: std.StringHashMapUnmanaged([]const u8) = .empty;
         var pickle: ?[]const u8 = null;
         var prefix: []const u8 = "";
-        var it = try ZipIterator.init(c.bytes);
+        var it = try ZipIterator.init(c.file.bytes);
         while (try it.next()) |e| {
             try files.put(a, e.name, e.data);
             if (std.mem.endsWith(u8, e.name, "/data.pkl")) {

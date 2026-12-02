@@ -10,6 +10,36 @@
             .url = "git+https://github.com/mackron/miniaudio.git#877ea4a7c2601c7b0f2a44e83dfac42e6470fea6",
             .hash = "N-V-__8AAOYywgAhjsrAElPOjbuG-0yZyujq-XyG4tf353h2",
         },
+        .ffmpeg = .{
+            .url = "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+            .hash = "N-V-__8AAMDOlAXQeLpFtYFR0kdOxUWLRkkgNwwS-rWaO3FL",
+            .lazy = true,
+        },
+        .mlx = .{
+            .url = "https://github.com/ml-explore/mlx/archive/refs/tags/v0.32.5.tar.gz",
+            .hash = "N-V-__8AAD7kswBziUWQ3-gqUAY7fmfe-uxWUvb2ErBDIk8b",
+            .lazy = true,
+        },
+        .mlx_c = .{
+            .url = "https://github.com/ml-explore/mlx-c/archive/refs/tags/v0.8.0.tar.gz",
+            .hash = "N-V-__8AACrWCgBR1gQzO620gwuFOxSpF24wSjtGilZaW22k",
+            .lazy = true,
+        },
+        .metal_cpp = .{
+            .url = "https://developer.apple.com/metal/cpp/files/metal-cpp_26.zip",
+            .hash = "N-V-__8AAKorGQAhnadXWLnod9VtLpm5GxAh4yhSBLdm7Eag",
+            .lazy = true,
+        },
+        .json = .{
+            .url = "https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz",
+            .hash = "N-V-__8AAOedHADB-3e14vvAh_b1waHxfGtsxx3daxAj9Ps3",
+            .lazy = true,
+        },
+        .fmt = .{
+            .url = "https://github.com/fmtlib/fmt/archive/refs/tags/12.1.0.tar.gz",
+            .hash = "N-V-__8AAPE8LgDK9Qn7tjvCIu78z8Y8e6SW8WIUCAQIszuf",
+            .lazy = true,
+        },
     },
     .fingerprint = 0xe879cb2e8d2b3816,
     .minimum_zig_version = "0.17.1",

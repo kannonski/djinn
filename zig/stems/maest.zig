@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const mlx = @import("mlx.zig");
+const store = @import("store.zig");
 const torch = @import("torch.zig");
 const safetensors = @import("safetensors.zig");
 const Allocator = std.mem.Allocator;
@@ -278,7 +279,7 @@ pub fn classify(m: *const Model, gpa: Allocator, mono: []const f32, batch: usize
 /// config.json's id2label, in label order.
 fn readLabels(arena: Allocator, io: std.Io, dir: []const u8) ![]const []const u8 {
     const path = try std.fs.path.join(arena, &.{ dir, "config.json" });
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 22));
+    const bytes = (try store.read(io, arena, path, .limited(1 << 22))).bytes;
     const Config = struct { id2label: std.json.ArrayHashMap([]const u8) };
     const c = std.json.parseFromSliceLeaky(Config, arena, bytes, .{ .ignore_unknown_fields = true }) catch {
         std.log.err("{s}: no id2label", .{path});

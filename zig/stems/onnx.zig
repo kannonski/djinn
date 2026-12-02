@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const mlx = @import("mlx.zig");
+const store = @import("store.zig");
 const Allocator = std.mem.Allocator;
 const Array = mlx.Array;
 const Ctx = mlx.Ctx;
@@ -44,9 +45,9 @@ pub const Graph = struct {
 
     /// Reads `path`; the weights are owned by `ctx`.
     pub fn load(gpa: Allocator, io: std.Io, path: []const u8, ctx: *Ctx) !Graph {
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 30));
-        defer gpa.free(bytes);
-        return parse(gpa, bytes, ctx) catch |err| {
+        const f = try store.read(io, gpa, path, .limited(1 << 30));
+        defer f.deinit(gpa);
+        return parse(gpa, f.bytes, ctx) catch |err| {
             if (err == error.BadOnnx) std.log.err("{s}: not an ONNX graph this reader understands", .{path});
             return err;
         };

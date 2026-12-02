@@ -126,7 +126,7 @@ pub const Library = struct {
     const no_feel: u8 = 255;
 
     /// What runs the models: djinn-styles and djinn-moods.
-    pub const Tools = struct { styles: ?[]const u8 = null, moods: ?[]const u8 = null };
+    pub const Tools = struct { styles: ?[]const []const u8 = null, moods: ?[]const []const u8 = null };
 
     const tag_sep = 0x1f;
 
@@ -1082,7 +1082,8 @@ pub const Library = struct {
                 if (tool.*) |exe| {
                     batch.clearRetainingCapacity();
                     argv.clearRetainingCapacity();
-                    argv.appendSlice(gpa, if (which == .styles) &.{ exe, "--top", "5", "--embed" } else &.{ exe, "--patches", "64" }) catch return;
+                    argv.appendSlice(gpa, exe) catch return;
+                    argv.appendSlice(gpa, if (which == .styles) &.{ "--top", "5", "--embed" } else &.{ "--patches", "64" }) catch return;
                     while (batch.items.len < per_run) {
                         const id = (if (which == .styles)
                             l.claim(Flag.styled, Flag.claimed_styles, &l.next_styles)
@@ -1097,8 +1098,8 @@ pub const Library = struct {
                     ran catch |err| {
                         if (err == error.Canceled) return error.Canceled;
                         if (err == error.FileNotFound) {
-                            log.warn("no {t}: {s} not found (zig build {t})", .{ which, exe, which });
-                        } else if (err != error.NothingLeft) log.warn("{t}: {s}: {t}", .{ which, exe, err });
+                            log.warn("no {t}: {s} not found (zig build {t})", .{ which, exe[0], which });
+                        } else if (err != error.NothingLeft) log.warn("{t}: {s}: {t}", .{ which, exe[0], err });
                         tool.* = null;
                     };
                 }

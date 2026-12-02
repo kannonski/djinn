@@ -6,6 +6,7 @@ const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const beatthis = @import("beatthis.zig");
+const store = @import("store.zig");
 const Io = std.Io;
 
 const checkpoint = "beat_this-final0.ckpt";
@@ -61,6 +62,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (files.items.len == 0 or (out_file != null and files.items.len != 1)) return usageError();
     const path = weights orelse blk: {
+        if (store.embedded(checkpoint) != null) break :blk store.builtin ++ checkpoint;
         const home = init.environ_map.get("HOME") orelse return usageError();
         for ([_][]const u8{ ".cache/djinn", ".cache/torch/hub/checkpoints" }) |dir| {
             const p = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ home, dir, checkpoint });

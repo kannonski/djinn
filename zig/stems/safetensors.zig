@@ -5,12 +5,12 @@
 
 const std = @import("std");
 const torch = @import("torch.zig");
+const store = @import("store.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
 pub fn load(gpa: Allocator, io: Io, path: []const u8) !torch.Checkpoint {
-    const bytes = try Io.Dir.cwd().readFileAllocOptions(io, path, gpa, .limited(1 << 32), .@"64", null);
-    return fromOwned(gpa, bytes) catch |err| {
+    return fromFile(gpa, try store.read(io, gpa, path, .limited(1 << 32))) catch |err| {
         if (err == error.BadCheckpoint) std.log.err("{s}: not a safetensors file this reader understands", .{path});
         return err;
     };
@@ -18,8 +18,14 @@ pub fn load(gpa: Allocator, io: Io, path: []const u8) !torch.Checkpoint {
 
 /// Takes ownership of `bytes`.
 pub fn fromOwned(gpa: Allocator, bytes: []align(64) u8) torch.Error!torch.Checkpoint {
-    errdefer gpa.free(bytes);
-    var c: torch.Checkpoint = .{ .gpa = gpa, .arena = .init(gpa), .bytes = bytes };
+    return fromFile(gpa, .{ .bytes = bytes, .owned = true });
+}
+
+/// Takes ownership of `f`.
+pub fn fromFile(gpa: Allocator, f: store.File) torch.Error!torch.Checkpoint {
+    errdefer f.deinit(gpa);
+    const bytes = f.bytes;
+    var c: torch.Checkpoint = .{ .gpa = gpa, .arena = .init(gpa), .file = f };
     errdefer c.arena.deinit();
     const a = c.arena.allocator();
     if (bytes.len < 8) return error.BadCheckpoint;

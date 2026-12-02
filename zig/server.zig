@@ -78,7 +78,7 @@ pub const Server = struct {
     lists: ?*Lists = null,
 
     const Kept = struct { id: u64, saved: djinn.marks.Saved };
-    pub const StemsConfig = struct { path: []const u8, tool: []const u8 };
+    pub const StemsConfig = struct { path: []const u8, tool: []const []const u8 };
     pub const BeatsConfig = StemsConfig;
 
     pub fn init(gpa: Allocator, io: Io, engine: *Engine, out: *output.Output, marks_path: ?[]const u8, stems: ?StemsConfig, beats: ?BeatsConfig) !Server {

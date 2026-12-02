@@ -51,7 +51,7 @@ pub const Set = struct {
 pub const Cache = struct {
     dir: Io.Dir,
     /// djinn-stems, as found next to the host or on PATH.
-    tool: []const u8,
+    tool: []const []const u8,
     /// The oldest files go beyond this.
     max_bytes: u64 = 20 << 30,
 
@@ -151,7 +151,7 @@ test "stems survive the cache, within 16 bits" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const c: Cache = .{ .dir = tmp.dir, .tool = "" };
+    const c: Cache = .{ .dir = tmp.dir, .tool = &.{} };
     var floats: [3][]f32 = undefined;
     var want: [3][]f32 = undefined;
     for (&floats, &want, 0..) |*x, *y, k| {
