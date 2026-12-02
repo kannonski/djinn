@@ -99,16 +99,64 @@ const Channel = struct {
 pub const Picker = struct {
     sinc: *Sinc,
     ratio: f64,
+    /// Rates in a small whole ratio (44.1 to 48 kHz: 147 input frames to 160
+    /// output frames) repeat their phases every `period` output frames: each
+    /// phase's window start and its two sincs blended into one kernel, ahead.
+    period: u64 = 0,
+    advance: u64 = 0,
+    starts: []i64 = &.{},
+    kernels: []f32 = &.{},
+
+    /// A kernel: the last phase's second sinc starts a frame on, then whole
+    /// vectors.
+    const taps = sinc_len + 8;
+    const max_period = 1024;
+    const K = @Vector(8, f32);
 
     pub fn init(gpa: Allocator, src_sr: u32, dst_sr: u32) !Picker {
         const ratio = @as(f64, @floatFromInt(dst_sr)) / @as(f64, @floatFromInt(src_sr));
         const sinc = try gpa.create(Sinc);
+        errdefer gpa.destroy(sinc);
         sinc.init(if (ratio >= 1.0) f_cutoff else f_cutoff * @as(f32, @floatCast(ratio)));
-        return .{ .sinc = sinc, .ratio = ratio };
+        var p: Picker = .{ .sinc = sinc, .ratio = ratio };
+        const g = std.math.gcd(src_sr, dst_sr);
+        if (dst_sr / g > max_period) return p;
+        p.period = dst_sr / g;
+        p.advance = src_sr / g;
+        p.starts = try gpa.alloc(i64, p.period);
+        errdefer gpa.free(p.starts);
+        p.kernels = try gpa.alloc(f32, p.period * taps);
+        for (0..p.period) |r| {
+            const idx = p.index(r);
+            const fl = @floor(idx);
+            p.starts[r] = @intFromFloat(fl);
+            const sub: usize = @intFromFloat(@floor((idx - fl) * factor));
+            const scaled = idx * factor;
+            const frac: f32 = @floatCast(scaled - @floor(scaled));
+            const k = p.kernels[r * taps ..][0..taps];
+            @memset(k, 0);
+            for (k[0..sinc_len], sinc.table[sub]) |*v, w| v.* = (1 - frac) * w;
+            const on: usize = if (sub + 1 < factor) 0 else 1;
+            for (k[on..][0..sinc_len], sinc.table[if (on == 0) sub + 1 else 0]) |*v, w| v.* += frac * w;
+        }
+        return p;
     }
 
     pub fn deinit(p: Picker, gpa: Allocator) void {
+        gpa.free(p.starts);
+        gpa.free(p.kernels);
         gpa.destroy(p.sinc);
+    }
+
+    /// Output frame `n`'s kernel and where its window starts.
+    inline fn phase(p: Picker, m: u64, r: u64) struct { *const [taps]f32, i64 } {
+        return .{ p.kernels[r * taps ..][0..taps], @as(i64, @intCast(m * p.advance)) + p.starts[r] };
+    }
+
+    inline fn dot(k: *const [taps]f32, x: *const [taps]f32) f32 {
+        var a: [2]K = @splat(@splat(0));
+        inline for (0..taps / 8) |j| a[j % 2] = @mulAdd(K, x[j * 8 ..][0..8].*, k[j * 8 ..][0..8].*, a[j % 2]);
+        return @reduce(.Add, a[0] + a[1]);
     }
 
     /// Where the window of output frame `n` starts, with its phase.
@@ -118,7 +166,7 @@ pub const Picker = struct {
 
     /// The input frames [lo, hi) that output frames [a, b) read.
     pub fn reach(p: Picker, a: u64, b: u64) struct { lo: i64, hi: i64 } {
-        return .{ .lo = @intFromFloat(@floor(p.index(a))), .hi = @as(i64, @intFromFloat(@floor(p.index(b)))) + sinc_len + 2 };
+        return .{ .lo = @intFromFloat(@floor(p.index(a))), .hi = @as(i64, @intFromFloat(@floor(p.index(b)))) + taps + 2 };
     }
 
     /// How many output frames the first `frames` input frames make.
@@ -133,6 +181,40 @@ pub const Picker = struct {
     /// Output frames from `a` on, one channel, into `out`, from `src`: that
     /// channel's input frames reach(a, a + out.len) from its `lo` on.
     pub fn read(p: Picker, src: []const f32, lo: i64, a: u64, out: []f32) void {
+        if (p.period == 0) return p.readEach(src, lo, a, out);
+        var m = a / p.period;
+        var r = a % p.period;
+        for (out) |*o| {
+            const k, const at = p.phase(m, r);
+            o.* = dot(k, src[@intCast(at - lo)..][0..taps]);
+            r += 1;
+            if (r == p.period) {
+                r = 0;
+                m += 1;
+            }
+        }
+    }
+
+    /// `read` for both channels at once, into interleaved stereo `out`.
+    pub fn readStereo(p: Picker, left: []const f32, right: []const f32, lo: i64, a: u64, out: []f32) void {
+        if (p.period == 0) return p.readStereoEach(left, right, lo, a, out);
+        var m = a / p.period;
+        var r = a % p.period;
+        for (0..out.len / 2) |j| {
+            const k, const at = p.phase(m, r);
+            const i: usize = @intCast(at - lo);
+            out[2 * j] = dot(k, left[i..][0..taps]);
+            out[2 * j + 1] = dot(k, right[i..][0..taps]);
+            r += 1;
+            if (r == p.period) {
+                r = 0;
+                m += 1;
+            }
+        }
+    }
+
+    /// `read` working out each frame's phase: other rates.
+    fn readEach(p: Picker, src: []const f32, lo: i64, a: u64, out: []f32) void {
         for (out, 0..) |*o, j| {
             const idx = p.index(a + j);
             const fl = @floor(idx);
@@ -144,6 +226,42 @@ pub const Picker = struct {
             o.* = y0 + @as(f32, @floatCast(scaled - @floor(scaled))) * (y1 - y0);
         }
     }
+
+    /// `readEach` for both channels at once: four sums side by side, as one
+    /// is a chain of dependent adds.
+    fn readStereoEach(p: Picker, left: []const f32, right: []const f32, lo: i64, a: u64, out: []f32) void {
+        for (0..out.len / 2) |j| {
+            const idx = p.index(a + j);
+            const fl = @floor(idx);
+            const at: usize = @intCast(@as(i64, @intFromFloat(fl)) - lo);
+            const sub: usize = @intFromFloat(@floor((idx - fl) * factor));
+            const at1: usize, const sub1: usize = if (sub + 1 < factor) .{ at, sub + 1 } else .{ at + 1, 0 };
+            const s0 = &p.sinc.table[sub];
+            const s1 = &p.sinc.table[sub1];
+            const l0 = left[at..][0..sinc_len];
+            const l1 = left[at1..][0..sinc_len];
+            const r0 = right[at..][0..sinc_len];
+            const r1 = right[at1..][0..sinc_len];
+            var al0: V = @splat(0);
+            var al1: V = @splat(0);
+            var ar0: V = @splat(0);
+            var ar1: V = @splat(0);
+            inline for (0..sinc_len / 16) |k| {
+                const w0: V = s0[k * 16 ..][0..16].*;
+                const w1: V = s1[k * 16 ..][0..16].*;
+                al0 = @mulAdd(V, l0[k * 16 ..][0..16].*, w0, al0);
+                al1 = @mulAdd(V, l1[k * 16 ..][0..16].*, w1, al1);
+                ar0 = @mulAdd(V, r0[k * 16 ..][0..16].*, w0, ar0);
+                ar1 = @mulAdd(V, r1[k * 16 ..][0..16].*, w1, ar1);
+            }
+            const scaled = idx * factor;
+            const frac: f32 = @floatCast(scaled - @floor(scaled));
+            const yl0 = @reduce(.Add, al0);
+            const yr0 = @reduce(.Add, ar0);
+            out[2 * j] = yl0 + frac * (@reduce(.Add, al1) - yl0);
+            out[2 * j + 1] = yr0 + frac * (@reduce(.Add, ar1) - yr0);
+        }
+    }
 };
 
 test "a picker reads what the whole resampling gives, anywhere" {
@@ -153,22 +271,34 @@ test "a picker reads what the whole resampling gives, anywhere" {
     defer gpa.free(stereo);
     var rng = std.Random.DefaultPrng.init(3);
     for (stereo) |*v| v.* = rng.random().float(f32) - 0.5;
-    const whole = try resampleStereo(gpa, std.testing.io, stereo, 44_100, 48_000);
-    defer gpa.free(whole);
-    const p = try Picker.init(gpa, 44_100, 48_000);
-    defer p.deinit(gpa);
-    for ([_]u64{ 0, 7, 9000, whole.len / 2 - 300 }) |a| {
-        const b = a + 300;
-        const r = p.reach(a, b);
-        const src = try gpa.alloc(f32, @intCast(r.hi - r.lo));
-        defer gpa.free(src);
-        for (src, 0..) |*v, i| {
-            const f = r.lo + @as(i64, @intCast(i));
-            v.* = if (f >= 0 and f < frames) stereo[2 * @as(usize, @intCast(f)) + 1] else 0;
+    // Kernels ahead for the first three, each frame's phase for the last.
+    for ([_][2]u32{ .{ 44_100, 48_000 }, .{ 48_000, 44_100 }, .{ 96_000, 48_000 }, .{ 44_100, 47_999 } }) |rates| {
+        const whole = try resampleStereo(gpa, std.testing.io, stereo, rates[0], rates[1]);
+        defer gpa.free(whole);
+        const p = try Picker.init(gpa, rates[0], rates[1]);
+        defer p.deinit(gpa);
+        for ([_]u64{ 0, 7, 9000, whole.len / 2 - 300 }) |a| {
+            const b = a + 300;
+            const r = p.reach(a, b);
+            var src: [2][]f32 = undefined;
+            for (&src, 0..) |*x, c| {
+                x.* = try gpa.alloc(f32, @intCast(r.hi - r.lo));
+                for (x.*, 0..) |*v, i| {
+                    const f = r.lo + @as(i64, @intCast(i));
+                    v.* = if (f >= 0 and f < frames) stereo[2 * @as(usize, @intCast(f)) + c] else 0;
+                }
+            }
+            defer for (src) |x| gpa.free(x);
+            var out: [300]f32 = undefined;
+            var both: [600]f32 = undefined;
+            p.read(src[1], r.lo, a, &out);
+            p.readStereo(src[0], src[1], r.lo, a, &both);
+            for (out, 0..) |v, j| {
+                try std.testing.expectApproxEqAbs(whole[2 * (a + j) + 1], v, 1e-5);
+                try std.testing.expectApproxEqAbs(whole[2 * (a + j)], both[2 * j], 1e-5);
+                try std.testing.expectEqual(v, both[2 * j + 1]);
+            }
         }
-        var out: [300]f32 = undefined;
-        p.read(src, r.lo, a, &out);
-        for (out, 0..) |v, j| try std.testing.expectApproxEqAbs(whole[2 * (a + j) + 1], v, 1e-5);
     }
 }
 

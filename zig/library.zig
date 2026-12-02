@@ -358,21 +358,23 @@ pub const Library = struct {
         return b[0 .. b.len - std.fs.path.extension(b).len];
     }
 
-    /// The Camelot code of the key the analysis found in the file at `p`,
-    /// if the file still has the audio it was found in.
-    pub fn keyOf(l: *Library, p: []const u8) ?[]const u8 {
+    pub const Found = struct { bpm: f32, camelot: ?[]const u8 };
+
+    /// The tempo and the Camelot code of the key the analysis found in the
+    /// file at `p`, if the file still has the audio it was found in.
+    pub fn analysisOf(l: *Library, p: []const u8) ?Found {
         const id = l.find(p) orelse return null;
-        const found: struct { key: u8, hash: u64 } = blk: {
+        const found: struct { bpm: f32, key: u8, hash: u64 } = blk: {
             l.lock.lockSharedUncancelable(l.io);
             defer l.lock.unlockShared(l.io);
             if (id >= l.paths.items.len) return null;
             const f = l.flagsOf(id);
             if (f & Flag.analysed == 0 or f & Flag.hashed == 0) return null;
-            break :blk .{ .key = l.tracks.items(.key)[id], .hash = l.tracks.items(.hash)[id] };
+            break :blk .{ .bpm = l.tracks.items(.bpm)[id], .key = l.tracks.items(.key)[id], .hash = l.tracks.items(.hash)[id] };
         };
-        if (found.key == no_key) return null;
         const h = djinn_tags.audioHash(l.io, p) catch return null;
-        return if (h == found.hash) camelotName(found.key) else null;
+        if (h != found.hash) return null;
+        return .{ .bpm = found.bpm, .camelot = if (found.key == no_key) null else camelotName(found.key) };
     }
 
     pub fn find(l: *Library, p: []const u8) ?u32 {

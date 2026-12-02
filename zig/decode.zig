@@ -160,6 +160,59 @@ pub const Stream = struct {
     }
 };
 
+const PartsC = opaque {};
+const PartC = opaque {};
+extern fn djinn_parts_open(data: [*]const u8, len: usize, frames: u64, want: u32, out: **PartsC, starts: [*]u64, n: *u32) c_int;
+extern fn djinn_parts_close(f: *PartsC) void;
+extern fn djinn_part_open(f: *const PartsC, at: u64, out: **PartC) c_int;
+extern fn djinn_part_read(p: *PartC, out: [*]f32, frames: u64) u64;
+extern fn djinn_part_close(p: *PartC) void;
+
+/// A WAV, FLAC or MP3 file in memory, to decode in parts side by side
+/// (ma_parts.c): `bytes` must outlive it and its parts.
+pub const Parts = struct {
+    pub const max = 32;
+    c: *PartsC,
+    /// Where each part starts, in frames.
+    starts: [max]u64 = undefined,
+    n: usize = 0,
+
+    /// Up to `want` parts of a file of `frames` frames.
+    pub fn open(bytes: []const u8, frames: u64, want: usize) ?Parts {
+        var p: Parts = .{ .c = undefined };
+        var n: u32 = 0;
+        if (djinn_parts_open(bytes.ptr, bytes.len, frames, @intCast(@min(want, max)), &p.c, &p.starts, &n) != 0) return null;
+        p.n = n;
+        return p;
+    }
+
+    pub fn close(p: *Parts) void {
+        djinn_parts_close(p.c);
+    }
+
+    /// Decodes from frame `at` on.
+    pub fn part(p: *const Parts, at: u64) error{DecodeFailed}!Part {
+        var c: *PartC = undefined;
+        if (djinn_part_open(p.c, at, &c) != 0) return error.DecodeFailed;
+        return .{ .c = c };
+    }
+
+    pub const Part = struct {
+        c: *PartC,
+
+        /// Up to `out.len / channels` frames into `out`, finite; 0 at the end.
+        pub fn read(p: Part, out: []f32, channels: usize) usize {
+            const n: usize = @intCast(djinn_part_read(p.c, out.ptr, out.len / channels));
+            _ = finite(out[0 .. n * channels]);
+            return n;
+        }
+
+        pub fn close(p: Part) void {
+            djinn_part_close(p.c);
+        }
+    };
+};
+
 /// Core Audio's length in frames at FFmpeg's rate, should they disagree on
 /// the rate (HE-AAC agrees).
 fn scaled(frames: u64, at_rate: f64, rate: u32) u64 {

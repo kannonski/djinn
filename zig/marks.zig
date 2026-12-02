@@ -3,6 +3,7 @@
 //! or retagged.
 
 const std = @import("std");
+const xxh3 = @import("xxh3.zig");
 const engine = @import("engine.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -76,7 +77,7 @@ fn mark(t: *const Track, s: f64) ?u64 {
 
 /// What a track's marks are saved under: its decoded audio.
 pub fn trackId(samples: []const f32, channels: u16, sample_rate: u32) u64 {
-    return std.hash.XxHash3.hash(@as(u64, sample_rate) << 16 | channels, std.mem.sliceAsBytes(samples));
+    return xxh3.hash(@as(u64, sample_rate) << 16 | channels, std.mem.sliceAsBytes(samples));
 }
 
 fn fileName(buf: *[21]u8, id: u64) []const u8 {

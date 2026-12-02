@@ -67,6 +67,9 @@ pub const Server = struct {
     library: ?*Library = null,
     /// The library track each deck holds, if it holds one.
     lib_ids: [2]std.atomic.Value(u32) = @splat(.init(lib_none)),
+    /// What the library knows of the track streaming onto each deck, shown
+    /// until its analysis is. Under `Engine.lock`.
+    hints: [2]Hint = @splat(.{}),
     /// Loads onto each deck so far.
     loads: [2]std.atomic.Value(u32) = @splat(.init(0)),
     /// Loads asked of each deck so far: the last asked goes on it.
@@ -333,6 +336,28 @@ pub const Server = struct {
         _ = s.loads[d].fetchAdd(1, .monotonic);
     }
 
+    pub const Hint = struct {
+        track: ?*const djinn.engine.Track = null,
+        serial: u64 = 0,
+        bpm: f32 = 0,
+        key: ?djinn.analysis.KeyResult = null,
+    };
+
+    /// Deck `d`'s track `t`, not analysed yet, has the library's `bpm` and `key`.
+    pub fn hint(s: *Server, d: u1, t: *const djinn.engine.Track, bpm: f32, key: ?djinn.analysis.KeyResult) void {
+        s.engine.lock.lockUncancelable(s.io);
+        defer s.engine.lock.unlock(s.io);
+        s.hints[d] = .{ .track = t, .serial = t.serial, .bpm = bpm, .key = key };
+    }
+
+    /// Deck `d`'s hint while its track `t` is not analysed. Call with `Engine.lock`.
+    fn hintOf(s: *const Server, d: u1, t: ?*const djinn.engine.Track) ?Hint {
+        const x = t orelse return null;
+        const h = s.hints[d];
+        if (h.track != x or h.serial != x.serial or x.analysed.load(.acquire)) return null;
+        return h;
+    }
+
     pub fn shown(s: *Server, d: u1) void {
         _ = s.tracks_shown[d].fetchAdd(1, .monotonic);
     }
@@ -536,6 +561,8 @@ pub const Server = struct {
             const d: u1 = @intCast(i);
             const k = &e.decks[d];
             const t = e.loaded[d];
+            const known = s.hintOf(d, t);
+            const key = if (known) |x| x.key else if (t) |x| x.analysis.key else null;
             m.* = .{
                 .playing = k.playing.load(.monotonic),
                 .gain = k.gain.load(.monotonic),
@@ -554,9 +581,9 @@ pub const Server = struct {
                 .position_secs = e.positionSecs(d),
                 .rate = k.rate.load(.monotonic),
                 .duration_secs = if (t) |x| x.durationSecs() else 0,
-                .bpm = if (t) |x| x.analysis.bpm else 0,
-                .key = if (t) |x| try std.fmt.bufPrint(key_buf, "{s} {s}", .{ x.analysis.key.tonic, x.analysis.key.mode }) else "",
-                .camelot = if (t) |x| x.analysis.key.camelot else "",
+                .bpm = if (known) |x| x.bpm else if (t) |x| x.analysis.bpm else 0,
+                .key = if (key) |x| try std.fmt.bufPrint(key_buf, "{s} {s}", .{ x.tonic, x.mode }) else "",
+                .camelot = if (key) |x| x.camelot else "",
                 .cue_secs = markSecs(t, if (t) |x| &x.marks.cue else null),
                 .hotcues_secs = undefined,
                 .loop_in_secs = markSecs(t, if (t) |x| &x.marks.loop_in else null),
