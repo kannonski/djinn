@@ -101,12 +101,13 @@ pub const Stream = struct {
     /// track, then `attach`; a later load's call wins.
     pub fn want(s: *Stream, d: u1, gen: u64, id: u64, decoded: djinn.track.Decoded, from: f64) void {
         const from44: usize = @intFromFloat(@max(from, 0) * rate);
+        const t0 = Io.Timestamp.now(s.io, .awake);
         {
             s.lock.lockUncancelable(s.io);
             defer s.lock.unlock(s.io);
             if (gen <= s.decks[d].gen) return;
             s.leave(d);
-            s.decks[d] = .{ .gen = gen, .id = id, .state = .splitting, .from = from44 };
+            s.decks[d] = .{ .gen = gen, .id = id, .state = .splitting, .from = from44, .t0 = t0 };
             if (s.find(id) != null) return;
         }
         // Read without the lock: the filler and djinn-stems' pieces go on.
@@ -172,7 +173,7 @@ pub const Stream = struct {
             x.gone = true;
         };
         const x = s.gpa.create(Target) catch return s.fail(d, id, error.OutOfMemory);
-        x.* = .{ .deck = d, .track = t, .from = s.decks[d].from };
+        x.* = .{ .deck = d, .track = t, .from = s.decks[d].from, .t0 = s.decks[d].t0 };
         j.targets.append(s.gpa, x) catch {
             s.gpa.destroy(x);
             return s.fail(d, id, error.OutOfMemory);
@@ -466,12 +467,12 @@ pub const Stream = struct {
         if (t.track.stems.load(.monotonic) != st) return t.reset(s.gpa);
         scratch.commit(st, blocks);
         for (blocks) |k| t.done.set(k);
-        if (t.left == Stems.blocks(t.len)) log.info("deck {c}: first stems in {d:.2} s", .{ @as(u8, 'a') + t.deck, secs(j.t0, Io.Timestamp.now(s.io, .awake)) });
+        if (t.left == Stems.blocks(t.len)) log.info("deck {c}: first stems in {d:.2} s", .{ @as(u8, 'a') + t.deck, secs(t.t0, Io.Timestamp.now(s.io, .awake)) });
         t.left -= blocks.len;
         if (t.left == 0) {
             st.finish();
             t.complete = true;
-            log.info("deck {c}: all stems in {d:.2} s", .{ @as(u8, 'a') + t.deck, secs(j.t0, Io.Timestamp.now(s.io, .awake)) });
+            log.info("deck {c}: all stems in {d:.2} s", .{ @as(u8, 'a') + t.deck, secs(t.t0, Io.Timestamp.now(s.io, .awake)) });
         }
     }
 };
@@ -494,6 +495,8 @@ const Deck = struct {
     state: State = .none,
     /// The frame (at `rate`) its stems are wanted from.
     from: usize = 0,
+    /// When it asked: a job the other deck started is older.
+    t0: Io.Timestamp = .zero,
 };
 
 /// One track's stems at `rate`, as they come in.
@@ -640,6 +643,8 @@ const Target = struct {
     track: *Track,
     /// The frame (at `rate`) to fill from.
     from: usize,
+    /// Its deck's load.
+    t0: Io.Timestamp,
     /// On the track once made.
     stems: ?*Stems = null,
     picker: ?Picker = null,
