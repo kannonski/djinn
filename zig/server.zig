@@ -186,7 +186,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, load },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, load },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -240,6 +240,8 @@ pub const Server = struct {
             .loop_in => e.loopIn(d),
             .loop_out => e.loopOut(d),
             .reloop => e.reloop(d),
+            // value: beats bar 1 moves later, -1 or 1
+            .bar => e.shiftBar(d, std.math.lossyCast(i8, c.value orelse return error.MissingValue)),
             // value: -1 (low-pass closed) to 1 (high-pass open), 0 off
             .filter => deck.setFilter(c.value orelse return error.MissingValue),
             .stem => deck.setStem(c.stem orelse return error.MissingStem, c.value orelse return error.MissingValue),
@@ -467,6 +469,8 @@ pub const Server = struct {
         loop_in_secs: ?f32,
         loop_out_secs: ?f32,
         looping: bool,
+        /// Beats bar 1 is moved later than the analysis' (modulo 12).
+        bar_shift: u8,
     };
 
     const FxMsg = struct { echo: djinn.fx.Ctl, reverb: djinn.fx.Ctl, flanger: djinn.fx.Ctl, phaser: djinn.fx.Ctl, gate: djinn.fx.Ctl };
@@ -517,6 +521,7 @@ pub const Server = struct {
                 .loop_in_secs = markSecs(t, if (t) |x| &x.marks.loop_in else null),
                 .loop_out_secs = markSecs(t, if (t) |x| &x.marks.loop_out else null),
                 .looping = if (t) |x| x.marks.looping.load(.monotonic) else false,
+                .bar_shift = if (t) |x| x.marks.bar_shift.load(.monotonic) else 0,
             };
             for (&m.hotcues_secs, 0..) |*h, j| h.* = markSecs(t, if (t) |x| &x.marks.hot[j] else null);
         }

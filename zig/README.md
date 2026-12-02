@@ -67,6 +67,19 @@ Differences from the Rust engine:
   it follows tracks that drift. Two steady click tracks stay within 2
   frames, and so does a leader whose tempo swings 3% every 16 beats. It
   plays half or double time when that is closer.
+- When both tracks have bars (djinn-beats), sync lines up bars, not just
+  beats (`Track.inBar`, `barSpan`): the follower's bar starts on one of the
+  leader's, at half or double time too; bars of 3 against bars of 4 line up
+  on beats only. Bar 1 moves a beat at a time (`Marks.bar_shift`, kept with
+  the cue points): on the page, tap the beat counter's dot that should be 1;
+  on the Rane, SHIFT + PARAM ◂/▸. The follower then lines up anew; the leader
+  never jumps.
+- Why the fix is needed: on 832 transitions from the DJ mixes below whose
+  beats line up, the two tracks' bars line up on 68% with djinn's bars (56%
+  with madmom's, chance 25%), 84% and 90% for the two tightest DJs, and
+  are half a bar apart on 18%: about one track in six has bar 1 wrong.
+  Phrases found from section changes line up on only 47% (8 bars), so sync
+  does not line up phrases.
 - The beats it follows are moved onto the kicks at load (a low-band
   envelope of the mix, run beside the analysis, no extra load time): beat
   tracking puts them 13-39 ms before the kicks' starts on many tracks. On
@@ -233,6 +246,7 @@ driver: the controller is class compliant (USB audio, 14 in and 10 out at
   the two tracks' tempi, and the deck is nudged up to ±2% on top of the
   record to stay on the leader's beats. A motor set from the local beat grid
   swung 1.03-1.26x on beat trackers' stray beats.
+- SHIFT + PARAM ◂/▸ moves bar 1 a beat earlier or later.
 - Pads: eight hot cues (SHIFT clears), an auto loop (4 beats to start, halved
   or doubled by the loop buttons), acapella and instrumental stems.
 - Each deck's browse knob moves the library's cursor through the rows the
@@ -343,7 +357,7 @@ djinn-beats --out-dir DIR track.mp3 …  # DIR/<name>.beats (--out FILE for one 
   are kept as found, gaps of whole periods filled, and each downbeat goes to
   its nearest beat. Either way they are then moved onto the kicks, as the
   analysis' are. Bars (`downbeats`, indices into `beats`) reach the web app
-  with the track; sync, loops and cues do not use them yet.
+  with the track; sync lines them up, loops and cues do not use them yet.
 - On the 400 DJ-mix tracks above, against madmom:
   - tempo within 2% on 92% (analysis 93%);
   - a constant grid on 59% (analysis 60%, madmom 70%);

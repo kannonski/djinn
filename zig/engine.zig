@@ -56,6 +56,31 @@ pub const Track = struct {
     pub fn durationSecs(t: *const Track) f32 {
         return @as(f32, @floatFromInt(t.frames)) / @as(f32, @floatFromInt(t.sample_rate));
     }
+
+    pub const Bar = struct {
+        /// Beats since the bar's first.
+        at: f64,
+        /// Its beats.
+        len: f64,
+    };
+
+    /// Where grid beat `beat` is in its bar, bar 1 moved by `Marks.bar_shift`;
+    /// null without bars.
+    pub fn inBar(t: *const Track, beat: f64) ?Bar {
+        const d = t.analysis.downbeats;
+        if (d.len < 2) return null;
+        const b = beat - @as(f64, @floatFromInt(t.marks.bar_shift.load(.monotonic)));
+        // The last bar starting at or before b, else the first.
+        var lo: usize = 0;
+        var hi: usize = d.len;
+        while (lo < hi) {
+            const mid = (lo + hi) / 2;
+            if (@as(f64, @floatFromInt(d[mid])) <= b) lo = mid + 1 else hi = mid;
+        }
+        const i = std.math.clamp(lo, 1, d.len - 1) - 1;
+        const len: f64 = @floatFromInt(d[i + 1] - d[i]);
+        return .{ .at = @mod(b - @as(f64, @floatFromInt(d[i])), len), .len = len };
+    }
 };
 
 /// Drums, bass and vocals split from a track, as long as it and at its rate;
@@ -120,6 +145,10 @@ pub const Marks = struct {
     loop_in: std.atomic.Value(u64) = .init(unset),
     loop_out: std.atomic.Value(u64) = .init(unset),
     looping: std.atomic.Value(bool) = .init(false),
+    /// Beats bar 1 is moved later than where the analysis put it, for the
+    /// tracks it got wrong (mostly half a bar). Kept modulo 12, so a shift of
+    /// -1 is a beat earlier in bars of 2, 3, 4 or 6.
+    bar_shift: std.atomic.Value(u8) = .init(0),
 
     fn rescale(m: *Marks, ratio: f64) void {
         for ([_]*std.atomic.Value(u64){ &m.cue, &m.loop_in, &m.loop_out }) |x| rescaleMark(x, ratio);
@@ -282,6 +311,7 @@ pub const Cmd = union(enum) {
     loop_in: u1,
     loop_out: u1,
     reloop: u1,
+    bar_shift: struct { deck: u1, by: i8 },
 };
 
 pub const Engine = struct {
@@ -398,6 +428,12 @@ pub const Engine = struct {
     /// loop that is on, or ends it when it is that long already.
     pub fn loop(e: *Engine, deck: u1, beats: f32) void {
         e.send(.{ .loop = .{ .deck = deck, .beats = beats } });
+    }
+
+    /// Moves the deck's bar 1 `by` beats later (earlier when negative); a
+    /// synced deck lines up with the other's bars anew.
+    pub fn shiftBar(e: *Engine, deck: u1, by: i8) void {
+        e.send(.{ .bar_shift = .{ .deck = deck, .by = by } });
     }
 
     pub fn loopIn(e: *Engine, deck: u1) void {
@@ -567,6 +603,8 @@ pub const Proc = struct {
     ratio: f64 = 1,
     /// Started, seeked or loaded since the last chunk: lined up anew.
     moved: [2]bool = .{ false, false },
+    /// A bar 1 moved: the follower lines up anew.
+    realign: bool = false,
     glide: ?Glide = null,
     /// A handover not started yet: the deck it ends on, and its length.
     pending_glide: ?struct { to: u1, beats: f32 } = null,
@@ -666,6 +704,11 @@ pub const Proc = struct {
             .loop_in => |d| p.loopIn(d, q),
             .loop_out => |d| p.loopOut(d, q),
             .reloop => |d| p.reloop(d, q),
+            .bar_shift => |c| if (p.tracks[c.deck]) |t| {
+                const x = &t.marks.bar_shift;
+                x.store(@intCast(@mod(@as(i32, x.load(.monotonic)) + c.by, 12)), .monotonic);
+                p.realign = true;
+            },
         };
     }
 
@@ -1041,7 +1084,10 @@ pub const Proc = struct {
     /// has just been locked, started or moved.
     fn follow(p: *Proc, e: *Engine, par: *const Params, m: usize) [2]?f32 {
         const out: [2]?f32 = .{ null, null };
-        defer p.moved = .{ false, false };
+        defer {
+            p.moved = .{ false, false };
+            p.realign = false;
+        }
         p.nudge = .{ 1, 1 };
         // Read every chunk: a handover swaps the decks mid-render.
         const f: u1 = if (e.decks[1].sync.load(.monotonic)) 1 else if (e.decks[0].sync.load(.monotonic)) 0 else return p.unlock(out);
@@ -1072,12 +1118,20 @@ pub const Proc = struct {
             const r = l_rate * span;
             p.ratio = if (r > std.math.sqrt2) 0.5 else if (r < std.math.sqrt1_2) 2 else 1;
         }
-        if (!p.locked or p.moved[f] or p.moved[l]) {
-            // Line up by moving whichever deck just moved, else the follower.
-            const err = sync.phase(beat[f] - p.ratio * beat[l]);
-            const who: u1 = if (p.moved[l] and !p.moved[f]) l else f;
+        if (!p.locked or p.moved[f] or p.moved[l] or p.realign) {
+            // Line up by moving whichever deck just moved, else the follower:
+            // on the other's bars when both have them, else on its beats.
+            const span_f = barSpan(ft, lt, pos[f], pos[l], p.ratio);
+            var err = sync.phase(beat[f] - p.ratio * beat[l]);
+            if (span_f > 1) {
+                const xf = ft.inBar(pos[f]).?.at;
+                const xl = lt.inBar(pos[l]).?.at;
+                const k = @round(xf - p.ratio * xl - err);
+                err += k - span_f * @round(k / span_f);
+            }
+            const who: u1 = if (p.moved[l] and !p.moved[f] and !p.realign) l else f;
             const grid = if (who == f) fg else lg;
-            const one = if (who == f) 1 else 1 / p.ratio;
+            const one = if (who == f) span_f else span_f / p.ratio;
             var to = pos[who] + if (who == f) -err else err / p.ratio;
             // A beat later rather than before the track's start.
             while (grid.frameAt(to) < 0) to += one;
@@ -1423,6 +1477,19 @@ inline fn frameOf(head: u64) f64 {
 fn wholeFrames(from: u64, to: u64) u64 {
     const half = fp_one / 2;
     return if (to >= from) from + ((to - from + half) >> fp_shift << fp_shift) else from -| ((from - to + half) >> fp_shift << fp_shift);
+}
+
+/// The follower's beats from one of its bar starts to the next that falls on
+/// one of the leader's at `ratio` follower beats per leader beat: its bar,
+/// or the leader's when shorter (half time). 1 unless both have bars that
+/// fit into each other (a bar of 3 against one of 4: beats only).
+fn barSpan(ft: *const Track, lt: *const Track, pos_f: f64, pos_l: f64, ratio: f64) f64 {
+    const bf = ft.inBar(pos_f) orelse return 1;
+    const bl = lt.inBar(pos_l) orelse return 1;
+    const a = bf.len;
+    const b = bl.len * ratio;
+    const n = @max(a, b) / @min(a, b);
+    return if (@abs(n - @round(n)) < 0.01) @min(a, b) else 1;
 }
 
 inline fn fixed(frame: f64) u64 {
@@ -1787,6 +1854,69 @@ test "key lock keeps the pitch and stays in time with varispeed" {
         };
         try std.testing.expect(@abs(@as(f64, @floatFromInt(a)) - @as(f64, @floatFromInt(b))) < 44);
     }
+}
+
+test "where a beat is in its bar, bar 1 moved" {
+    const gpa = std.testing.allocator;
+    const t = try testTrack(gpa, try gpa.alloc(f32, 2));
+    defer t.destroy(gpa);
+    try std.testing.expect(t.inBar(3) == null);
+    t.analysis.downbeats = try gpa.dupe(u32, &.{ 1, 5, 9, 13 });
+    try std.testing.expectEqual(Track.Bar{ .at = 0, .len = 4 }, t.inBar(1).?);
+    try std.testing.expectEqual(@as(f64, 2.5), t.inBar(7.5).?.at);
+    try std.testing.expectEqual(@as(f64, 3), t.inBar(0).?.at);
+    try std.testing.expectEqual(@as(f64, 1), t.inBar(30).?.at);
+    t.marks.bar_shift.store(2, .monotonic);
+    try std.testing.expectEqual(@as(f64, 0), t.inBar(3).?.at);
+    try std.testing.expectEqual(@as(f64, 2), t.inBar(1).?.at);
+}
+
+/// Where deck `d` is in its bar.
+fn barAt(proc: *Proc, d: u1) f64 {
+    const t = proc.tracks[d].?;
+    return t.inBar(t.grid.at(proc.place(d))).?.at;
+}
+
+test "sync lines up bars, and again when a bar 1 moves, by moving the follower" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    e.sample_rate.store(44100, .monotonic);
+    var ba: [128]f32 = undefined;
+    var bb: [128]f32 = undefined;
+    const a = try clickTrack(gpa, steadyBeats(&ba, 0.1, 120), 0, 60);
+    const b = try clickTrack(gpa, steadyBeats(&bb, 0.3, 126), 1, 60);
+    var downs: [32]u32 = undefined;
+    for (&downs, 0..) |*x, i| x.* = @intCast(4 * i);
+    a.analysis.downbeats = try gpa.dupe(u32, &downs);
+    b.analysis.downbeats = try gpa.dupe(u32, &downs);
+    try e.load(0, a);
+    try e.load(1, b);
+    e.play(0, true);
+    // B two beats into a bar while A is at a bar's start.
+    e.seekSecs(1, 0.3 + 2 * 60.0 / 126.0);
+    e.setSync(1, true);
+    e.play(1, true);
+    const y = try renderSecs(gpa, &e, proc, 6);
+    defer gpa.free(y);
+    try std.testing.expect(try worstOffset(gpa, y, 4410) <= 2);
+    try std.testing.expectApproxEqAbs(barAt(proc, 0), barAt(proc, 1), 0.01);
+
+    // A's bar 1 a beat later: B moves a beat, A plays on.
+    const a_was = proc.place(0);
+    e.shiftBar(0, 1);
+    const z = try renderSecs(gpa, &e, proc, 2);
+    defer gpa.free(z);
+    try std.testing.expectApproxEqAbs(a_was + 2 * 44100 * 1.0, proc.place(0), 2);
+    try std.testing.expectApproxEqAbs(barAt(proc, 0), barAt(proc, 1), 0.01);
+    try std.testing.expectEqual(@as(u8, 1), a.marks.bar_shift.load(.monotonic));
+    e.shiftBar(0, -2);
+    const w = try renderSecs(gpa, &e, proc, 0.5);
+    defer gpa.free(w);
+    try std.testing.expectEqual(@as(u8, 11), a.marks.bar_shift.load(.monotonic));
+    try std.testing.expectApproxEqAbs(barAt(proc, 0), barAt(proc, 1), 0.01);
 }
 
 /// Clicks on channel `c` only, at `beats`, which are also its analysed beats.

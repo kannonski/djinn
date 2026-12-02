@@ -15,6 +15,8 @@ pub const Saved = struct {
     hot: [engine.hot_cues]?f64 = @splat(null),
     loop_in: ?f64 = null,
     loop_out: ?f64 = null,
+    /// Marks.bar_shift.
+    bar_shift: u8 = 0,
 
     /// Off a loaded track: the caller holds `Engine.lock`.
     pub fn of(t: *const Track) Saved {
@@ -23,6 +25,7 @@ pub const Saved = struct {
             .cue = secs(t, m.cue.load(.monotonic)),
             .loop_in = secs(t, m.loop_in.load(.monotonic)),
             .loop_out = secs(t, m.loop_out.load(.monotonic)),
+            .bar_shift = m.bar_shift.load(.monotonic),
         };
         for (&s.hot, &m.hot) |*h, *x| h.* = secs(t, x.load(.monotonic));
         return s;
@@ -37,6 +40,7 @@ pub const Saved = struct {
         const out = if (s.loop_out) |v| mark(t, v) else null;
         m.loop_in.store(in orelse engine.unset, .monotonic);
         m.loop_out.store(if (in != null and out != null and out.? > in.?) out.? else engine.unset, .monotonic);
+        m.bar_shift.store(s.bar_shift % 12, .monotonic);
     }
 
     pub fn eql(a: Saved, b: Saved) bool {
@@ -95,7 +99,7 @@ test "marks survive a save and a load, without the ones past the track's end" {
     t.sample_rate = 44100;
     t.frames = 10 * 44100;
     t.marks = .{};
-    var s: Saved = .{ .cue = 1.25, .loop_in = 2, .loop_out = 4 };
+    var s: Saved = .{ .cue = 1.25, .loop_in = 2, .loop_out = 4, .bar_shift = 2 };
     s.hot[0] = 0.5;
     s.hot[7] = 11;
     try save(io, tmp.dir, 42, s);
@@ -109,4 +113,5 @@ test "marks survive a save and a load, without the ones past the track's end" {
     try std.testing.expectApproxEqAbs(@as(f64, 0.5), again.hot[0].?, 1e-9);
     try std.testing.expect(again.hot[7] == null);
     try std.testing.expectApproxEqAbs(@as(f64, 4), again.loop_out.?, 1e-9);
+    try std.testing.expectEqual(2, again.bar_shift);
 }

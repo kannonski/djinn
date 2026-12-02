@@ -190,6 +190,8 @@ pub const Rane = struct {
                     63 => e.loop(d, r.loop_beats[d]),
                     52 => r.resizeLoop(d, 0.5),
                     53 => r.resizeLoop(d, 2),
+                    // SHIFT + PARAM ◂ / ▸: bar 1 a beat earlier / later.
+                    40, 41 => if (r.shift and r.loaded(d)) e.shiftBar(d, if (m[1] == 40) -1 else 1),
                     else => {},
                 };
             },

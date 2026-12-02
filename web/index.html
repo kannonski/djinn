@@ -93,6 +93,17 @@
     .chip b { color: var(--ink); font-weight: 700; font-size: .82rem; }
     .chip.key b { font-size: .78rem; }
     .chip .u { font-size: .58rem; letter-spacing: .1em; }
+    .bars { display: flex; gap: 2px; }
+    .bars:empty { display: none; }
+    .bars button {
+      width: 18px; height: 22px; padding: 0; border: 0; background: none; cursor: pointer;
+      display: grid; place-items: center;
+    }
+    .bars button::after {
+      content: ''; width: 8px; height: 8px; border-radius: 50%;
+      border: 1.5px solid var(--dim); box-sizing: border-box;
+    }
+    .bars button.on::after { background: var(--acc); border-color: var(--acc); }
 
     canvas { display: block; width: 100%; touch-action: none; }
     .zoom { height: 92px; border-radius: 10px; background: var(--well); border: 1px solid var(--line); }
@@ -311,6 +322,7 @@
           <div class="readout">
             <span class="chip"><b id="${d}Bpm">–</b><span class="u">BPM</span></span>
             <span class="chip key" id="${d}KeyChip"><b id="${d}Key">–</b></span>
+            <span class="bars" id="${d}Bars" style="--acc:${ACCENT[d]}" title="Beat of the bar; tap the one that should be 1"></span>
           </div>
         </div>
         <div class="deck-body">
@@ -342,7 +354,7 @@
     // playheads on at each deck's rate between messages (a held record: 0).
     let S = null;                 // last server state
     let sAt = 0;                  // performance.now() when S arrived
-    const wave = { a: { name: null, data: null, beats: null }, b: { name: null, data: null, beats: null } };
+    const wave = { a: { name: null, data: null, beats: null, downs: null }, b: { name: null, data: null, beats: null, downs: null } };
     const touching = new Set();   // controls the user is holding (don't overwrite)
     let dirty = true;
 
@@ -355,6 +367,39 @@
       const p = k.position_secs + extra;
       return k.position_secs > k.duration_secs ? p : Math.min(p, k.duration_secs);
     };
+
+    // Bars as the engine counts them (Track.inBar): `downs` are indices into
+    // `beats`, and bar 1 is moved `bar_shift` beats later.
+    const lastAtOrBelow = (xs, v) => { let lo = 0, hi = xs.length; while (lo < hi) { const m = (lo + hi) >> 1; if (xs[m] <= v) lo = m + 1; else hi = m; } return lo - 1; };
+    const inBar = (d, beat) => {
+      const dn = wave[d].downs;
+      if (!dn || dn.length < 2 || !S) return null;
+      const b = beat - (S.decks[d].bar_shift || 0);
+      const i = clamp(lastAtOrBelow(dn, b), 0, dn.length - 2);
+      const len = dn[i + 1] - dn[i];
+      return { at: ((b - dn[i]) % len + len) % len, len };
+    };
+    const beatAt = (d, sec) => {
+      const bt = wave[d].beats;
+      if (!bt || bt.length < 2) return null;
+      const n = bt.length - 1;
+      if (sec <= bt[0]) return (sec - bt[0]) / (bt[1] - bt[0]);
+      if (sec >= bt[n]) return n + (sec - bt[n]) / (bt[n] - bt[n - 1]);
+      const i = lastAtOrBelow(bt, sec);
+      return i + (sec - bt[i]) / (bt[i + 1] - bt[i]);
+    };
+
+    // The beat counter: a dot per beat of the bar, the one playing lit; a tap
+    // makes that beat bar 1.
+    function drawBars(d) {
+      const el = $(`${d}Bars`);
+      const b = S?.decks[d].loaded ? beatAt(d, pos(d)) : null;
+      const x = b === null ? null : inBar(d, b);
+      const len = x ? Math.min(x.len, 8) : 0;
+      if (el.childElementCount !== len) el.innerHTML = Array.from({ length: len }, (_, j) => `<button data-j="${j}" aria-label="beat ${j + 1}"></button>`).join('');
+      const on = x ? Math.floor(x.at + 0.02) % x.len : -1;
+      for (const c of el.children) c.classList.toggle('on', +c.dataset.j === on);
+    }
 
     // ═══ websocket ═════════════════════════════════════
     let ws;
@@ -387,10 +432,10 @@
         if (k.loaded && k.name !== wave[d].name) {
           wave[d].name = k.name;
           fetch(`/track/${d}`).then(r => r.ok ? r.json() : null).then(j => {
-            if (j) { wave[d].data = j.analysis.waveform; wave[d].beats = j.analysis.beats; dirty = true; }
+            if (j) { wave[d].data = j.analysis.waveform; wave[d].beats = j.analysis.beats; wave[d].downs = j.analysis.downbeats; dirty = true; }
           });
         }
-        if (!k.loaded) { wave[d].name = null; wave[d].data = null; wave[d].beats = null; }
+        if (!k.loaded) { wave[d].name = null; wave[d].data = null; wave[d].beats = null; wave[d].downs = null; }
 
         if (!touching.has(`pitch${d}`)) pitchFaders[d].set(pitch01(k.pitch));
         $(`${d}KeyBtn`).classList.toggle('on', k.keylock);
@@ -431,10 +476,12 @@
       // beat grid
       if (wave[d].beats) {
         ctx.fillStyle = '#ffffff14';
-        for (const bt of wave[d].beats) {
-          if (bt < t0 || bt > t0 + ZOOM_SPAN) continue;
-          ctx.fillRect((bt - t0) * pps, 0, 1, h);
-        }
+        wave[d].beats.forEach((bt, i) => {
+          if (bt < t0 || bt > t0 + ZOOM_SPAN) return;
+          const bar = inBar(d, i)?.at === 0;
+          ctx.fillStyle = bar ? '#ffffff40' : '#ffffff14';
+          ctx.fillRect((bt - t0) * pps - (bar ? 0.5 : 0), 0, bar ? 2 : 1, h);
+        });
       }
       // waveform: rms core (solid) + peak spikes (translucent)
       for (let px = 0; px < w; px++) {
@@ -513,6 +560,11 @@
         (v) => send({ type: 'pitch', deck: d, value: pitchOf(v) }));
       pitchFaders[d].set(0.5);
       $(`${d}KeyBtn`).onclick = () => send({ type: 'keylock', deck: d, on: !S?.decks[d].keylock });
+      $(`${d}Bars`).onclick = (e) => {
+        const j = +e.target.closest('button')?.dataset.j;
+        const n = $(`${d}Bars`).childElementCount;
+        if (j > 0) send({ type: 'bar', deck: d, value: j <= n / 2 ? j : j - n });
+      };
     }
 
     // ═══ render loop ═══════════════════════════════════
@@ -524,6 +576,7 @@
           drawZoom(d);
           drawOverview($(`${d}Ovr`), wave[d].data, ACCENT[d], k.loaded && k.duration_secs > 0 ? pos(d) / k.duration_secs : undefined);
           $(`${d}Pos`).textContent = mmss(pos(d));
+          drawBars(d);
         }
         dirty = false;
       }
