@@ -218,6 +218,7 @@ const allin1_folds = [_][]const u8{
     "allin1/harmonix-fold2-gmgo0nsy.pth", "allin1/harmonix-fold3-i92b7m8p.pth",
     "allin1/harmonix-fold4-1bql5qo0.pth", "allin1/harmonix-fold5-x4z5zeef.pth",
     "allin1/harmonix-fold6-x7t226rq.pth", "allin1/harmonix-fold7-qwwskhg6.pth",
+    "allin1/raveform-fold3-mrkbf2f8.pth", "allin1/all-fold0-40pa2vpn.pth",
 };
 
 const effnet_heads = blk: {

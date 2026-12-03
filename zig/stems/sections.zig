@@ -1,6 +1,8 @@
 //! djinn-sections: where a song's sections change and their names, with
-//! All-In-One on the GPU (MLX), from the stems djinn-stems kept and the track.
-//! One line: path, sections as start:label:probability:strength (seconds),
+//! All-In-One on the GPU (MLX), from the stems djinn-stems kept and the track:
+//! Raveform's (intro, buildup, drop, breakdown…) for tracks more like club
+//! tracks, else Harmonix's (intro, verse, chorus…). One line: path, how much
+//! like club tracks, sections as start:label:probability:strength (seconds),
 //! analysis milliseconds.
 
 const std = @import("std");
@@ -15,11 +17,12 @@ const usage =
     \\usage: djinn-sections [options] --stems FILE.stems AUDIO
     \\
     \\  --stems FILE     the track's drums, bass and vocals as the host keeps them
-    \\  --weights DIR    allin1's eight harmonix-fold*.pth (default: ~/.cache/djinn/allin1)
-    \\  --out FILE       keep the sections there (for the host): start, label,
-    \\                   probability, strength, a line each
-    \\  --logits FILE    also write the frame logits, 100 a second: T × 13 f32
-    \\                   (beat, downbeat, section, the 10 labels)
+    \\  --weights DIR    allin1's eight harmonix-fold*.pth, raveform-fold3-*.pth and
+    \\                   all-fold0-*.pth (default: ~/.cache/djinn/allin1)
+    \\  --out FILE       keep the sections there (for the host): a "# club" line,
+    \\                   then start, label, probability, strength, a line each
+    \\  --logits FILE    also write the Harmonix frame logits, 100 a second: T × 13
+    \\                   f32 (beat, downbeat, section, the 10 labels)
     \\  --spec FILE      also write the stems' spectrograms: 4 × T × 81 f32
     \\
 ;
@@ -61,8 +64,9 @@ pub fn main(init: std.process.Init) !void {
     const file = audio orelse return usageError();
     const stems_file = stems_path orelse return usageError();
 
-    var paths: [allin1.folds.len][]const u8 = undefined;
-    for (&paths, allin1.folds) |*p, name| {
+    const names = allin1.folds ++ allin1.club_folds;
+    var paths: [names.len][]const u8 = undefined;
+    for (&paths, names) |*p, name| {
         const sub = try std.fmt.allocPrint(arena, "allin1/{s}", .{name});
         p.* = if (weights) |d|
             try std.fs.path.join(arena, &.{ d, name })
@@ -73,14 +77,18 @@ pub fn main(init: std.process.Init) !void {
             break :blk try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home, sub });
         };
         Io.Dir.cwd().access(io, p.*, .{}) catch if (!std.mem.startsWith(u8, p.*, store.builtin)) {
-            std.debug.print("No allin1 weights at {s}. The authors' are 8 × 1.4 MB:\n" ++
-                "  for f in {s}; do curl -fL --create-dirs -o ~/.cache/djinn/allin1/$f https://huggingface.co/taejunkim/allinone/resolve/main/$f; done\n", .{ p.*, "harmonix-fold{0..7}-*.pth" });
+            std.debug.print("No allin1 weights at {s}. The authors' are 10 × 1.4 MB:\n" ++
+                "  for f in {s}; do curl -fL --create-dirs -o ~/.cache/djinn/allin1/$f https://huggingface.co/taejunkim/allinone/resolve/main/$f; done\n", .{ p.*, comptime blk: {
+                var t: []const u8 = names[0];
+                for (names[1..]) |x| t = t ++ " " ++ x;
+                break :blk t;
+            } });
             return error.NoWeights;
         };
     }
 
     mlx.init();
-    const model = allin1.Model.load(gpa, io, &paths) catch |err| {
+    const model = allin1.Model.load(gpa, io, paths[0..allin1.folds.len], paths[allin1.folds.len..]) catch |err| {
         std.debug.print("loading allin1: {t}: {s}\n", .{ err, mlx.lastError() });
         return err;
     };
@@ -103,23 +111,25 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("{s}: {t}: {s}\n", .{ file, err, mlx.lastError() });
         return err;
     };
-    defer gpa.free(l);
-    const secs = try allin1.sections(gpa, l);
+    defer l.deinit(gpa);
+    const club = l.club >= 0.5;
+    const secs = if (club) try allin1.sections(gpa, l.raveform, &allin1.club_labels) else try allin1.sections(gpa, l.harmonix, &allin1.labels);
     defer gpa.free(secs);
     const ms = @as(f64, @floatFromInt(Io.Timestamp.now(io, .awake).toNanoseconds() - t0.toNanoseconds())) / 1e6;
 
-    try w.print("{s}\t", .{file});
-    for (secs, 0..) |s, k| try w.print("{s}{d:.2}:{s}:{d:.2}:{d:.2}", .{ if (k > 0) "," else "", s.start, allin1.labels[s.label], s.p, s.strength });
+    try w.print("{s}\t{d:.2}\t", .{ file, l.club });
+    for (secs, 0..) |s, k| try w.print("{s}{d:.2}:{s}:{d:.2}:{d:.2}", .{ if (k > 0) "," else "", s.start, s.label, s.p, s.strength });
     try w.print("\t{d:.0}\n", .{ms});
     try w.flush();
 
     if (out_file) |p| {
         var text: std.Io.Writer.Allocating = .init(gpa);
         defer text.deinit();
-        for (secs) |s| try text.writer.print("{d:.3}\t{s}\t{d:.3}\t{d:.3}\n", .{ s.start, allin1.labels[s.label], s.p, s.strength });
+        try text.writer.print("# club {d:.3}\n", .{l.club});
+        for (secs) |s| try text.writer.print("{d:.3}\t{s}\t{d:.3}\t{d:.3}\n", .{ s.start, s.label, s.p, s.strength });
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = p, .data = text.written() });
     }
-    if (logits_file) |p| try Io.Dir.cwd().writeFile(io, .{ .sub_path = p, .data = std.mem.sliceAsBytes(l) });
+    if (logits_file) |p| try Io.Dir.cwd().writeFile(io, .{ .sub_path = p, .data = std.mem.sliceAsBytes(l.harmonix) });
     if (spec_file) |p| try Io.Dir.cwd().writeFile(io, .{ .sub_path = p, .data = std.mem.sliceAsBytes(mlx.dataF32(spec)) });
 }
 

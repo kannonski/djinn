@@ -7,8 +7,9 @@ const djinn = @import("djinn");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-/// As djinn-sections writes them (zig/stems/allin1.zig).
-pub const labels = [_][]const u8{ "start", "end", "intro", "outro", "break", "bridge", "inst", "solo", "verse", "chorus" };
+/// As djinn-sections writes them (zig/stems/allin1.zig): Harmonix's, then
+/// Raveform's for club tracks.
+pub const labels = [_][]const u8{ "start", "end", "intro", "outro", "break", "bridge", "inst", "solo", "verse", "chorus", "breakdown", "buildup", "cooldown", "drop" };
 
 pub const Section = struct {
     /// Seconds.
@@ -36,6 +37,8 @@ pub const Cache = struct {
             else => return err,
         };
         defer gpa.free(text);
+        // Found before club tracks got their own names: found again.
+        if (!std.mem.startsWith(u8, text, "# club ")) return null;
         return try parse(gpa, text);
     }
 
@@ -105,9 +108,9 @@ fn name(buf: *[32]u8, id: u64, ext: []const u8) []const u8 {
 
 test "sections as djinn-sections keeps them" {
     const gpa = std.testing.allocator;
-    const s = try parse(gpa, "0.000\tintro\t0.912\t0.000\n31.250\tverse\t0.705\t0.418\nbad line\n62.5\tdrop\t0.5\t0.2\n");
+    const s = try parse(gpa, "# club 0.030\n0.000\tintro\t0.912\t0.000\n31.250\tverse\t0.705\t0.418\nbad line\n62.5\tdrop\t0.5\t0.2\n70\twobble\t0.5\t0.2\n");
     defer gpa.free(s);
-    try std.testing.expectEqual(@as(usize, 2), s.len);
+    try std.testing.expectEqual(@as(usize, 3), s.len);
     try std.testing.expectEqualStrings("verse", s[1].label);
     try std.testing.expectEqual(@as(f32, 31.25), s[1].start);
     try std.testing.expectApproxEqAbs(@as(f32, 0.418), s[1].strength, 1e-6);

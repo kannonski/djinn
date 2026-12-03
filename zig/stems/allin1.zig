@@ -1,7 +1,9 @@
 //! All-In-One (Kim and Nam 2023, github.com/mir-aidj/all-in-one, MIT): where a
 //! song's sections change and what Harmonix calls them (intro, verse, chorus…),
 //! from its four demucs stems, inference only, on MLX. Weights: the authors'
-//! eight Harmonix folds, their outputs averaged as their "harmonix-all". The
+//! eight Harmonix folds, their outputs averaged as their "harmonix-all", and
+//! two trained on Raveform's club tracks (intro, buildup, drop, breakdown…)
+//! for tracks more like those. The
 //! spectrogram is madmom's as allin1 sets it up; the neighborhood attention
 //! NATTEN 0.17's: within each dilation group a window of 5 that shifts to stay
 //! inside the track, biases by relative position.
@@ -32,12 +34,22 @@ pub const labels = [_][]const u8{ "start", "end", "intro", "outro", "break", "br
 /// Per frame: beat, downbeat, section change, then the labels.
 pub const outputs = 3 + labels.len;
 
+/// Raveform's (Kim et al., TISMIR 2026), in an order the authors don't
+/// publish: read off both checkpoints' outputs on 53 club tracks (where each
+/// class sits, its stems, its energy rising or falling, what comes before and
+/// after). The first intro and outro are the ones without drums.
+pub const club_labels = [_][]const u8{ "start", "end", "intro", "outro", "intro", "outro", "breakdown", "buildup", "cooldown", "bridge", "drop" };
+pub const club_outputs = 3 + club_labels.len;
+
 pub const folds = [_][]const u8{
     "harmonix-fold0-0vra4ys2.pth", "harmonix-fold1-3ozjhtsj.pth",
     "harmonix-fold2-gmgo0nsy.pth", "harmonix-fold3-i92b7m8p.pth",
     "harmonix-fold4-1bql5qo0.pth", "harmonix-fold5-x4z5zeef.pth",
     "harmonix-fold6-x7t226rq.pth", "harmonix-fold7-qwwskhg6.pth",
 };
+/// Trained on Raveform; on Raveform and Harmonix, with a head telling which a
+/// track is more like.
+pub const club_folds = [_][]const u8{ "raveform-fold3-mrkbf2f8.pth", "all-fold0-40pa2vpn.pth" };
 
 const Lin = struct { w: Array, b: Array };
 const Norm = struct { w: Array, b: Array };
@@ -50,38 +62,70 @@ const Fold = struct {
     time: [depth]Layer,
     inst: [depth]Layer,
     norm: Norm,
-    /// The four heads as one: beat, downbeat, section, labels.
+    /// The heads as one: beat, downbeat, section, labels, and in the joint
+    /// checkpoint how much like Harmonix and like Raveform.
     head: Lin,
+    outs: usize,
+};
+
+pub const Logits = struct {
+    /// T × `outputs`: the Harmonix folds' mean.
+    harmonix: []f32,
+    /// T × `club_outputs`: the Raveform ones'.
+    raveform: []f32,
+    /// How much the track is like Raveform's club tracks rather than
+    /// Harmonix's songs, 0 to 1, over its frames.
+    club: f32,
+
+    pub fn deinit(l: Logits, gpa: Allocator) void {
+        gpa.free(l.harmonix);
+        gpa.free(l.raveform);
+    }
 };
 
 pub const Model = struct {
     ctx: Ctx,
     folds: []Fold,
+    club: []Fold,
     /// (n_bins, bands)
     filters: Array,
     window: Array,
 
-    pub fn load(gpa: Allocator, io: std.Io, paths: []const []const u8) !*Model {
+    pub fn load(gpa: Allocator, io: std.Io, paths: []const []const u8, club_paths: []const []const u8) !*Model {
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
         m.ctx = Ctx.init(gpa);
         errdefer m.ctx.deinit();
         m.folds = try gpa.alloc(Fold, paths.len);
         errdefer gpa.free(m.folds);
-        for (m.folds, paths) |*f, p| {
-            var ck = try torch.Checkpoint.load(gpa, io, p);
-            defer ck.deinit();
-            var l: Loader = .{ .ctx = &m.ctx, .ck = &ck };
-            f.* = try l.fold();
-        }
+        m.club = try gpa.alloc(Fold, club_paths.len);
+        errdefer gpa.free(m.club);
+        for (m.folds, paths) |*f, p| f.* = try m.fold(gpa, io, p, outputs);
+        for (m.club, club_paths) |*f, p| f.* = try m.fold(gpa, io, p, club_outputs);
+        if (m.club.len > 0 and for (m.club) |f| {
+            if (f.outs == club_outputs + 2) break false;
+        } else true) return error.NoClubHead;
         try m.constants(gpa);
         try mlx.eval(m.ctx.owned.items);
         return m;
     }
 
+    fn fold(m: *Model, gpa: Allocator, io: std.Io, path: []const u8, n: usize) !Fold {
+        var ck = try torch.Checkpoint.load(gpa, io, path);
+        defer ck.deinit();
+        var l: Loader = .{ .ctx = &m.ctx, .ck = &ck };
+        const f = try l.fold();
+        if (f.outs != n and f.outs != n + 2) {
+            std.log.err("{s}: {d} outputs a frame, not {d}", .{ path, f.outs, n });
+            return error.Mlx;
+        }
+        return f;
+    }
+
     pub fn deinit(m: *Model) void {
         const gpa = m.ctx.gpa;
         gpa.free(m.folds);
+        gpa.free(m.club);
         m.ctx.deinit();
         gpa.destroy(m);
     }
@@ -127,26 +171,47 @@ pub const Model = struct {
         return ctx.concat(parts.items, 0);
     }
 
-    /// Frame outputs (T, `outputs`) of the stems' spectrograms (4, T, 81) in
-    /// allin1's order: bass, drums, other, vocals. Logits, the folds' mean.
-    pub fn logits(m: *const Model, gpa: Allocator, spec: Array) ![]f32 {
+    /// Frame outputs of the stems' spectrograms (4, T, 81) in allin1's order:
+    /// bass, drums, other, vocals. Logits, each set of folds' mean.
+    pub fn logits(m: *const Model, gpa: Allocator, spec: Array) !Logits {
         const t: usize = @intCast(mlx.dim(spec, 1));
         if (t < ks) return error.TooShort;
         var ctx = Ctx.init(gpa);
         defer ctx.deinit();
         const ix = try Index.init(&ctx, gpa, t);
-        const acc = try gpa.alloc(f32, t * outputs);
+        var club: f64 = 0;
+        var seen: usize = 0;
+        const h = try mean(gpa, m.folds, spec, &ix, outputs, &club, &seen);
+        errdefer gpa.free(h);
+        const r = try mean(gpa, m.club, spec, &ix, club_outputs, &club, &seen);
+        return .{ .harmonix = h, .raveform = r, .club = if (seen > 0) @floatCast(club / @as(f64, @floatFromInt(seen))) else 0 };
+    }
+
+    /// The first `n` outputs a frame, `folds`' mean; and each frame's
+    /// Raveform-ness summed into `club` where a fold has the head for it.
+    fn mean(gpa: Allocator, folds_: []const Fold, spec: Array, ix: *const Index, n: usize, club: *f64, seen: *usize) ![]f32 {
+        const t: usize = @intCast(mlx.dim(spec, 1));
+        const acc = try gpa.alloc(f32, t * n);
         errdefer gpa.free(acc);
         @memset(acc, 0);
-        for (m.folds) |*f| {
+        for (folds_) |*f| {
             var fc = Ctx.init(gpa);
             defer fc.deinit();
-            const y = try forward(&fc, f, spec, &ix);
+            const y = try forward(&fc, f, spec, ix);
             fc.releaseAllBut(y);
             try mlx.eval(&.{y});
-            for (acc, mlx.dataF32(y)) |*a, v| a.* += v;
+            const d = mlx.dataF32(y);
+            for (0..t) |i| {
+                const row = d[i * f.outs ..][0..f.outs];
+                for (acc[i * n ..][0..n], row[0..n]) |*a, v| a.* += v;
+                if (f.outs == n + 2) {
+                    // softmax over (Harmonix, Raveform): Raveform's share
+                    club.* += 1 / (1 + @exp(row[n] - row[n + 1]));
+                    seen.* += 1;
+                }
+            }
         }
-        const k: f32 = @floatFromInt(m.folds.len);
+        const k: f32 = @floatFromInt(@max(folds_.len, 1));
         for (acc) |*a| a.* /= k;
         return acc;
     }
@@ -395,7 +460,7 @@ fn filterbank(gpa: Allocator) !struct { data: []f32, bands: usize } {
 pub const Section = struct {
     /// Seconds.
     start: f64,
-    label: u8,
+    label: []const u8,
     /// The label's mean probability over the section.
     p: f32,
     /// How much the change stands out where the section starts (0 for the first).
@@ -405,12 +470,13 @@ pub const Section = struct {
 /// allin1's functional structure from the frame logits: section-change
 /// probabilities kept where they peak within ±48 frames, then within ±12 s
 /// and above the mean of the 12 s either side; each section labelled with the
-/// label most likely on average over it.
-pub fn sections(gpa: Allocator, l: []const f32) ![]Section {
-    const t = l.len / outputs;
+/// label most likely on average over it (labels named alike as one).
+pub fn sections(gpa: Allocator, l: []const f32, names: []const []const u8) ![]Section {
+    const outputs_ = 3 + names.len;
+    const t = l.len / outputs_;
     const sec = try gpa.alloc(f32, t);
     defer gpa.free(sec);
-    for (sec, 0..) |*s, i| s.* = 1 / (1 + @exp(-l[i * outputs + 2]));
+    for (sec, 0..) |*s, i| s.* = 1 / (1 + @exp(-l[i * outputs_ + 2]));
     const lm = try gpa.alloc(f32, t);
     defer gpa.free(lm);
     const r1 = 48;
@@ -454,23 +520,27 @@ pub fn sections(gpa: Allocator, l: []const f32) ![]Section {
     errdefer gpa.free(out);
     for (out, starts.items, strengths.items, 0..) |*o, a, s, k| {
         const b = if (k + 1 < starts.items.len) starts.items[k + 1] else t;
-        var mean: [labels.len]f64 = @splat(0);
+        var mean: [16]f64 = @splat(0);
         for (a..b) |i| {
-            const row = l[i * outputs + 3 ..][0..labels.len];
+            const row = l[i * outputs_ + 3 ..][0..names.len];
             var mx: f32 = row[0];
             for (row) |x| mx = @max(mx, x);
             var z: f64 = 0;
             for (row) |x| z += @exp(x - mx);
-            for (&mean, row) |*m, x| m.* += @exp(x - mx) / z;
+            for (mean[0..names.len], row) |*m, x| m.* += @exp(x - mx) / z;
         }
+        var named: [16]f64 = @splat(0);
+        for (names, 0..) |x, j| for (names, 0..) |y, c| {
+            if (std.mem.eql(u8, x, y)) named[j] += mean[c];
+        };
         var best: usize = 0;
-        for (mean, 0..) |m, j| if (m > mean[best]) {
+        for (named[0..names.len], 0..) |m, j| if (m > named[best]) {
             best = j;
         };
         o.* = .{
             .start = @as(f64, @floatFromInt(a)) * hop / sample_rate,
-            .label = @intCast(best),
-            .p = @floatCast(mean[best] / @as(f64, @floatFromInt(b - a))),
+            .label = names[best],
+            .p = @floatCast(named[best] / @as(f64, @floatFromInt(b - a))),
             .strength = s,
         };
     }
@@ -548,16 +618,28 @@ const Loader = struct {
             f.inst[i] = try l.layer("encoder.layers.{d}.instlayer", i, false);
         }
         f.norm = try l.norm("norm", .{});
-        var ws: [4]Array = undefined;
-        var bs: [4]Array = undefined;
-        inline for (.{ "beat", "downbeat", "section", "function" }, 0..) |h, k| {
+        var ws: [5]Array = undefined;
+        var bs: [5]Array = undefined;
+        inline for (.{ "beat", "downbeat", "section" }, 0..) |h, k| {
             ws[k] = try l.get(h ++ "_classifier.classifier.weight", .{});
             bs[k] = try l.get(h ++ "_classifier.classifier.bias", .{});
         }
+        // The joint checkpoint keeps a head per dataset: Raveform's.
+        const joint = l.ck.tensors.get("function_classifier.raveform.classifier.weight") != null;
+        const function = if (joint) "function_classifier.raveform.classifier" else "function_classifier.classifier";
+        ws[3] = try l.get("{s}.weight", .{function});
+        bs[3] = try l.get("{s}.bias", .{function});
+        var n: usize = 4;
+        if (l.ck.tensors.get("dataset_classifier.weight") != null) {
+            ws[4] = try l.get("dataset_classifier.weight", .{});
+            bs[4] = try l.get("dataset_classifier.bias", .{});
+            n = 5;
+        }
         f.head = .{
-            .w = try l.ctx.contiguous(try l.ctx.transpose(try l.ctx.concat(&ws, 0), &.{ 1, 0 })),
-            .b = try l.ctx.concat(&bs, 0),
+            .w = try l.ctx.contiguous(try l.ctx.transpose(try l.ctx.concat(ws[0..n], 0), &.{ 1, 0 })),
+            .b = try l.ctx.concat(bs[0..n], 0),
         };
+        f.outs = @intCast(mlx.dim(f.head.w, 1));
         return f;
     }
 };
@@ -586,4 +668,23 @@ test "madmom's log filterbank: 81 bands" {
         for (0..n_bins) |i| s += fb.data[i * fb.bands + b];
         try std.testing.expect(s > 0.5 and s <= 1.0001);
     }
+}
+
+test "sections: labels named alike count as one" {
+    const gpa = std.testing.allocator;
+    // Two frames a section, no change: one section. Per frame the two intros
+    // each 0.35, drop 0.3: as one, intro wins.
+    const n = club_outputs;
+    var l: [3 * n]f32 = @splat(-20);
+    for (0..3) |i| {
+        l[i * n + 2] = -200;
+        l[i * n + 3 + 2] = @log(@as(f32, 0.35));
+        l[i * n + 3 + 4] = @log(@as(f32, 0.35));
+        l[i * n + 3 + 10] = @log(@as(f32, 0.3));
+    }
+    const s = try sections(gpa, &l, &club_labels);
+    defer gpa.free(s);
+    try std.testing.expectEqual(@as(usize, 1), s.len);
+    try std.testing.expectEqualStrings("intro", s[0].label);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.7), s[0].p, 1e-3);
 }
