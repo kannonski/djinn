@@ -23,6 +23,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/torch.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/safetensors.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/maest.zig"), .target = target }) })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/allin1.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/onnx.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet.zig"), .target = target, .imports = &.{.{ .name = "djinn", .module = djinn }} }) })).step);
 
@@ -104,6 +105,17 @@ pub fn build(b: *std.Build) void {
         styles_mod.linkSystemLibrary("mlxc", .{});
         const styles = b.addExecutable(.{ .name = "djinn-styles", .root_module = styles_mod });
         b.step("styles", "Build djinn-styles, MAEST music styles on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(styles, .{}).step);
+        const sections_mod = b.createModule(.{
+            .root_source_file = b.path("zig/stems/sections.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{ .name = "djinn", .module = fast }},
+            .link_libc = true,
+        });
+        sections_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
+        sections_mod.linkSystemLibrary("mlxc", .{});
+        const sections = b.addExecutable(.{ .name = "djinn-sections", .root_module = sections_mod });
+        b.step("sections", "Build djinn-sections, All-In-One song sections on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(sections, .{}).step);
         const moods_mod = b.createModule(.{
             .root_source_file = b.path("zig/stems/moods.zig"),
             .target = target,
@@ -198,7 +210,15 @@ const bundled_files = [_][]const u8{
     "maest-519l/model.safetensors",
     "maest-519l/config.json",
     "effnet/discogs-effnet-bsdynamic-1.onnx",
-} ++ effnet_heads;
+} ++ effnet_heads ++ allin1_folds;
+
+/// As zig/stems/allin1.zig names them.
+const allin1_folds = [_][]const u8{
+    "allin1/harmonix-fold0-0vra4ys2.pth", "allin1/harmonix-fold1-3ozjhtsj.pth",
+    "allin1/harmonix-fold2-gmgo0nsy.pth", "allin1/harmonix-fold3-i92b7m8p.pth",
+    "allin1/harmonix-fold4-1bql5qo0.pth", "allin1/harmonix-fold5-x4z5zeef.pth",
+    "allin1/harmonix-fold6-x7t226rq.pth", "allin1/harmonix-fold7-qwwskhg6.pth",
+};
 
 const effnet_heads = blk: {
     const heads = [_][]const u8{ "voice_instrumental", "timbre", "danceability", "mood_happy", "mood_sad", "mood_aggressive", "mood_relaxed", "mood_party" };

@@ -72,6 +72,10 @@ extern fn mlx_fft_rfft(r: *Array, a: Array, n: c_int, axis: c_int, norm: c_int, 
 extern fn mlx_fft_irfft(r: *Array, a: Array, n: c_int, axis: c_int, norm: c_int, s: Stream) c_int;
 extern fn mlx_matmul(r: *Array, a: Array, b: Array, s: Stream) c_int;
 extern fn mlx_maximum(r: *Array, a: Array, b: Array, s: Stream) c_int;
+extern fn mlx_minimum(r: *Array, a: Array, b: Array, s: Stream) c_int;
+extern fn mlx_exp(r: *Array, a: Array, s: Stream) c_int;
+extern fn mlx_max_axes(r: *Array, a: Array, axes: [*]const c_int, n: usize, keepdims: bool, s: Stream) c_int;
+extern fn mlx_sum_axes(r: *Array, a: Array, axes: [*]const c_int, n: usize, keepdims: bool, s: Stream) c_int;
 extern fn mlx_softmax_axis(r: *Array, a: Array, axis: c_int, precise: bool, s: Stream) c_int;
 extern fn mlx_sqrt(r: *Array, a: Array, s: Stream) c_int;
 extern fn mlx_log1p(r: *Array, a: Array, s: Stream) c_int;
@@ -366,6 +370,18 @@ pub const Ctx = struct {
     }
     pub fn maximum(ctx: *Ctx, a: Array, b: Array) Error!Array {
         return ctx.op(mlx_maximum, .{ a, b });
+    }
+    pub fn minimum(ctx: *Ctx, a: Array, b: Array) Error!Array {
+        return ctx.op(mlx_minimum, .{ a, b });
+    }
+    pub fn exp(ctx: *Ctx, a: Array) Error!Array {
+        return ctx.op(mlx_exp, .{a});
+    }
+    pub fn max(ctx: *Ctx, a: Array, axes: []const c_int) Error!Array {
+        return ctx.op(mlx_max_axes, .{ a, axes.ptr, axes.len, false });
+    }
+    pub fn sum(ctx: *Ctx, a: Array, axes: []const c_int) Error!Array {
+        return ctx.op(mlx_sum_axes, .{ a, axes.ptr, axes.len, false });
     }
     pub fn softmax(ctx: *Ctx, a: Array, axis: c_int) Error!Array {
         return ctx.op(mlx_softmax_axis, .{ a, axis, true });

@@ -4,6 +4,7 @@
 //!   GET  /ws            WebSocket: commands in, state out at 30 Hz
 //!   POST /upload/:deck  multipart file → decode, analyse, load
 //!   GET  /track/:deck   the loaded track's analysis, waveform included
+//!   GET  /sections/:deck  its sections (allin1), once found
 //!   GET  /stems/:deck   each stem's waveform, once the stems are all in
 //!   GET  /api/status    one state message
 //!   GET  /api/devices   output devices and the open one
@@ -31,6 +32,7 @@ const stemcache = @import("stemcache.zig");
 const Stream = @import("stemstream.zig").Stream;
 const streamload = @import("streamload.zig");
 const beatcache = @import("beatcache.zig");
+const sectioncache = @import("sectioncache.zig");
 const Library = @import("library.zig").Library;
 const lib_none = @import("library.zig").none;
 const Lists = @import("lists.zig").Lists;
@@ -80,12 +82,25 @@ pub const Server = struct {
     tracks_shown: [2]std.atomic.Value(u32) = @splat(.init(0)),
     deck_locks: [2]Io.Mutex = @splat(.init),
     lists: ?*Lists = null,
+    sections: ?sectioncache.Cache = null,
+    /// Each deck's track's sections, as far as known. Under `engine.lock`.
+    secs: [2]Secs = @splat(.{}),
+    /// djinn-sections is running.
+    finding: std.atomic.Value(bool) = .init(false),
+
+    const Secs = struct {
+        /// The track looked at; 0 for none.
+        id: u64 = 0,
+        state: enum { waiting, finding, ready, failed } = .waiting,
+        list: []sectioncache.Section = &.{},
+    };
 
     const Kept = struct { id: u64, saved: djinn.marks.Saved };
     pub const StemsConfig = struct { path: []const u8, tool: []const []const u8 };
     pub const BeatsConfig = StemsConfig;
+    pub const SectionsConfig = struct { path: []const u8, stems_path: []const u8, tool: []const []const u8 };
 
-    pub fn init(gpa: Allocator, io: Io, engine: *Engine, out: *output.Output, marks_path: ?[]const u8, stems: ?StemsConfig, beats: ?BeatsConfig) !Server {
+    pub fn init(gpa: Allocator, io: Io, engine: *Engine, out: *output.Output, marks_path: ?[]const u8, stems: ?StemsConfig, beats: ?BeatsConfig, sections: ?SectionsConfig) !Server {
         var h = std.hash.Wyhash.init(0);
         for (assets) |a| h.update(a.data);
         var build: [16]u8 = undefined;
@@ -106,6 +121,13 @@ pub const Server = struct {
             log.warn("analysis beats only: {s}: {t}", .{ c.path, err });
             break :blk null;
         } else null;
+        // Found from the stems: none without them.
+        const section_cache: ?sectioncache.Cache = if (sections) |c| if (cache == null) null else if (Io.Dir.cwd().createDirPathOpen(io, c.path, .{})) |dir|
+            .{ .dir = dir, .path = c.path, .stems_path = c.stems_path, .tool = c.tool }
+        else |err| blk: {
+            log.warn("no sections: {s}: {t}", .{ c.path, err });
+            break :blk null;
+        } else null;
         return .{
             .gpa = gpa,
             .io = io,
@@ -116,6 +138,7 @@ pub const Server = struct {
             .marks_dir = marks_dir,
             .stems = cache,
             .beats = beat_cache,
+            .sections = section_cache,
         };
     }
 
@@ -126,6 +149,8 @@ pub const Server = struct {
         if (s.marks_dir) |d| d.close(s.io);
         if (s.stems) |c| c.dir.close(s.io);
         if (s.beats) |c| c.dir.close(s.io);
+        if (s.sections) |c| c.dir.close(s.io);
+        for (s.secs) |x| s.gpa.free(x.list);
         s.gpa.free(s.index_html);
     }
 
@@ -186,6 +211,7 @@ pub const Server = struct {
         if (post and eql(path, "/api/lists")) return s.listsChange(req);
         if (get and std.mem.startsWith(u8, path, "/track/")) return s.track(req, deckOf(path["/track/".len..]) orelse return badDeck(req));
         if (get and std.mem.startsWith(u8, path, "/stems/")) return s.stemWave(req, deckOf(path["/stems/".len..]) orelse return badDeck(req));
+        if (get and std.mem.startsWith(u8, path, "/sections/")) return s.sectionList(req, deckOf(path["/sections/".len..]) orelse return badDeck(req));
         if (post and std.mem.startsWith(u8, path, "/upload/")) return s.upload(req, deckOf(path["/upload/".len..]) orelse return badDeck(req));
         if (get or req.head.method == .HEAD) return s.file(req, if (path.len <= 1) "index.html" else path[1..]);
         return text(req, .method_not_allowed, "method not allowed");
@@ -221,7 +247,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, load, plan, plan_cancel },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, jump, load, plan, plan_cancel },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -282,6 +308,9 @@ pub const Server = struct {
             .reloop => e.reloop(d),
             // value: beats bar 1 moves later, -1 or 1
             .bar => e.shiftBar(d, std.math.lossyCast(i8, c.value orelse return error.MissingValue)),
+            // at: the grid beat to go on from, at the deck's next bar (cued
+            // there if stopped); none drops the jump waiting
+            .jump => e.barJump(d, c.at),
             // value: -1 (low-pass closed) to 1 (high-pass open), 0 off
             .filter => deck.setFilter(c.value orelse return error.MissingValue),
             .stem => deck.setStem(c.stem orelse return error.MissingStem, c.value orelse return error.MissingValue),
@@ -464,6 +493,88 @@ pub const Server = struct {
         return if (st.id == id) @tagName(st.state) else "none";
     }
 
+    // Sections
+
+    /// Each deck's sections: kept ones at once, else found once its stems are
+    /// in, a track at a time.
+    fn findSections(s: *Server) void {
+        const c = if (s.sections) |*c| c else return;
+        for (0..2) |i| {
+            const d: u1 = @intCast(i);
+            const id = blk: {
+                s.engine.lock.lockUncancelable(s.io);
+                defer s.engine.lock.unlock(s.io);
+                const t = s.engine.loaded[d] orelse break :blk null;
+                if (t.id == 0 or !t.analysed.load(.acquire)) break :blk null;
+                if (s.secs[d].id == t.id and s.secs[d].state != .waiting) break :blk null;
+                break :blk t.id;
+            } orelse continue;
+            const fresh = blk: {
+                s.engine.lock.lockUncancelable(s.io);
+                defer s.engine.lock.unlock(s.io);
+                break :blk s.secs[d].id != id;
+            };
+            if (fresh) {
+                const kept = c.read(s.gpa, s.io, id) catch |err| blk: {
+                    log.warn("sections: {t}", .{err});
+                    break :blk null;
+                };
+                s.setSections(d, id, if (kept) |k| .{ .id = id, .state = .ready, .list = k } else .{ .id = id });
+                if (kept != null) continue;
+            }
+            if (!std.mem.eql(u8, s.stemsState(d, id), "ready") or s.finding.swap(true, .acquire)) continue;
+            s.setSections(d, id, .{ .id = id, .state = .finding });
+            s.tasks.concurrent(s.io, sectionsOf, .{ s, d, id }) catch {
+                s.finding.store(false, .release);
+                s.setSections(d, id, .{ .id = id, .state = .failed });
+            };
+        }
+    }
+
+    /// Deck `d`'s sections become `x` if it still holds track `id`; `x.list`
+    /// is the server's then, else freed.
+    fn setSections(s: *Server, d: u1, id: u64, x: Secs) void {
+        const placed = blk: {
+            s.engine.lock.lockUncancelable(s.io);
+            defer s.engine.lock.unlock(s.io);
+            const t = s.engine.loaded[d] orelse break :blk false;
+            if (t.id != id) break :blk false;
+            s.gpa.free(s.secs[d].list);
+            s.secs[d] = x;
+            break :blk true;
+        };
+        if (!placed) s.gpa.free(x.list);
+    }
+
+    fn sectionsOf(s: *Server, d: u1, id: u64) void {
+        defer s.finding.store(false, .release);
+        const c = &s.sections.?;
+        var rate: u32 = 0;
+        const mono = blk: {
+            s.engine.lock.lockUncancelable(s.io);
+            defer s.engine.lock.unlock(s.io);
+            const t = s.engine.loaded[d] orelse return;
+            if (t.id != id) return;
+            const m = s.gpa.alloc(f32, t.frames) catch return;
+            for (m, 0..) |*v, k| v.* = (t.samples[2 * k] + t.samples[2 * k + 1]) / 2;
+            rate = t.sample_rate;
+            break :blk m;
+        };
+        defer s.gpa.free(mono);
+        const t0 = Io.Timestamp.now(s.io, .awake);
+        const list = c.find(s.gpa, s.io, id, mono, rate) catch |err| {
+            log.warn("no sections: {t}", .{err});
+            for (0..2) |i| s.setSections(@intCast(i), id, .{ .id = id, .state = .failed });
+            return;
+        };
+        defer s.gpa.free(list);
+        log.info("sections in {d:.1} s", .{@as(f64, @floatFromInt(t0.untilNow(s.io, .awake).toNanoseconds())) / 1e9});
+        for (0..2) |i| {
+            const copy = s.gpa.dupe(sectioncache.Section, list) catch continue;
+            s.setSections(@intCast(i), id, .{ .id = id, .state = .ready, .list = copy });
+        }
+    }
+
     // Marks
 
     /// The engine frees the tracks the audio thread let go of only when sent
@@ -473,6 +584,7 @@ pub const Server = struct {
             s.io.sleep(.fromMilliseconds(250), .awake) catch return;
             s.engine.collect();
             s.followDecks();
+            s.findSections();
         }
     }
 
@@ -537,6 +649,8 @@ pub const Server = struct {
         fx: FxMsg,
         /// none, splitting, ready, failed or unavailable
         stems: []const u8,
+        /// none, waiting (for the stems), finding, ready or failed
+        sections: []const u8,
         stem_levels: struct { drums: f32, bass: f32, vocals: f32, other: f32 },
         loaded: bool,
         /// Changes with the track or its analysis.
@@ -556,6 +670,8 @@ pub const Server = struct {
         looping: bool,
         /// Beats bar 1 is moved later than the analysis' (modulo 12).
         bar_shift: u8,
+        /// The grid beat a jump waits for the next bar to go on from.
+        jump_to: ?f32,
     };
 
     const FxMsg = struct { echo: djinn.fx.Ctl, reverb: djinn.fx.Ctl, flanger: djinn.fx.Ctl, phaser: djinn.fx.Ctl, gate: djinn.fx.Ctl };
@@ -595,6 +711,7 @@ pub const Server = struct {
                 .filter = k.filter.load(.monotonic),
                 .fx = fxMsg(k),
                 .stems = if (t) |x| s.stemsState(@intCast(d), x.id) else "none",
+                .sections = if (t) |x| if (s.sections != null and s.secs[d].id == x.id) @tagName(s.secs[d].state) else "none" else "none",
                 .stem_levels = .{ .drums = k.stems[0].load(.monotonic), .bass = k.stems[1].load(.monotonic), .vocals = k.stems[2].load(.monotonic), .other = k.stems[3].load(.monotonic) },
                 .loaded = t != null,
                 .track = s.tracks_shown[d].load(.monotonic),
@@ -611,6 +728,7 @@ pub const Server = struct {
                 .loop_out_secs = markSecs(t, if (t) |x| &x.marks.loop_out else null),
                 .looping = if (t) |x| x.marks.looping.load(.monotonic) else false,
                 .bar_shift = if (t) |x| x.marks.bar_shift.load(.monotonic) else 0,
+                .jump_to = if (std.math.isNan(k.jump_to.load(.monotonic))) null else k.jump_to.load(.monotonic),
             };
             for (&m.hotcues_secs, 0..) |*h, j| h.* = markSecs(t, if (t) |x| &x.marks.hot[j] else null);
         }
@@ -899,6 +1017,20 @@ pub const Server = struct {
         try respondJson(req, body.written());
     }
 
+    fn sectionList(s: *Server, req: *Request, d: u1) !void {
+        var body: Io.Writer.Allocating = .init(s.gpa);
+        defer body.deinit();
+        {
+            s.engine.lock.lockUncancelable(s.io);
+            defer s.engine.lock.unlock(s.io);
+            const t = s.engine.loaded[d] orelse return text(req, .not_found, "no track loaded");
+            const x = s.secs[d];
+            if (x.id != t.id or x.state != .ready) return text(req, .not_found, "no sections yet");
+            try writeJson(&body.writer, x.list);
+        }
+        try respondJson(req, body.written());
+    }
+
     fn upload(s: *Server, req: *Request, d: u1) !void {
         const gen = s.ask(d);
         var boundary_buf: [80]u8 = undefined;
@@ -1140,6 +1272,7 @@ test writeJson {
 
 test {
     _ = stemcache;
+    _ = sectioncache;
     _ = streamload;
     _ = @import("stemstream.zig");
 }

@@ -12,6 +12,7 @@ const tools = .{
     .{ "beats", @import("stems/beats.zig") },
     .{ "styles", @import("stems/styles.zig") },
     .{ "moods", @import("stems/moods.zig") },
+    .{ "sections", @import("stems/sections.zig") },
 };
 
 extern fn djinn_mlx_metallib(path: [*:0]const u8) void;

@@ -155,6 +155,14 @@
     /* pitch column beside each deck's waveforms */
     .deck-body { display: grid; grid-template-columns: 1fr 58px; gap: .7rem; align-items: stretch; }
     .deck-main { min-width: 0; display: flex; flex-direction: column; gap: .7rem; }
+    .spads { display: flex; gap: .4rem; margin-top: .7rem; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x mandatory; }
+    .spads:empty { display: none; }
+    .spads::-webkit-scrollbar, .pchips::-webkit-scrollbar { display: none; }
+    .sp { flex: none; scroll-snap-align: start; width: 62px; min-height: 56px; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: .8rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+    .sp canvas, .pc canvas { width: 44px; height: 16px; display: block; pointer-events: none; }
+    .sp i, .pc i { font-style: normal; font-size: .66rem; font-weight: 650; line-height: 1.1; color: var(--dim); }
+    .sp.on { background: #ffb0201a; border: 1.5px solid var(--acc); }
+    .sp.wait { background: #ffb0201a; border: 1.5px dashed var(--acc); }
     .next { display: flex; gap: .4rem; margin-top: .7rem; overflow-x: auto; scrollbar-width: none; }
     .next:empty { display: none; }
     .next .nl { align-self: center; color: var(--dim); font-size: 1rem; }
@@ -361,11 +369,12 @@
     .plens:empty, .psep { display: none; }
     .pl { font-size: .8rem; font-weight: 650; }
     .pl.on { background: var(--ink); border-color: var(--ink); color: var(--bg); }
-    .pe { display: flex; align-items: center; gap: .4rem; }
+    .pe { display: flex; align-items: center; gap: .4rem; min-width: 0; }
     .pe[hidden], .pfaders[hidden] { display: none; }
     .pchips { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .4rem; }
     .pc { min-height: 56px; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: .8rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-    .pc canvas { width: 44px; height: 16px; display: block; pointer-events: none; }
+    .pchips.many { display: flex; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x mandatory; }
+    .pchips.many .pc { flex: none; width: 62px; scroll-snap-align: start; }
     .pc.on { background: #ffb0201a; border: 1.5px solid var(--acc); color: #ffc65c; }
     .pfaders { display: flex; gap: 1.2rem; min-height: 56px; align-items: flex-end; }
     .pfg { display: flex; align-items: flex-end; gap: .3rem; }
@@ -532,6 +541,7 @@
             <button class="keybtn" id="${d}KeyBtn" title="Key lock (master tempo)">KEY</button>
           </div>
         </div>
+        <div class="spads" id="${d}Pads"></div>
         <div class="next" id="${d}Next"></div>`;
     }
     $('panelA').innerHTML = deckPanel('a');
@@ -542,7 +552,7 @@
     // playheads on at each deck's rate between messages (a held record: 0).
     let S = null;                 // last server state
     let sAt = 0;                  // performance.now() when S arrived
-    const noWave = () => ({ track: null, bands: null, stems: null, stemsFor: null, beats: null, downs: null, gen: 0 });
+    const noWave = () => ({ track: null, bands: null, stems: null, stemsFor: null, sections: null, sectionsFor: null, beats: null, downs: null, gen: 0 });
     const wave = { a: noWave(), b: noWave() };
     const touching = new Set();   // controls the user is holding (don't overwrite)
     let dirty = true;
@@ -632,7 +642,15 @@
             if (j && wave[d].track === track) { wave[d].stems = envelopes(j, STEMS); wave[d].gen++; dirty = true; }
           });
         }
+        if (k.loaded && k.sections === 'ready' && wave[d].sectionsFor !== k.track) {
+          const track = k.track;
+          wave[d].sectionsFor = track;
+          fetch(`/sections/${d}`).then(r => r.ok ? r.json() : null).then(j => {
+            if (j && wave[d].track === track) { wave[d].sections = j; wave[d].gen++; dirty = true; }
+          });
+        }
         if (!k.loaded && wave[d].track !== null) wave[d] = { ...noWave(), gen: wave[d].gen + 1 };
+        padsState(d);
 
         if (!touching.has(`pitch${d}`)) pitchFaders[d].set(pitch01(k.pitch));
         $(`${d}KeyBtn`).classList.toggle('on', k.keylock);
@@ -821,6 +839,11 @@
       const img = k?.loaded && k.duration_secs > 0 ? overview(d, w, h, k.duration_secs) : null;
       if (!img) { drawIdle(ctx, w, h); return; }
       ctx.drawImage(img, 0, 0, w, h);
+      const secs = sectionsOf(d);
+      if (secs) {
+        ctx.fillStyle = '#ffffffb3';
+        for (const s of secs.slice(1)) ctx.fillRect(Math.round(secOf(d, barBeat(d, s.bar)) / k.duration_secs * w), h - 7, 1, 7);
+      }
       const x = pos(d) / k.duration_secs * w;
       ctx.fillStyle = '#0b0c0fa6';
       ctx.fillRect(0, 0, x, h);
@@ -1081,6 +1104,55 @@
       }
     }
 
+    // ═══ sections: pads to jump to, and where B comes in ═
+    // allin1's big changes only, each on its nearest bar; a name only where
+    // it is sure (pop names fit pop; electronic gets unsure ones).
+    const LABEL_INK = { intro: '#8fbcff', verse: '#c9a6ff', chorus: '#ffc65c', inst: '#5fe8b4', outro: '#8fbcff', break: '#ff8cb8', bridge: '#ff9b7a', solo: '#ffd98a' };
+    const SEC_BIG = 0.1, SEC_SURE = 0.6;
+    const secCache = { a: { key: '' }, b: { key: '' } };
+    function sectionsOf(d) {
+      const W = wave[d];
+      if (!W.sections || !gridOk(d)) return null;
+      const key = `${W.track}|${W.gen}|${S.decks[d].bar_shift}`;
+      if (secCache[d].key === key) return secCache[d].list;
+      const last = Math.floor(barsIn(d)), list = [{ bar: 1, name: '' }];
+      for (const s of W.sections) {
+        const sure = s.p >= SEC_SURE && LABEL_INK[s.label];
+        const bar = Math.round(barOf(d, beatAt(d, s.start)));
+        if (bar <= 1) { if (sure) list[0].name = s.label; continue; }
+        if (s.strength < SEC_BIG || bar > last || (s.label === 'end' && s.p >= SEC_SURE) || list.some((x) => x.bar === bar)) continue;
+        list.push({ bar, name: sure ? s.label : '' });
+      }
+      list.sort((x, y) => x.bar - y.bar);
+      secCache[d] = { key, list };
+      return list;
+    }
+    const secLabel = (s) => `<i${s.name ? ` style="color:${LABEL_INK[s.name]}"` : ''}>${s.name || 'bar'}</i>`;
+
+    // A deck's pads: drawn when its sections or looks change, lit as it plays.
+    const padsKey = { a: '', b: '' };
+    function padsState(d) {
+      const el = $(`${d}Pads`), k = S.decks[d];
+      const secs = k.loaded ? sectionsOf(d) : null;
+      const mode = secs ? shownMode(d) : '';
+      const key = secs ? `${secCache[d].key}|${mode}` : '';
+      if (padsKey[d] !== key) {
+        padsKey[d] = key;
+        el.innerHTML = secs ? secs.map((s) => `<button class="pbtn sp" data-bar="${s.bar}" aria-label="${s.name || 'section'} at bar ${s.bar}"><canvas></canvas>${secLabel(s)}${s.bar}</button>`).join('') : '';
+        for (const c of el.querySelectorAll('canvas')) drawChip(c, d, +c.parentElement.dataset.bar);
+      }
+      if (!secs) return;
+      const now = barNow(d), to = k.jump_to;
+      let cur = null;
+      for (const b of el.children) {
+        const bar = +b.dataset.bar;
+        const wait = to != null && Math.abs(barBeat(d, bar) - to) < 0.01;
+        b.classList.toggle('wait', wait);
+        if (bar <= now + 0.001) cur = b;
+      }
+      for (const b of el.children) b.classList.toggle('on', b === cur && !b.classList.contains('wait'));
+    }
+
     function drawChip(cv, d, bar) {
       const [ctx, w, h] = ctx2d(cv);
       ctx.clearRect(0, 0, w, h);
@@ -1151,9 +1223,13 @@
       $('pEntry').hidden = running; $('pFaders').hidden = !running;
       $('pInTag').textContent = to.toUpperCase();
       if (!running) {
-        const bars = P?.inOk ? entryChips(to) : [];
+        // B's sections, to come in on, while long enough to; else its phrase changes
+        const last = P?.inOk ? Math.floor(barsIn(to)) : 0;
+        const secs = P?.inOk ? sectionsOf(to)?.filter((s) => s.bar === 1 || s.bar + 16 <= last + 1) : null;
+        const chips = secs || (P?.inOk ? entryChips(to).map((bar) => ({ bar })) : []);
         const mode = shownMode(to);
-        const fresh = setHtml('pChips', bars.map((b) => `<button class="pbtn pc${b === PL.entry ? ' on' : ''}" data-e="${b}" aria-pressed="${b === PL.entry}" aria-label="${to.toUpperCase()} comes in on bar ${b}"><canvas></canvas>${b}</button>`).join('') + `<!--${mode}${wave[to].gen}-->`);
+        $('pChips').classList.toggle('many', !!secs && chips.length > 5);
+        const fresh = setHtml('pChips', chips.map((s) => `<button class="pbtn pc${s.bar === PL.entry ? ' on' : ''}" data-e="${s.bar}" aria-pressed="${s.bar === PL.entry}" aria-label="${to.toUpperCase()} comes in on ${s.name ? s.name + ', ' : ''}bar ${s.bar}"><canvas></canvas>${secs ? secLabel(s) : ''}${s.bar}</button>`).join('') + `<!--${mode}${wave[to].gen}-->`);
         if (fresh) for (const c of $('pChips').querySelectorAll('canvas')) drawChip(c, to, +c.parentElement.dataset.e);
       } else {
         const ctl = (inc) => (P.kind === 'blend' ? ['gain', 'low'] : P.kind === 'stems' ? ['drums', 'bass', 'other', 'vocals'] : P.kind === 'echo' && !inc ? ['gain', 'echo'] : ['gain']);
@@ -1334,6 +1410,12 @@
         send({ type: 'seek', deck: d, secs: clamp((e.clientX - r.left) / r.width, 0, 1) * k.duration_secs });
       };
       $(`${d}Ovr`).addEventListener('pointerdown', (e) => seekFrom(e, e.currentTarget));
+      // a pad: on the next bar while playing (again: not), cued there if stopped
+      $(`${d}Pads`).onclick = (e) => {
+        const b = e.target.closest('button');
+        if (!b || !gridOk(d)) return;
+        send(b.classList.contains('wait') ? { type: 'jump', deck: d } : { type: 'jump', deck: d, at: barBeat(d, +b.dataset.bar) });
+      };
       // drag the zoom view = jog through the track
       let jogT0 = null;
       const zoom = $(`${d}Zoom`);

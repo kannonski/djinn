@@ -156,7 +156,9 @@ pub fn run(init: std.process.Init, bundled: bool) !void {
     const stems: ?Server.StemsConfig = if (stems_path) |p| .{ .path = p, .tool = try tool(init, bundled, "stems") } else null;
     const beats: ?Server.BeatsConfig = if (beats_path) |p| .{ .path = p, .tool = try tool(init, bundled, "beats") } else null;
 
-    var server = try Server.init(gpa, io, &engine, out, marks_path, stems, beats);
+    const sections: ?Server.SectionsConfig = if (kept) |k| if (stems_path) |p| .{ .path = try std.fs.path.join(arena, &.{ k, "sections" }), .stems_path = p, .tool = try tool(init, bundled, "sections") } else null else null;
+
+    var server = try Server.init(gpa, io, &engine, out, marks_path, stems, beats, sections);
     defer server.deinit();
 
     var library: ?*Library = null;
