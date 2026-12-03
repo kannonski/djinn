@@ -120,10 +120,9 @@
     .ovr { height: 34px; border-radius: 6px; background: var(--well); cursor: pointer; }
     .times { display: flex; justify-content: space-between; font-size: .7rem; color: var(--dim); font-variant-numeric: tabular-nums; padding: .1rem .15rem 0; }
 
-    .transport { display: flex; align-items: center; gap: .8rem; margin-top: .15rem; }
     button.play {
       appearance: none; border: none; cursor: pointer;
-      width: 62px; height: 62px; border-radius: 50%; flex-shrink: 0;
+      width: 62px; min-height: 56px; border-radius: 12px; flex-shrink: 0;
       display: grid; place-items: center; color: #fff;
       transition: transform .08s ease, filter .2s ease, box-shadow .2s ease;
       position: relative;
@@ -155,7 +154,8 @@
     /* pitch column beside each deck's waveforms */
     .deck-body { display: grid; grid-template-columns: 1fr 58px; gap: .7rem; align-items: stretch; }
     .deck-main { min-width: 0; display: flex; flex-direction: column; gap: .7rem; }
-    .spads { display: flex; gap: .4rem; margin-top: .7rem; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x mandatory; }
+    .prow { display: flex; gap: .4rem; margin-top: auto; }
+    .spads { display: flex; gap: .4rem; min-width: 0; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x mandatory; }
     .spads:empty { display: none; }
     .spads::-webkit-scrollbar, .pchips::-webkit-scrollbar { display: none; }
     .sp { flex: none; scroll-snap-align: start; width: 62px; min-height: 56px; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: .8rem; font-weight: 750; font-variant-numeric: tabular-nums; }
@@ -183,7 +183,7 @@
     .pitch-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: .3rem; }
     /* fader takes the space LEFT OVER after the label + KEY button (height:100%
        here would push them out of the panel and make them unclickable) */
-    .pitch-col .vfader { flex: 1 1 auto; height: auto; min-height: 110px; }
+    .pitch-col .vfader { flex: 1 1 auto; height: auto; min-height: 72px; }
     .pitch-col .flabel, .pitch-col .keybtn { flex-shrink: 0; }
     .keybtn {
       appearance: none; cursor: pointer; border: 1px solid #ffffff22; background: transparent;
@@ -413,9 +413,7 @@
     @media (min-width: 940px) {
       body { height: 100dvh; padding: .7rem; gap: .7rem; }
       .board { flex: 1 1 0; min-height: 0; gap: .7rem; grid-template-rows: auto auto minmax(200px, 1fr); align-items: stretch; }
-      .pitch-col .vfader { min-height: 72px; }
       .keybtn { min-height: 32px; padding: .35rem .2rem; }
-      button.play { width: 52px; height: 52px; }
       .board > .lib { min-height: 0; overflow: hidden; grid-template-rows: minmax(0, 1fr); }
       .lib-main { min-height: 0; }
       .lib-list { flex: 1 1 0; height: auto; min-height: 0; }
@@ -531,8 +529,9 @@
               <canvas class="ovr" id="${d}Ovr"></canvas>
               <div class="times"><span id="${d}Pos">0:00</span><span id="${d}Dur">0:00</span></div>
             </div>
-            <div class="transport">
+            <div class="prow">
               <button class="play" id="${d}Play" disabled>${ICON_PLAY}</button>
+              <div class="spads" id="${d}Pads"></div>
             </div>
           </div>
           <div class="pitch-col">
@@ -541,7 +540,6 @@
             <button class="keybtn" id="${d}KeyBtn" title="Key lock (master tempo)">KEY</button>
           </div>
         </div>
-        <div class="spads" id="${d}Pads"></div>
         <div class="next" id="${d}Next"></div>`;
     }
     $('panelA').innerHTML = deckPanel('a');
