@@ -206,7 +206,9 @@ pub fn run(init: std.process.Init, bundled: bool) !void {
     var host_buf: [std.posix.HOST_NAME_MAX]u8 = undefined;
     const host = std.posix.gethostname(&host_buf) catch "localhost";
     // macOS and Avahi answer for <hostname>.local on the LAN.
-    std.log.info("control plane: http://{s}{s}:{d}", .{ host, if (std.mem.findScalar(u8, host, '.') == null) ".local" else "", port });
+    server.address = try std.fmt.allocPrint(init.arena.allocator(), "http://{s}{s}:{d}", .{ host, if (std.mem.findScalar(u8, host, '.') == null) ".local" else "", port });
+    if (rane) server.controller = @import("rane.zig").name;
+    std.log.info("control plane: {s}", .{server.address});
     try server.serve(try .parse("0.0.0.0", port));
 }
 

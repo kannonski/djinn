@@ -2,7 +2,8 @@
   import { DECKS } from '../lib/protocol';
   import { JY } from '../lib/journey.svelte';
   import { ui } from '../lib/ui.svelte';
-  import Header from './Header.svelte';
+  import ViewBar from './ViewBar.svelte';
+  import Settings from './Settings.svelte';
   import Zoom from './Zoom.svelte';
   import PlanPanel from './PlanPanel.svelte';
   import Deck from './Deck.svelte';
@@ -11,9 +12,9 @@
   import Journey from './Journey.svelte';
 </script>
 
-<Header />
 <div class="board" class:planning={ui.view === 'plan'}>
   <section class="panel waves" style="grid-area:w">
+    <ViewBar />
     {#each DECKS as d}<Zoom {d} />{/each}
   </section>
   <PlanPanel />
@@ -23,4 +24,5 @@
     {#if JY.on}<Journey />{:else}<LibList />{/if}
   </section>
 </div>
+<Settings />
 <div id="toast" style:display={ui.toast ? 'block' : 'none'}>{ui.toast}</div>

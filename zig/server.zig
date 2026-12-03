@@ -72,6 +72,10 @@ pub const Server = struct {
     beats: ?beatcache.Cache = null,
     /// What a controller browses, if any.
     library: ?*Library = null,
+    /// Where phones on the LAN reach the page.
+    address: []const u8 = "",
+    /// The controller djinn drives, if any.
+    controller: ?[]const u8 = null,
     /// The library track each deck holds, if it holds one.
     lib_ids: [2]std.atomic.Value(u32) = @splat(.init(lib_none)),
     /// What the library knows of the track streaming onto each deck, shown
@@ -206,6 +210,7 @@ pub const Server = struct {
         };
         if (get and eql(path, "/api/status")) return s.status(req);
         if (get and eql(path, "/api/devices")) return s.devices(req);
+        if (get and eql(path, "/api/settings")) return s.settings(req);
         if (post and eql(path, "/api/device")) return s.setDevice(req);
         if (get and eql(path, "/api/library")) return s.libraryWindow(req, target[path.len..]);
         if (post and eql(path, "/api/library")) return s.libraryPick(req, target[path.len..]);
@@ -1036,7 +1041,7 @@ pub const Server = struct {
         if (i >= lib.len()) return text(req, .bad_request, "no such track");
         const n = std.fmt.parseInt(usize, queryParam(query, "n") orelse "5", 10) catch return text(req, .bad_request, "n?");
         var course: Library.Course = .{};
-        inline for (.{ "energy", "tempo", "key", "style", "fresh", "era", "from", "vocals", "tone", "dance", "mood" }) |name| if (queryParam(query, name)) |v| {
+        inline for (.{ "go", "key", "vocals", "fresh" }) |name| if (queryParam(query, name)) |v| {
             @field(course, name) = std.meta.stringToEnum(@TypeOf(@field(course, name)), v) orelse return text(req, .bad_request, name ++ "?");
         };
         var played: std.ArrayList(u32) = .empty;
@@ -1239,6 +1244,17 @@ pub const Server = struct {
         var body: Io.Writer.Allocating = .init(s.gpa);
         defer body.deinit();
         try writeJson(&body.writer, .{ .devices = l.names.items, .current = s.out.deviceName(&name_buf) });
+        try respondJson(req, body.written());
+    }
+
+    fn settings(s: *Server, req: *Request) !void {
+        var body: Io.Writer.Allocating = .init(s.gpa);
+        defer body.deinit();
+        try writeJson(&body.writer, .{
+            .library = if (s.library) |l| l.root else null,
+            .address = s.address,
+            .controller = s.controller,
+        });
         try respondJson(req, body.written());
     }
 

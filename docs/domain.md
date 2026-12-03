@@ -29,7 +29,7 @@ A **plan** says what gets mixed and how (`plan` in the engine and on the WebSock
 **Plan** is also the name of the view where a plan is made. The other view is **Live**.
 
 - **Picks**: tracks suggested to follow the one playing, either because they sound like it or because they follow the journey. In Live, a pick's section strip sits under the playing deck, and a tap on it chooses track B and B's section.
-- **Journey**: a course set by the DJ that steers the picks.
+- **Journey**: where the DJ wants the night to go next (Hold, Lift, Peak, Ease, Switch), steering the picks.
 - **Arm**: hands the plan to the engine, which loads B if it has to and starts the mix by itself at A's section.
 - **Now**: starts the mix on the next bar.
 - **× (cancel)**: drops a plan that is armed or running.

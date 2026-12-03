@@ -285,27 +285,32 @@ decks}` and makes that view the one the browse knobs walk;
 
 "⇢ Journey" at the top of the tree swaps the list for the tracks to go to
 next: the track playing on the left (or, with none playing, a loaded one or
-the selected row), its picks fanned out on the right, and a course bar on top
-that steers them: energy and tempo up, the same or down; key a Camelot
-neighbour, one step up or any; style the same, a close other one ("drift") or
-a far one ("jump"); fresh (never in a history) or known; era older, the same
-(within 3 years) or newer; the same artist or label; vocal or instrumental;
-tone darker, the same or brighter; danceability up, the same or down; a mood
-(happy, sad, hard, chill, party); 5, 8 or 12 picks. Tapping the selected one
-of a group without "any" frees it. Clicking a pick goes
-on from it, the way so far as a trail above (click back along it); A/B or a
-drag loads one. Under each deck, the sounds-like row gives way to the plan:
-the tracks picked on the trail after the deck's, tapped onto the other deck.
-The course and the mode are remembered by the browser.
+the selected row), its picks fanned out on the right, and above them where
+the night goes: Hold, Lift (the energy a notch or two up, the tempo a little),
+Peak (towards the library's most energetic), Ease (down) or Switch (another
+style); then the key (any, or a Camelot neighbour), vocals (any,
+instrumental, vocal) and freshness (any, never in a history, played before).
+Clicking a pick goes on from it, the way so far as a trail beside them (click
+back along it); A/B or a drag loads one. Under each deck, the sounds-like row
+gives way to the plan: the tracks picked on the trail after the deck's,
+tapped onto the other deck. The choices and the mode are remembered by the
+browser.
 
 Picks are within 8% of the tempo (half and double time too), never on a deck,
-in tonight's history or already on the trail. Those that keep to all of the
-course come first, then those missing one part of it, and so on, shown faded
-with what they miss ("≠ key"); among them, those that sound most like the
-track (as sounds-like), each next one paying for how much it sounds like one
+in tonight's history or already on the trail. Each is scored on what DJs
+weigh going from one track to the next, fitted on the real transitions below
+(a conditional logit over the tracks within 8%): how much it sounds like the
+track (7.5 × the sounds-like cosine), its tempo (−14 × how far off), its style
+(+0.55 shared, −0.65 another); the same energy and a compatible key weigh
+next to nothing there. On top, the intent pushes the energy (in −1..1: kept
+within half a standard deviation for Hold, up or down by 0.4 for Lift and
+Ease, the library's top for Peak, never the other way), aims the tempo 2% up
+or down, costs 1 when it goes more than 2% the other way; Switch halves the
+sound and turns the style round. A compatible key, vocals or freshness asked
+for add or take up to 1. Each next pick pays for how much it sounds like one
 already picked, so five takes of one record never fill a column. Another
 version of the same song (same artist, same title before brackets) sinks, and
-the same artist twice running a little, unless asked for.
+the same artist twice running a little.
 
 Energy is the DJ-mix study's index: the mean of the z-scores, over the
 library, of tempo (folded into 80-160), onset strength, kick drive (rises
@@ -337,20 +342,23 @@ the real next track ranked among all 2,763 tracks of the mixes:
 | tempo within 8% and a compatible key, closest tempo first (djay's Match) | 2.7% | 3.5% | 702 |
 | sound alone | 5.7% | 10.8% | 200 |
 | sound, tempo within 8%, compatible key first | 3.7% | 6.7% | 483 |
-| `/api/journey`, no course | 5.2% | 9.6% | |
-| `/api/journey`, energy, tempo, key, style kept | 3.1% | 5.8% | |
+| learned weights, the tracks within 8% (cross-validated by mix) | 5.6% | 11.1% | |
+| `/api/journey`, Hold | 5.6% | 10.2% | |
+| `/api/journey`, Hold, key mix | 3.9% | 7.2% | |
+| `/api/journey`, Lift / Peak / Ease | 3.9-4.0% | 6.4-7.5% | |
+| `/api/journey`, Switch | 0.9% | 2.0% | |
 
 These DJs (house and disco, 1988-2020) hardly mix in key: 26% of their next
 tracks are in a compatible key, against 21% by chance; 87% are within 8% of
 the tempo and 58% within 3%; 47% share the top style. So the key stays a
-choice on the course, and sound is what the picks rest on. Squeezed to 64
+choice, "any" at first, and sound is what the picks rest on. Squeezed to 64
 dimensions (principal components) in int8 with one scale for all, the
 embeddings pick as well (5.7%, 10.2%, median 203): 64 bytes a track instead
 of 4,608.
 
-`GET /api/journey?i=ID[&n=5][&energy=up|keep|down][&tempo=…][&key=mix|up][&style=stay|drift|jump][&fresh=new|known][&era=up|keep|down][&from=artist|label][&vocals=vocal|inst][&tone=…][&dance=…][&mood=happy|sad|aggressive|relaxed|party][&not=ID,…]`
+`GET /api/journey?i=ID[&n=5][&go=hold|lift|peak|ease|switch][&key=any|mix][&vocals=vocal|inst][&fresh=new|known][&not=ID,…]`
 answers `{root, picks}`, each a row `[id, name, bpm, camelot, energy 1-10 (0
-unknown), style, [missed], title, artist, year, label, vocal (null unknown),
+unknown), style, title, artist, year, label, vocal (null unknown),
 "dark"/"bright"/"", mood or ""]`; journal line `M id voice bright dance happy
 sad aggressive relaxed party`.
 

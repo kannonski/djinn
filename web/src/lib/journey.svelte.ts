@@ -3,29 +3,32 @@
 import type { JourneyJson, JourneyRow } from './protocol';
 import { S, onState } from './live.svelte';
 import { LIB, reference } from './library.svelte';
+import { ui } from './ui.svelte';
 import { shortName, store, stored } from './util';
 
-// [param, label, [value, face], free]: a free one taps off to "any".
-export const COURSE: [string, string, [string, string][], boolean][] = [
-  ['energy', 'Energy', [['up', '▲'], ['keep', '='], ['down', '▼']], true],
-  ['tempo', 'Tempo', [['up', '▲'], ['keep', '='], ['down', '▼']], true],
-  ['key', 'Key', [['mix', '≈'], ['up', '+1'], ['any', 'any']], false],
-  ['style', 'Style', [['stay', 'stay'], ['drift', 'drift'], ['jump', 'jump']], true],
-  ['fresh', 'Fresh', [['any', 'any'], ['new', 'new'], ['known', 'known']], false],
-  ['era', 'Era', [['down', 'older'], ['keep', 'same'], ['up', 'newer']], true],
-  ['from', 'From', [['any', 'any'], ['artist', 'artist'], ['label', 'label']], false],
-  ['vocals', 'Vocals', [['inst', 'inst'], ['vocal', 'vocal']], true],
-  ['tone', 'Tone', [['down', 'dark'], ['keep', 'same'], ['up', 'bright']], true],
-  ['dance', 'Dance', [['up', '▲'], ['keep', '='], ['down', '▼']], true],
-  ['mood', 'Mood', [['happy', 'happy'], ['sad', 'sad'], ['aggressive', 'hard'], ['relaxed', 'chill'], ['party', 'party']], true],
-  ['n', 'Picks', [['5', '5'], ['8', '8'], ['12', '12']], false],
+export type Go = 'hold' | 'lift' | 'peak' | 'ease' | 'switch';
+/** Where the night goes next: [intent, face, the energy's shape]. */
+export const GOS: [Go, string, string][] = [
+  ['hold', 'Hold', 'M4 17 L60 17'],
+  ['lift', 'Lift', 'M4 26 C 24 25, 40 14, 60 5'],
+  ['peak', 'Peak', 'M4 26 L22 22 L32 4 L42 22 L60 26'],
+  ['ease', 'Ease', 'M4 5 C 24 6, 40 17, 60 26'],
+  ['switch', 'Switch', 'M4 21 L26 21 L38 8 L60 8'],
 ];
-const COURSE0 = { energy: 'keep', tempo: 'keep', key: 'mix', style: 'stay', fresh: 'any', era: 'any', from: 'any', vocals: 'any', tone: 'any', dance: 'any', mood: 'any', n: '5' };
+/** What the next track should also be: [param, label, [value, face]]. */
+export const ALSO: [string, string, [string, string][]][] = [
+  ['key', 'Key', [['any', 'any'], ['mix', 'mix']]],
+  ['vocals', 'Vocals', [['any', 'any'], ['inst', 'inst'], ['vocal', 'vocal']]],
+  ['fresh', 'Fresh', [['any', 'any'], ['new', 'new'], ['known', 'played']]],
+];
+const COURSE0: Record<string, string> = { go: 'hold', key: 'any', vocals: 'any', fresh: 'any' };
+const ok = (c: Record<string, string>) =>
+  Object.fromEntries(Object.entries(c).filter(([p, v]) => (p === 'go' ? GOS.some((g) => g[0] === v) : ALSO.some(([q, , vs]) => q === p && vs.some((x) => x[0] === v)))));
 
 export const JY = $state({
   on: stored('djinn.mode', false, (s) => s === 'journey'),
   trail: [] as number[],
-  course: { ...COURSE0, ...stored<Record<string, string>>('djinn.course', {}) } as Record<string, string>,
+  course: { ...COURSE0, ...ok(stored<Record<string, string>>('djinn.go', {})) },
   data: null as JourneyJson | null,
   /** Each track met: its title, and its row. */
   names: {} as Record<number, string>,
@@ -35,7 +38,7 @@ let busy = false, again = false, key = '', gen = -1, fetchedAt = 0, playing: num
 
 /** A row's [artist, title]: its tags', else from "Artist - Title". */
 export function jyName(r: JourneyRow): [string, string] {
-  if (r[7]) return [r[8] || '', r[7]];
+  if (r[6]) return [r[7] || '', r[6]];
   const s = shortName(r[1]), k = s.indexOf(' - ');
   return k > 0 ? [s.slice(0, k), s.slice(k + 3)] : ['', s];
 }
@@ -46,9 +49,9 @@ export function jyShow(on: boolean) {
   if (on) jyState(true);
 }
 
-export function setCourse(p: string, v: string, free: boolean) {
-  JY.course[p] = free && JY.course[p] === v ? 'any' : v;
-  store('djinn.course', JSON.stringify(JY.course));
+export function setCourse(p: string, v: string) {
+  JY.course[p] = v;
+  store('djinn.go', JSON.stringify(JY.course));
   jyState();
 }
 
@@ -65,7 +68,7 @@ export function jyState(force = false) {
     const t = L.decks.find((x) => x != null) ?? LIB.cursor;
     if (t != null) JY.trail = [t];
   }
-  const k = JSON.stringify([JY.trail, JY.course, L.decks, L.lists]);
+  const k = JSON.stringify([JY.trail, JY.course, L.decks, L.lists, ui.wide]);
   if (force || k !== key || (L.gen !== gen && performance.now() - fetchedAt > 3000)) {
     key = k;
     gen = L.gen;
@@ -81,8 +84,8 @@ function jyFetch() {
   busy = true;
   again = false;
   fetchedAt = performance.now();
-  const c = Object.entries(JY.course).filter(([, v]) => v !== 'any').map(([p, v]) => `&${p}=${v}`).join('');
-  fetch(`/api/journey?i=${root}${c}&not=${JY.trail.slice(0, -1).join(',')}`)
+  const c = Object.entries(JY.course).map(([p, v]) => `&${p}=${v}`).join('');
+  fetch(`/api/journey?i=${root}${c}&n=${ui.wide ? 7 : 6}&not=${JY.trail.slice(0, -1).join(',')}`)
     .then((r) => (r.ok ? (r.json() as Promise<JourneyJson>) : null))
     .then((j) => {
       if (k !== key) return;

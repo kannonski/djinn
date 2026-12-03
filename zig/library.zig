@@ -1838,59 +1838,55 @@ pub const Library = struct {
 
     // ── journey ─────────────────────────────────────────
 
-    /// Where the DJ wants the next track to take the night, relative to the
-    /// one it follows; `any` leaves it free.
+    /// Where the DJ wants the night to go from the track playing, and what
+    /// the next one should also be.
     pub const Course = struct {
-        energy: Move = .any,
-        tempo: Move = .any,
+        go: Go = .hold,
         key: KeyMove = .any,
-        style: StyleMove = .any,
-        fresh: Fresh = .any,
-        /// `up`: newer, `down`: older, by the tags' years.
-        era: Move = .any,
-        from: From = .any,
         vocals: Vocals = .any,
-        /// `up`: brighter, `down`: darker.
-        tone: Move = .any,
-        dance: Move = .any,
-        /// Towards it, or well in it.
-        mood: Mood = .any,
+        fresh: Fresh = .any,
         /// Tracks played (in a history) before: for `fresh`.
         played: []const u32 = &.{},
     };
-    pub const Move = enum { any, up, keep, down };
-    /// `mix`: a Camelot neighbour; `up`: one step clockwise, same letter.
-    pub const KeyMove = enum { any, mix, up };
-    /// `drift`: another style that sounds close; `jump`: one that does not.
-    pub const StyleMove = enum { any, stay, drift, jump };
+    /// `peak`: towards the library's most energetic; `switch`: another style.
+    pub const Go = enum { hold, lift, peak, ease, @"switch" };
+    /// `mix`: a Camelot neighbour.
+    pub const KeyMove = enum { any, mix };
     pub const Fresh = enum { any, new, known };
-    /// The same artist, or label, as the track before.
-    pub const From = enum { any, artist, label };
     pub const Vocals = enum { any, vocal, inst };
-    pub const Mood = enum { any, happy, sad, aggressive, relaxed, party };
-    /// What a pick misses of the course, when nothing fits all of it.
-    const Miss = struct {
-        const energy: u16 = 1;
-        const tempo: u16 = 2;
-        const key: u16 = 4;
-        const style: u16 = 8;
-        const fresh: u16 = 16;
-        const era: u16 = 32;
-        const from: u16 = 64;
-        const vocals: u16 = 128;
-        const tone: u16 = 256;
-        const dance: u16 = 512;
-        const mood: u16 = 1024;
-        const names = [_][]const u8{ "energy", "tempo", "key", "style", "fresh", "era", "from", "vocals", "tone", "dance", "mood" };
+
+    /// What DJs weigh going from one track to the next, in logits, fitted on
+    /// 2,021 transitions of 151 real mixes (README, Journey): sound most,
+    /// then style and tempo; the same energy and a compatible key next to
+    /// nothing.
+    const learned = struct {
+        const sound: f32 = 7.5;
+        const tempo: f32 = -14;
+        const shared: f32 = 0.55;
+        const other: f32 = -0.65;
     };
+    /// On top, how hard an intent pushes the energy, the tempo it aims at
+    /// (a fraction off) and the energy (standard deviations from the
+    /// track's).
+    const Aim = struct { energy: f32, off: f32, de: f32 };
+    fn aimOf(go: Go) Aim {
+        return switch (go) {
+            .hold => .{ .energy = 0.5, .off = 0, .de = 0 },
+            .lift => .{ .energy = 1.5, .off = 0.02, .de = 0.4 },
+            .peak => .{ .energy = 2, .off = 0.02, .de = 0 },
+            .ease => .{ .energy = 1.5, .off = -0.02, .de = -0.4 },
+            .@"switch" => .{ .energy = 0.3, .off = 0, .de = 0 },
+        };
+    }
 
     /// Up to `n` tracks to go to from `ref` on `course`: within 8% of its
-    /// tempo (half and double time too), not in `not`, those that keep to
-    /// all the course first, then those that sound most like `ref`, each
-    /// unlike the ones before it. JSON {"root": row, "picks": [row, …]}; a
-    /// row is [id, name, bpm, camelot, energy 1-10 (0: unknown), style,
-    /// [what of the course it misses], title, artist, year (0: unknown),
-    /// label, vocals (null: unknown), "dark"/"bright"/"", its mood or ""].
+    /// tempo (half and double time too), not in `not`, each scored on how
+    /// it sounds, its tempo, energy, style, key, vocals and freshness, as
+    /// much as the course makes each count, and each unlike the ones before
+    /// it. JSON {"root": row, "picks": [row, …]}; a row is [id, name, bpm,
+    /// camelot, energy 1-10 (0: unknown), style, title, artist, year (0:
+    /// unknown), label, vocals (null: unknown), "dark"/"bright"/"", its mood
+    /// or ""].
     pub fn journey(l: *Library, w: *Io.Writer, ref: u32, course: Course, not: []const u32, n: usize) !void {
         const io = l.io;
         const gpa = l.gpa;
@@ -1909,6 +1905,13 @@ pub const Library = struct {
         var played: std.AutoHashMapUnmanaged(u32, void) = .empty;
         defer played.deinit(gpa);
         for (course.played) |id| try played.put(gpa, id, {});
+        // The energies known, sorted: where a track stands among them.
+        var ranked: std.ArrayList(f32) = .empty;
+        defer ranked.deinit(gpa);
+        if (course.go == .peak) {
+            for (index) |x| if (!std.math.isNan(x)) try ranked.append(gpa, x);
+            std.mem.sort(f32, ranked.items, {}, std.sort.asc(f32));
+        }
 
         const lk = try gpa.create(Likeness);
         defer gpa.destroy(lk);
@@ -1925,6 +1928,7 @@ pub const Library = struct {
         }
         const map_n = if (likeable) l.emb_map.len / record else 0;
 
+        const aim = aimOf(course.go);
         var cands: std.ArrayList(Cand) = .empty;
         defer cands.deinit(gpa);
         const rbpm = t.items(.bpm)[ref];
@@ -1940,122 +1944,43 @@ pub const Library = struct {
             if (@abs(off) > 0.08) continue;
             const embedded = f & Flag.embedded != 0 and id < map_n;
             const sim: f32 = if (embedded) lk.of(l, id) else 0;
-            var c: Cand = .{ .id = id, .score = 0, .miss = 0, .embedded = embedded };
-            const de = index[id] - index[ref];
-            switch (course.tempo) {
-                .any => c.score -= 2 * @abs(off),
-                .keep => {
-                    c.score -= 3 * @abs(off);
-                    if (@abs(off) > 0.02) c.miss |= Miss.tempo;
-                },
-                .up => {
-                    c.score -= 3 * @abs(off - 0.03);
-                    if (off < 0.005) c.miss |= Miss.tempo;
-                },
-                .down => {
-                    c.score -= 3 * @abs(off + 0.03);
-                    if (off > -0.005) c.miss |= Miss.tempo;
-                },
-            }
-            steer(&c, course.energy, if (std.math.isNan(de)) null else de, Miss.energy);
-            steer(&c, course.tone, fz.change(t, ref, id, .bright), Miss.tone);
-            steer(&c, course.dance, fz.change(t, ref, id, .dance), Miss.dance);
-            const voice = t.items(.feels)[id][@intFromEnum(Feel.voice)];
-            switch (course.vocals) {
-                .any => {},
-                .vocal => if (voice == no_feel or voice < 125) {
-                    c.miss |= Miss.vocals;
-                },
-                .inst => if (voice == no_feel or voice >= 125) {
-                    c.miss |= Miss.vocals;
-                },
-            }
-            if (course.mood != .any) {
-                const feel: Feel = switch (course.mood) {
-                    .any => unreachable,
-                    inline else => |m| @field(Feel, @tagName(m)),
-                };
-                const zc = fz.z(t, id, feel);
-                const zr = fz.z(t, ref, feel);
-                if (zc == null or (zc.? < 0.5 and (zr == null or zc.? < zr.? + 0.5))) {
-                    c.miss |= Miss.mood;
-                } else c.score += 0.2 * zc.?;
-            }
-            const k = t.items(.key)[id];
-            switch (course.key) {
-                .any => {},
-                .mix => if (!keysMix(k, rkey)) {
-                    c.miss |= Miss.key;
-                },
-                .up => if (rkey >= 24 or k != (rkey + 2) % 24) {
-                    c.miss |= Miss.key;
-                },
-            }
+            // Each push in -1..1, 1 the best.
+            const energy: f32 = if (std.math.isNan(index[id]) or std.math.isNan(index[ref])) -0.3 else if (course.go == .peak) peak: {
+                const below = std.sort.lowerBound(f32, ranked.items, index[id], orderF32);
+                const top = @as(f32, @floatFromInt(below)) / @as(f32, @floatFromInt(@max(ranked.items.len, 1)));
+                // Not down from where the night is.
+                break :peak 2 * top - 1 - @as(f32, if (index[id] < index[ref]) 0.5 else 0);
+            } else move: {
+                const d = index[id] - index[ref];
+                // Lifting or easing, the energy has to go that way.
+                if (aim.de != 0 and d * std.math.sign(aim.de) < 0.1) break :move -1;
+                break :move std.math.clamp(1 - @abs(d - aim.de) / 0.6, -1, 1);
+            };
+            const shared = sharesStyle(t, ref, id);
             const other = otherStyle(t, ref, id);
-            const styled = sharesStyle(t, ref, id);
-            switch (course.style) {
-                .any => c.score += sim,
-                .stay => {
-                    c.score += sim;
-                    if (!styled) c.miss |= Miss.style;
-                },
-                .drift => {
-                    c.score += sim;
-                    if (!other) c.miss |= Miss.style;
-                },
-                .jump => {
-                    c.score -= 0.5 * sim;
-                    if (!other) c.miss |= Miss.style;
-                },
+            var score = learned.tempo * @abs(off - aim.off) + aim.energy * energy;
+            // Nor the tempo much the other way.
+            if (aim.off * off < 0 and @abs(off) > 0.02) score -= 1;
+            if (course.go == .@"switch") {
+                score += 0.5 * learned.sound * sim + @as(f32, if (other) 0.8 else if (shared) -0.8 else 0);
+            } else {
+                score += learned.sound * sim + @as(f32, if (shared) learned.shared else if (other) learned.other else 0);
+            }
+            if (course.key == .mix) score += @as(f32, if (keysMix(t.items(.key)[id], rkey)) 1 else -1);
+            const voice = t.items(.feels)[id][@intFromEnum(Feel.voice)];
+            if (course.vocals != .any) {
+                const v: f32 = if (voice == no_feel) -0.3 else std.math.clamp((@as(f32, @floatFromInt(voice)) - 125) / 125, -1, 1);
+                score += 0.9 * if (course.vocals == .vocal) v else -v;
             }
             switch (course.fresh) {
                 .any => {},
-                .new => if (played.contains(id)) {
-                    c.miss |= Miss.fresh;
-                },
-                .known => if (!played.contains(id)) {
-                    c.miss |= Miss.fresh;
-                },
+                .new => score += 0.9 * @as(f32, if (played.contains(id)) -1 else 0.3),
+                .known => score += 0.9 * @as(f32, if (played.contains(id)) 1 else -0.5),
             }
-            const ry = t.items(.year)[ref];
-            const cy = t.items(.year)[id];
-            const dy = @as(f32, @floatFromInt(cy)) - @as(f32, @floatFromInt(ry));
-            switch (course.era) {
-                .any => {},
-                .keep => if (ry == 0 or cy == 0 or @abs(dy) > 3) {
-                    c.miss |= Miss.era;
-                } else {
-                    c.score -= 0.02 * @abs(dy);
-                },
-                .up => if (ry == 0 or cy == 0 or dy < 3) {
-                    c.miss |= Miss.era;
-                } else {
-                    c.score -= 0.01 * @abs(dy - 8);
-                },
-                .down => if (ry == 0 or cy == 0 or dy > -3) {
-                    c.miss |= Miss.era;
-                } else {
-                    c.score -= 0.01 * @abs(dy + 8);
-                },
-            }
-            const same_artist = sameTag(t, ref, id, 1);
-            // Another version of the same song is not where a night goes.
-            if (sameSong(t, ref, id)) c.score -= 1;
-            switch (course.from) {
-                // Not the same artist twice running, unless asked.
-                .any => if (same_artist) {
-                    c.score -= 0.1;
-                },
-                .artist => if (!same_artist) {
-                    c.miss |= Miss.from;
-                },
-                .label => if (!sameTag(t, ref, id, 3)) {
-                    c.miss |= Miss.from;
-                },
-            }
-            // What keeps to more of the course comes first.
-            c.score -= 10 * @as(f32, @floatFromInt(@popCount(c.miss)));
-            try cands.append(gpa, c);
+            // Another version of the same song is not where a night goes,
+            // nor the same artist twice running.
+            if (sameSong(t, ref, id)) score -= 1 else if (sameTag(t, ref, id, 1)) score -= 0.1;
+            try cands.append(gpa, .{ .id = id, .score = score, .embedded = embedded });
         };
 
         std.mem.sort(Cand, cands.items, {}, Cand.better);
@@ -2064,36 +1989,17 @@ pub const Library = struct {
         try l.diverse(lk, likeable, cands.items[0..@min(cands.items.len, 64)], picks);
 
         try w.writeAll("{\"root\":");
-        try l.journeyRow(w, t, index, &fz, ref, 0);
+        try l.journeyRow(w, t, index, &fz, ref);
         try w.writeAll(",\"picks\":[");
         for (picks, 0..) |c, j| {
             if (j > 0) try w.writeByte(',');
-            try l.journeyRow(w, t, index, &fz, c.id, c.miss);
+            try l.journeyRow(w, t, index, &fz, c.id);
         }
         try w.writeAll("]}");
     }
 
-    /// `keep`: within half a standard deviation; `up` and `down`: by a third
-    /// of one at least, best by one. `d` null: unknown, so a miss.
-    fn steer(c: *Cand, m: Move, d: ?f32, bit: u16) void {
-        switch (m) {
-            .any => {},
-            .keep => if (d == null or @abs(d.?) > 0.5) {
-                c.miss |= bit;
-            } else {
-                c.score -= 0.3 * @abs(d.?);
-            },
-            .up => if (d == null or d.? < 0.3) {
-                c.miss |= bit;
-            } else {
-                c.score -= 0.2 * @abs(d.? - 1);
-            },
-            .down => if (d == null or d.? > -0.3) {
-                c.miss |= bit;
-            } else {
-                c.score -= 0.2 * @abs(d.? + 1);
-            },
-        }
+    fn orderF32(a: f32, b: f32) std.math.Order {
+        return std.math.order(a, b);
     }
 
     /// Each feel's mean and spread over the library, in logits: the models'
@@ -2108,10 +2014,6 @@ pub const Library = struct {
             const v = t.items(.feels)[id][i];
             if (v == no_feel or fz.k[i] == 0) return null;
             return (logit(v) - fz.mu[i]) * fz.k[i];
-        }
-
-        fn change(fz: *const FeelNorm, t: TrackSlice, from: u32, to: u32, f: Feel) ?f32 {
-            return (fz.z(t, to, f) orelse return null) - (fz.z(t, from, f) orelse return null);
         }
     };
 
@@ -2147,7 +2049,6 @@ pub const Library = struct {
     const Cand = struct {
         id: u32,
         score: f32,
-        miss: u16,
         embedded: bool,
 
         fn better(_: void, a: Cand, b: Cand) bool {
@@ -2177,7 +2078,7 @@ pub const Library = struct {
                 if (c.embedded) for (chosen[0..j]) |q| {
                     if (best[q].embedded) near = @max(near, dotUnits(&units[i], &units[q]));
                 };
-                const sc = c.score - 0.5 * near;
+                const sc = c.score - 0.5 * learned.sound * near;
                 if (sc > top) {
                     top = sc;
                     at = i;
@@ -2308,7 +2209,7 @@ pub const Library = struct {
         return @intCast(@min(10, 1 + below * 10 / n));
     }
 
-    fn journeyRow(l: *Library, w: *Io.Writer, t: TrackSlice, index: []const f32, fz: *const FeelNorm, id: u32, miss: u16) !void {
+    fn journeyRow(l: *Library, w: *Io.Writer, t: TrackSlice, index: []const f32, fz: *const FeelNorm, id: u32) !void {
         var js: std.json.Stringify = .{ .writer = w };
         try js.beginArray();
         try js.write(id);
@@ -2323,9 +2224,6 @@ pub const Library = struct {
             const at = std.mem.indexOf(u8, label, "---");
             try js.write(if (at) |x| label[x + 3 ..] else label);
         } else try js.write("");
-        try js.beginArray();
-        for (Miss.names, 0..) |what, b| if (miss & (@as(u16, 1) << @intCast(b)) != 0) try js.write(what);
-        try js.endArray();
         try js.write(tag(t, id, 0));
         try js.write(tag(t, id, 1));
         try js.write(t.items(.year)[id]);

@@ -3,10 +3,16 @@ import { moving, onState } from './live.svelte';
 import { store, stored } from './util';
 import type { Mode } from './wave';
 
+export const SECS = ['audio', 'ctrl', 'lib', 'look', 'phones'] as const;
+export type Sec = (typeof SECS)[number];
+
 export const ui = $state({
   view: stored<'live' | 'plan'>('djinn-view', 'live', (s) => (s === 'plan' ? 'plan' : 'live')),
   wave: stored<Mode>('djinn-wave', 'stems', (s) => (s === 'freq' ? 'freq' : 'stems')),
   toast: '',
+  /** The settings open, on this section. */
+  settings: false,
+  sec: stored<Sec>('djinn-sec', 'audio', (s) => (SECS.includes(s as Sec) ? (s as Sec) : 'audio')),
   /** The window is wide enough for the Mac layout. */
   wide: false,
 });
@@ -24,6 +30,11 @@ export function setWave(m: Mode) {
   ui.wave = m;
   store('djinn-wave', m);
   redraw();
+}
+
+export function setSec(s: Sec) {
+  ui.sec = s;
+  store('djinn-sec', s);
 }
 
 let toastTimer = 0;

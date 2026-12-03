@@ -29,7 +29,7 @@ const dupes = await page.evaluate(() => {
 dupes.length === 0 ? ok('no duplicate element IDs') : bad('no duplicate element IDs', dupes.join(','));
 
 // 3. websocket connected
-const conn = await page.textContent('#connTxt');
+const conn = await page.getAttribute('.vbar .vled', 'title');
 conn.startsWith('live') ? ok(`websocket live (${conn})`) : bad('websocket live', `status="${conn}"`);
 
 // 3. deck A shows the uploaded track
