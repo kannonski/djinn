@@ -127,6 +127,9 @@ pub const Library = struct {
         feels: [feels_n]u8 = @splat(no_feel),
         /// tags.audioHash, once `Flag.hashed`.
         hash: u64 = 0,
+        /// The hash of its audio as the decks find it (marks.trackId), which
+        /// names its files ahead; 0 until `Flag.beaten`, or if not found.
+        audio: u64 = 0,
     };
 
     /// djinn-moods' columns, in order.
@@ -516,13 +519,23 @@ pub const Library = struct {
         l.mark(id, Flag.analysed, &l.analysed);
     }
 
-    /// Beats found ahead for track `id`, and their bpm (0: the analysis' kept).
-    fn setBeaten(l: *Library, id: u32, bpm: f32) void {
+    /// Beats found ahead for track `id`, its audio's hash and their bpm (0:
+    /// the analysis' kept).
+    fn setBeaten(l: *Library, id: u32, bpm: f32, audio_id: u64) void {
         l.lock.lockSharedUncancelable(l.io);
         defer l.lock.unlockShared(l.io);
         if (id >= l.paths.items.len) return;
         if (bpm > 0) l.tracks.items(.bpm)[id] = bpm;
+        l.tracks.items(.audio)[id] = audio_id;
         l.mark(id, Flag.beaten, &l.beaten);
+    }
+
+    /// The hash of track `id`'s audio as the decks find it, once its beats
+    /// are found ahead; 0 before.
+    pub fn audio(l: *Library, id: u32) u64 {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        return if (id < l.paths.items.len) l.tracks.items(.audio)[id] else 0;
     }
 
     fn setSectioned(l: *Library, id: u32, stems: bool) void {
@@ -694,8 +707,9 @@ pub const Library = struct {
     //   G id year title artist album label  its tags (year 0: unknown)
     //   M id voice bright dance happy sad aggressive relaxed party
     //                          djinn-moods' probabilities (none: could not be)
-    //   B id bpm               djinn-beats' beats kept, and their bpm (0:
-    //                          the analysis' stands)
+    //   B id bpm hex           djinn-beats' beats kept, their bpm (0: the
+    //                          analysis' stands) and the hash of the audio
+    //                          they are kept under (-: none)
     //   C id [+|-]             djinn-sections' sections kept (+: and its
     //                          stems; -: could not be)
 
@@ -753,7 +767,10 @@ pub const Library = struct {
                 'B' => {
                     var f = std.mem.splitScalar(u8, rest, '\t');
                     const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
-                    l.setBeaten(id, std.fmt.parseFloat(f32, f.next() orelse "0") catch 0);
+                    const bpm = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
+                    // Kept before the hash was: found again, for it.
+                    const hex = f.next() orelse continue;
+                    l.setBeaten(id, bpm, std.fmt.parseInt(u64, hex, 16) catch 0);
                 },
                 'C' => {
                     var f = std.mem.splitScalar(u8, rest, '\t');
@@ -1306,8 +1323,9 @@ pub const Library = struct {
         switch (which) {
             .beats => {
                 const bpm = if (hex) |h| l.beatsBpm(dir, h) else 0;
-                l.setBeaten(id, bpm);
-                l.appendFmt("B\t{d}\t{d:.2}\n", .{ id, bpm });
+                const audio_id = if (hex) |h| std.fmt.parseInt(u64, h, 16) catch 0 else 0;
+                l.setBeaten(id, bpm, audio_id);
+                l.appendFmt("B\t{d}\t{d:.2}\t{s}\n", .{ id, bpm, hex orelse "-" });
             },
             .sections => {
                 l.setSectioned(id, hex == null or stems);
@@ -2750,6 +2768,8 @@ test "what is learnt survives a restart" {
     defer l.deinit();
     // Found ahead: the bpm djinn-beats' beats give, not the analysis'.
     try testing.expectEqual(@as(f32, 120), l.tracks.items(.bpm)[1]);
+    try testing.expectEqual(@as(u64, 0xab), l.audio(1));
+    try testing.expectEqual(@as(u64, 0), l.audio(0));
     try testing.expectEqual(@as(u32, 2), l.beaten.load(.monotonic));
     try testing.expectEqual(@as(u32, 2), l.sectioned.load(.monotonic));
     try testing.expect(l.flagsOf(1) & Library.Flag.stemmed != 0);

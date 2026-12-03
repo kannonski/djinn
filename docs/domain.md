@@ -1,0 +1,36 @@
+# djinn's domain
+
+The words djinn uses on screen and in code. The code name follows when it differs.
+
+## Music
+
+- **Track**: a piece of music in the library, with what djinn found in it ahead of time: beats, bars, sections, key, styles.
+- **Bar** and **bar 1**: bars are counted from bar 1. When djinn gets bar 1 wrong, the DJ moves it with the beat counter (`bar_one`, `bar_shift`).
+- **Phrase**: 8 bars counted from bar 1.
+- **Section**: a stretch of a track that starts on a bar, such as an intro, a drop or a breakdown. Its name is shown only when djinn is sure of it.
+
+## Decks
+
+- **Deck**: A or B. Each plays one track.
+- **Load**: puts a track on a deck. Track B is cued at B's section.
+- **Jump**: moves a deck to a section. A playing deck lands there on its next bar.
+
+## Mixing
+
+To **mix** is to go from track A, which is playing, to track B.
+
+A **plan** says what gets mixed and how (`plan` in the engine and on the WebSocket). It has four parts:
+
+- **A's section**: where in A the mix starts (`at`, a bar of A).
+- **Track B**: what comes in.
+- **B's section**: where in B it comes in (`entry`, a bar of B).
+- **Transition**: the technique, which is cut, blend, echo out or stem swap, plus its length in bars (`kind`, `beats`).
+
+**Plan** is also the name of the view where a plan is made. The other view is **Live**.
+
+- **Picks**: tracks suggested to follow the one playing, either because they sound like it or because they follow the journey. In Live, a pick's section strip sits under the playing deck, and a tap on it chooses track B and B's section.
+- **Journey**: a course set by the DJ that steers the picks.
+- **Arm**: hands the plan to the engine, which loads B if it has to and starts the mix by itself at A's section.
+- **Now**: starts the mix on the next bar.
+- **× (cancel)**: drops a plan that is armed or running.
+- **Running**: the engine is mixing. Touching a control it moves takes that control over, and the rest carries on.

@@ -15,6 +15,9 @@
 //!   POST /api/library?i=ID[&deck=a|b]  → cursor to track ID, loaded onto the deck
 //!   GET  /api/library/alike?i=ID&bpm=&key=8A[&not=ID]  the tracks that sound most
 //!                       like ID and mix with it (Library.alike)
+//!   GET  /api/library/peek?i=ID[&wave=1]  track ID as a deck would find it, before
+//!                       it is loaded: its beats, bar 1s and sections, kept ahead; with
+//!                       wave, decoded and analysed for its waveform too
 //!   GET  /api/journey?i=ID[&n=5][&energy=up|keep|down][&tempo=…][&key=mix|up]
 //!                       [&style=stay|drift|jump][&fresh=new|known][&era=up|keep|down]
 //!                       [&from=artist|label][&vocals=vocal|inst][&tone=up|keep|down]
@@ -206,6 +209,7 @@ pub const Server = struct {
         if (get and eql(path, "/api/library")) return s.libraryWindow(req, target[path.len..]);
         if (post and eql(path, "/api/library")) return s.libraryPick(req, target[path.len..]);
         if (get and eql(path, "/api/library/alike")) return s.libraryAlike(req, target[path.len..]);
+        if (get and eql(path, "/api/library/peek")) return s.libraryPeek(req, target[path.len..]);
         if (get and eql(path, "/api/journey")) return s.journey(req, target[path.len..]);
         if (get and eql(path, "/api/lists")) return s.listsGet(req);
         if (post and eql(path, "/api/lists")) return s.listsChange(req);
@@ -987,6 +991,53 @@ pub const Server = struct {
         defer out.deinit();
         try lib.alike(&out.writer, i, bpm, key, not, 5);
         try respondJson(req, out.written());
+    }
+
+    fn libraryPeek(s: *Server, req: *Request, query: []const u8) !void {
+        const lib = s.library orelse return text(req, .not_found, "no library");
+        const i = std.fmt.parseInt(u32, queryParam(query, "i") orelse return text(req, .bad_request, "i?"), 10) catch return text(req, .bad_request, "i?");
+        if (i >= lib.len()) return text(req, .bad_request, "no such track");
+        const id = lib.audio(i);
+        if (id == 0) return text(req, .not_found, "not found ahead yet");
+        const beats = if (s.beats) |*c| c else return text(req, .not_found, "no beats");
+        const saved = if (s.marks_dir) |d| djinn.marks.load(s.gpa, s.io, d, id) else null;
+        const secs = if (s.sections) |*c| c.read(s.gpa, s.io, id) catch null else null;
+        defer if (secs) |x| s.gpa.free(x);
+        var body: Io.Writer.Allocating = .init(s.gpa);
+        defer body.deinit();
+        if (queryParam(query, "wave") != null) {
+            var decoded = djinn.decode.file(s.gpa, s.io, lib.path(i)) catch |err| return text(req, .unsupported_media_type, @errorName(err));
+            defer decoded.deinit(s.gpa);
+            var a = try djinn.track.analyse(s.gpa, s.io, decoded, id, beats.source(), null);
+            defer a.deinit(s.gpa);
+            try writePeek(&body.writer, lib.name(i), &a.analysis, saved, secs);
+        } else {
+            var buf: [32]u8 = undefined;
+            const n = try djinn.netbeats.read(s.gpa, s.io, beats.dir, std.fmt.bufPrint(&buf, "{x:0>16}.beats", .{id}) catch unreachable) orelse
+                return text(req, .not_found, "no beats kept");
+            defer n.deinit(s.gpa);
+            if (n.beats.len < 2) return text(req, .not_found, "no beats kept");
+            // Till the last beat and one more: the audio's own end is not known undecoded.
+            const last = n.beats[n.beats.len - 1];
+            var a = djinn.track.unanalysed(44100, @floatCast(last + (last - n.beats[n.beats.len - 2])));
+            defer a.deinit(s.gpa);
+            try a.useBeats(s.gpa, n);
+            try writePeek(&body.writer, lib.name(i), &a, saved, secs);
+        }
+        try respondJson(req, body.written());
+    }
+
+    fn writePeek(w: *Io.Writer, name: []const u8, a: *const djinn.analysis.Analysis, saved: ?djinn.marks.Saved, secs: ?[]const sectioncache.Section) !void {
+        const m = saved orelse djinn.marks.Saved{};
+        try writeJson(w, .{
+            .name = name,
+            .duration_secs = a.duration_secs,
+            .bpm = a.bpm,
+            .bar_shift = m.bar_shift,
+            .bar_one = m.bar_one,
+            .analysis = a.*,
+            .sections = secs orelse &.{},
+        });
     }
 
     // Tracks

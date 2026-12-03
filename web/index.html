@@ -187,6 +187,46 @@
     .nx .lk { margin-left: auto; display: inline-flex; gap: 1px; }
     .nx .lk i { width: 3px; height: 8px; border-radius: 1px; background: #ffffff1f; }
     .nx .lk i.on { background: var(--ink); }
+    .next.rows { display: grid; gap: .4rem; overflow: visible; }
+    .nxr { display: grid; gap: .35rem; min-width: 0; padding: .45rem .55rem .55rem; background: var(--well); border: 1px solid var(--line); border-radius: 12px; }
+    .nxr.on { border-color: #ffb02066; }
+    .nxh { appearance: none; border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: pointer; display: flex; align-items: baseline; gap: .5rem; min-width: 0; text-align: left; }
+    .nxh .nn { flex: 1; min-width: 0; font-size: .82rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nxh .nb { font-size: .8rem; font-weight: 650; color: var(--dim); font-variant-numeric: tabular-nums; }
+    .nxh .nk { min-width: 2.1rem; padding: 0 .3rem; border-radius: 6px; background: var(--raised); color: var(--dim); font-size: .74rem; font-weight: 700; text-align: center; }
+    .nxh .ok { color: var(--cue); } .nxh .near { color: #facc15; }
+    .nxs { position: relative; height: 32px; }
+    .sb {
+      position: absolute; top: 0; bottom: 0; appearance: none; cursor: pointer; font: inherit; font-size: .7rem; font-weight: 700;
+      font-variant-numeric: tabular-nums; padding: 0 .3rem; border: 0; border-radius: 6px; text-align: left; white-space: nowrap; overflow: hidden;
+      color: var(--dim); background: #ffffff12; touch-action: manipulation;
+    }
+    .sb.wide { left: 0; width: 100%; }
+    .sb.on { outline: 2px solid var(--acc); outline-offset: -2px; }
+    .nxd { display: flex; align-items: center; gap: .55rem; padding: .45rem .45rem .45rem .6rem; background: var(--panel); border: 1px solid #ffb02066; border-radius: 14px; }
+    .nxd.armed { border-color: var(--acc); }
+    .nxdt { flex: 1; min-width: 0; display: grid; line-height: 1.3; }
+    .nxdt > b { font-size: .86rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nxdt span { font-size: .74rem; color: var(--dim); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nxdt span i { font-style: normal; font-weight: 650; } .nxdt span b { color: var(--ink); }
+    .nxld { min-height: 52px; padding: 0 .8rem; font-size: .8rem; font-weight: 650; }
+    .pbtn.nxpl { color: var(--acc); border-color: #ffb02066; }
+    .nxx { width: 52px; min-height: 52px; display: grid; place-items: center; padding: 0; }
+    .nxarm {
+      appearance: none; cursor: pointer; font: inherit; min-width: 92px; min-height: 52px; border: 0; border-radius: 12px;
+      background: var(--acc); color: var(--on-acc); font-size: 1rem; font-weight: 800; letter-spacing: .05em; display: grid; place-items: center;
+    }
+    .nxarm:disabled { opacity: .4; cursor: default; }
+    .nxarm.on { background: #ffb0201a; border: 2px solid var(--acc); color: #ffc65c; cursor: default; }
+    @media (max-width: 480px) {
+      .nxd { gap: .45rem; }
+      .nxld { padding: 0 .55rem; }
+      .nxarm { min-width: 74px; }
+    }
+    @media (min-width: 940px) {
+      .nxr { grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); align-items: center; gap: .7rem; padding: .3rem .4rem .3rem .6rem; }
+      .nxs { height: 28px; }
+    }
     .pitch-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: .3rem; }
     /* fader takes the space LEFT OVER after the label + KEY button (height:100%
        here would push them out of the panel and make them unclickable) */
@@ -356,6 +396,9 @@
     .pt .pn.empty { color: var(--dim); font-weight: 450; }
     .pt .pm { text-align: right; color: var(--dim); font-size: .72rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .pt .pm b { display: block; color: var(--ink); font-size: .9rem; font-weight: 650; }
+    .pt.peek .deck-tag { background: transparent; outline: 1.5px dashed #ffffff59; outline-offset: -1.5px; }
+    .pstep { color: var(--dim); font-size: .74rem; font-variant-numeric: tabular-nums; }
+    .pnx { width: 44px; padding: 0; font-size: 1.2rem; line-height: 1; }
     #lanes { display: block; width: 100%; height: 244px; touch-action: none; cursor: grab; }
     #lanes.fixed { cursor: default; }
     .plan-bar { display: flex; flex-direction: column; gap: .6rem; }
@@ -580,13 +623,13 @@
     // (the first back to the start too), else as analysed with bar 1 moved
     // `bar_shift` beats later.
     const lastAtOrBelow = (xs, v) => { let lo = 0, hi = xs.length; while (lo < hi) { const m = (lo + hi) >> 1; if (xs[m] <= v) lo = m + 1; else hi = m; } return lo - 1; };
-    const meterOf = (d) => S?.decks[d].meter || 4;
-    const onesOf = (d) => (S?.decks[d].bar_one || []).filter((x) => x !== null).sort((x, y) => x - y);
-    const barKey = (d) => `${S?.decks[d].bar_shift || 0}|${onesOf(d).join(',')}`;
+    const meterOf = (d) => S?.decks[d]?.meter || 4;
+    const onesOf = (d) => (S?.decks[d]?.bar_one || []).filter((x) => x !== null).sort((x, y) => x - y);
+    const barKey = (d) => `${S?.decks[d]?.bar_shift || 0}|${onesOf(d).join(',')}`;
     const DOWNS = { a: { key: '' }, b: { key: '' } };
     function downsOf(d) {
       const W = wave[d], key = `${W.track}|${W.gen}|${barKey(d)}`;
-      if (DOWNS[d].key === key) return DOWNS[d].list;
+      if (DOWNS[d]?.key === key) return DOWNS[d].list;
       const ones = onesOf(d), m = meterOf(d), n = W.beats?.length || 0;
       let list = [];
       if (!ones.length) list = (W.downs || []).map((k) => k + (S.decks[d].bar_shift || 0));
@@ -646,7 +689,7 @@
       ws = new WebSocket(`ws://${location.host}/ws`);
       ws.onopen = () => { $('conn').classList.add('on'); $('connTxt').textContent = 'live'; LIB.win = null; LIB.drawn = ''; TREE.gen = -1; for (const d of DECKS) likes[d].key = null; };
       ws.onclose = () => { $('conn').classList.remove('on'); $('connTxt').textContent = 'reconnecting'; setTimeout(connect, 1000); };
-      ws.onmessage = (e) => { S = JSON.parse(e.data); sAt = performance.now(); onState(); dirty = true; };
+      ws.onmessage = (e) => { S = JSON.parse(e.data); sAt = performance.now(); peekAttach(); onState(); dirty = true; };
     }
     const send = (o) => ws?.readyState === 1 && ws.send(JSON.stringify(o));
 
@@ -916,7 +959,7 @@
     const ODD = { a: { key: '' }, b: { key: '' } };
     function oddBars(d) {
       const W = wave[d], dn = downsOf(d), key = DOWNS[d].key;
-      if (ODD[d].key === key) return ODD[d].list;
+      if (ODD[d]?.key === key) return ODD[d].list;
       const m = meterOf(d), n = (W.beats?.length || 0) - 1, list = [];
       for (let j = 0; j + 1 < dn.length; j++) if (dn[j + 1] - dn[j] !== m && dn[j] >= 0 && dn[j + 1] <= n) list.push([secOf(d, dn[j]), secOf(d, dn[j + 1])]);
       ODD[d] = { key, list };
@@ -952,13 +995,15 @@
     const VIEW_BARS = 96;
     // at: the outgoing deck's bar it starts on, null for as late as the
     // track lets it play out; entry: the incoming deck's bar landing there.
-    const PL = { view: 'live', kind: 'blend', len: 32, at: null, entry: 1, out: 'a', inTrack: null, sent: '', sentAt: 0, follow: false, drag: null, chips: { key: '', bars: [] }, cache: null, html: new Map() };
+    // pick: the library track chosen to come in, not on the incoming deck yet
+    // (null: the deck's own); chosen: picked off the rows; pend: its load.
+    const PL = { view: 'live', kind: 'blend', len: 32, at: null, entry: 1, out: 'a', inTrack: null, pick: null, chosen: false, pend: null, sent: '', sentAt: 0, follow: false, drag: null, chips: { key: '', bars: [] }, cache: null, html: new Map() };
     try { PL.view = localStorage.getItem('djinn-view') === 'plan' ? 'plan' : 'live'; } catch {}
     const other = (d) => (d === 'a' ? 'b' : 'a');
     const phraseOf = (bar) => Math.floor((bar - 1) / 8) * 8 + 1;
     const ease3 = (b, lo, hi) => { if (hi <= lo) return b >= lo ? 1 : 0; const t = clamp((b - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t); };
     const bars4 = (beats) => (beats >= 4 ? 4 * Math.round(beats / 4) : Math.max(beats, 1));
-    const gridOk = (d) => !!(S?.decks[d].loaded && wave[d].beats?.length > 1 && downsOf(d).length > 1);
+    const gridOk = (d) => !!(S?.decks[d]?.loaded && wave[d].beats?.length > 1 && downsOf(d).length > 1);
     const wide = () => window.matchMedia('(min-width: 940px)').matches;
     // The ruler, then each lane with its sections' names under it, then what moves.
     const laneBox = (h) => { const R = 16, N = 18, G = 4, M = 16, lh = (h - R - M - 2 * N - G) / 2; return { lh, ya: R, yb: R + lh + N + G }; };
@@ -1055,7 +1100,9 @@
       }
       // The view: its first bar, still while the start is dragged.
       const v0 = PL.drag?.what === 'at' ? PL.drag.v0 : at - 32;
-      return { out, to, state: p ? p.state : 'plan', kind, len, at, entry: PL.entry, inOk: gridOk(to), v0 };
+      // What comes in: the pick, as a deck of its own until it loads.
+      const src = PL.pick != null ? peekDeck(PL.pick) : to;
+      return { out, to, src, peek: src !== to, state: p ? p.state : 'plan', kind, len, at, entry: PL.entry, inOk: gridOk(src), v0 };
     }
 
     // Where the incoming track's sound changes most, a phrase at a time:
@@ -1112,7 +1159,12 @@
         ctx.restore();
       };
       lane(P.out, false, v0, ya);
-      if (P.inOk) lane(P.to, true, P.entry + v0 - P.at, yb);
+      if (P.inOk) lane(P.src, true, P.entry + v0 - P.at, yb);
+      // not loaded yet
+      if (P.peek) {
+        ctx.strokeStyle = '#ffffff47'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.roundRect(0.5, yb + 0.5, w - 1, lh - 1, 6); ctx.stroke(); ctx.setLineDash([]);
+      }
       // each lane's sections under it, bright where the plan plays them
       ctx.font = '600 11px -apple-system, system-ui, sans-serif'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
       const names = (d, shift, top, live0, live1) => {
@@ -1140,7 +1192,7 @@
       };
       const aStop = P.kind === 'cut' || P.kind === 'echo' ? P.at : P.at + P.len;
       names(P.out, 0, ya + lh + 6, -Infinity, aStop);
-      if (P.inOk) names(P.to, P.at - P.entry, yb + lh + 6, P.at, Infinity);
+      if (P.inOk) names(P.src, P.at - P.entry, yb + lh + 6, P.at, Infinity);
       // the overlap
       const pre = P.kind === 'echo' ? 0.25 : 0;
       const ox = X(P.at - pre), ow = X(P.at + Math.max(P.len, 0.5)) - ox;
@@ -1203,7 +1255,7 @@
         ctx.beginPath(); ctx.roundRect(0, ya, w, lh, 6); ctx.roundRect(0, yb, w, lh, 6); ctx.fill();
         return;
       }
-      const key = JSON.stringify([w, h, window.devicePixelRatio, P, wave[P.out].gen, wave[P.to].gen, wave[P.out].track, wave[P.to].track, shownMode(P.out), shownMode(P.to), barKey(P.out), barKey(P.to), wave[P.out].sectionsFor, wave[P.to].sectionsFor, !!wave[P.out].sections, !!wave[P.to].sections]);
+      const key = JSON.stringify([w, h, window.devicePixelRatio, P, wave[P.out].gen, wave[P.src].gen, wave[P.out].track, wave[P.src].track, shownMode(P.out), shownMode(P.src), barKey(P.out), barKey(P.src), wave[P.out].sectionsFor, wave[P.src].sectionsFor, !!wave[P.out].sections, !!wave[P.src].sections]);
       if (PL.cache?.key !== key) PL.cache = { key, img: lanesImage(P, w, h) };
       ctx.drawImage(PL.cache.img, 0, 0, w, h);
       const x = (barNow(P.out) - P.v0) * w / VIEW_BARS;
@@ -1225,7 +1277,7 @@
       const W = wave[d];
       if (!W.sections || !gridOk(d)) return null;
       const key = `${W.track}|${W.gen}|${barKey(d)}`;
-      if (secCache[d].key === key) return secCache[d].list;
+      if (secCache[d]?.key === key) return secCache[d].list;
       const last = Math.floor(barsIn(d)), list = [{ bar: 1, name: '' }];
       for (const s of W.sections) {
         const sure = s.p >= SEC_SURE && LABEL_INK[s.label];
@@ -1281,6 +1333,7 @@
       if (p) {
         const to = p.to, out = other(to);
         const key = planKey(p.kind, to, p.entry, p.beats);
+        if (!PL.pend) PL.pick = null;
         if (key !== PL.sent && performance.now() - PL.sentAt > 400 && gridOk(out) && gridOk(to)) {
           PL.out = out; PL.kind = p.kind; PL.len = p.kind === 'cut' ? 0 : p.beats / 4;
           PL.entry = Math.round(barOf(to, p.entry));
@@ -1292,9 +1345,16 @@
       } else {
         PL.sent = ''; PL.follow = false;
         const pa = S.decks.a.playing, pb = S.decks.b.playing;
-        if (pa !== pb && (pa ? 'a' : 'b') !== PL.out) { PL.out = pa ? 'a' : 'b'; PL.at = null; PL.entry = 1; }
-        const t = S.decks[other(PL.out)].track;
-        if (t !== PL.inTrack) { PL.inTrack = t; PL.entry = 1; }
+        if (pa !== pb && (pa ? 'a' : 'b') !== PL.out) { PL.out = pa ? 'a' : 'b'; PL.at = null; PL.entry = 1; PL.pick = null; PL.chosen = false; PL.pend = null; }
+        const to = other(PL.out), t = S.decks[to].track, x = PL.pend;
+        if (x && (x.to !== to || performance.now() - x.t > 30000)) PL.pend = null;
+        else if (x) {
+          // The pick is on the deck, its grid in: it comes in where chosen.
+          if (S.library?.decks[DECKS.indexOf(to)] === x.id && gridOk(to) && wave[to].track === t) {
+            PL.pend = null; PL.inTrack = t; PL.pick = null; PL.entry = x.entry;
+            if (x.arm && planShown()) planSend(planShown().at);
+          }
+        } else if (t !== PL.inTrack) { PL.inTrack = t; PL.entry = 1; PL.pick = null; PL.chosen = false; }
       }
       planBar();
     }
@@ -1328,20 +1388,34 @@
           + (k.loaded ? `<span class="pm"><b>${right}</b>${k.bpm ? (k.bpm * (1 + k.pitch)).toFixed(0) : '–'} · ${k.camelot || '–'}</span>` : '') + '</div>';
       };
       const ko = S.decks[out], ki = S.decks[to];
-      setHtml('planTracks', row(out, mmss(-(ko.duration_secs - pos(out)))) + row(to, mmss(ki.duration_secs)));
+      // the incoming track or the pick, and the picks to step through
+      const inRow = () => {
+        const list = pickList(out), own = PL.pick == null, k = S.decks[P?.src ?? to];
+        const c = own ? null : nextOf(out).find((x) => x.id === PL.pick);
+        const name = own ? (ki.loaded ? bare(ki.name) : '') : (c?.name ?? k?.name ?? '…');
+        const bpm = own ? (ki.bpm ? ki.bpm * (1 + ki.pitch) : 0) : (c?.bpm ?? k?.bpm ?? 0);
+        const at = list.indexOf(PL.pick);
+        const steps = (!P || P.state === 'plan') && !PL.pend && list.length > 1 ? `<span class="pstep">${at >= 0 ? at + 1 : '–'}/${list.length}</span>` +
+          '<button class="pbtn pnx" data-step="-1" aria-label="Previous pick">‹</button><button class="pbtn pnx" data-step="1" aria-label="Next pick">›</button>' : '';
+        return `<div class="pt${own ? '' : ' peek'}"><span class="deck-tag">${to.toUpperCase()}</span><span class="pn${name ? '' : ' empty'}">${name ? esc(name) : 'load a track'}</span>` +
+          (name ? `<span class="pm">${steps ? '' : `<b>${k?.loaded ? mmss(k.duration_secs) : '…'}</b>`}${bpm ? Number(bpm).toFixed(0) : '–'} · ${(own ? ki.camelot : c?.camelot) || '–'}</span>` : '') + steps + '</div>';
+      };
+      if (PL.pick != null) peek(PL.pick, true);
+      setHtml('planTracks', row(out, mmss(-(ko.duration_secs - pos(out)))) + inRow());
       setHtml('pKinds', KINDS.map((k) => `<button class="pbtn pk${k.id === PL.kind ? ' on' : ''}" data-k="${k.id}" aria-pressed="${k.id === PL.kind}"${running ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${k.icon}"/></svg>${k.id}</button>`).join(''));
       setHtml('pLens', KINDS.find((k) => k.id === PL.kind).lens.map((v) => `<button class="pbtn pl${v === PL.len ? ' on' : ''}" data-l="${v}" aria-pressed="${v === PL.len}"${running ? ' disabled' : ''}>${v === 1 ? '1 bar' : v + ' bars'}</button>`).join(''));
       $('pEntry').hidden = running; $('pFaders').hidden = !running;
       $('pInTag').textContent = to.toUpperCase();
       if (!running) {
         // B's sections, to come in on, while long enough to; else its phrase changes
-        const last = P?.inOk ? Math.floor(barsIn(to)) : 0;
-        const secs = P?.inOk ? sectionsOf(to)?.filter((s) => s.bar === 1 || s.bar + 16 <= last + 1) : null;
-        const chips = secs || (P?.inOk ? entryChips(to).map((bar) => ({ bar })) : []);
-        const mode = shownMode(to);
+        const src = P?.src ?? to;
+        const last = P?.inOk ? Math.floor(barsIn(src)) : 0;
+        const secs = P?.inOk ? sectionsOf(src)?.filter((s) => s.bar === 1 || s.bar + 16 <= last + 1) : null;
+        const chips = secs || (P?.inOk ? entryChips(src).map((bar) => ({ bar })) : []);
+        const mode = shownMode(src);
         $('pChips').classList.toggle('many', !!secs && chips.length > 5);
-        const fresh = setHtml('pChips', chips.map((s) => `<button class="pbtn pc${s.bar === PL.entry ? ' on' : ''}" data-e="${s.bar}" aria-pressed="${s.bar === PL.entry}" aria-label="${to.toUpperCase()} comes in on ${s.name ? s.name + ', ' : ''}bar ${s.bar}"><canvas></canvas>${secs ? secLabel(s) : ''}${s.bar}</button>`).join('') + `<!--${mode}${wave[to].gen}-->`);
-        if (fresh) for (const c of $('pChips').querySelectorAll('canvas')) drawChip(c, to, +c.parentElement.dataset.e);
+        const fresh = setHtml('pChips', chips.map((s) => `<button class="pbtn pc${s.bar === PL.entry ? ' on' : ''}" data-e="${s.bar}" aria-pressed="${s.bar === PL.entry}" aria-label="${to.toUpperCase()} comes in on ${s.name ? s.name + ', ' : ''}bar ${s.bar}"><canvas></canvas>${secs ? secLabel(s) : ''}${s.bar}</button>`).join('') + `<!--${src}${mode}${wave[src].gen}-->`);
+        if (fresh) for (const c of $('pChips').querySelectorAll('canvas')) drawChip(c, src, +c.parentElement.dataset.e);
       } else {
         const ctl = (inc) => (P.kind === 'blend' ? ['gain', 'low'] : P.kind === 'stems' ? ['drums', 'bass', 'other', 'vocals'] : P.kind === 'echo' && !inc ? ['gain', 'echo'] : ['gain']);
         const val = (d, c) => { const k = S.decks[d]; return c === 'gain' ? k.gain : c === 'low' ? k.eq[0] : c === 'echo' ? +k.fx.echo.on : k.stem_levels[c]; };
@@ -1354,13 +1428,13 @@
       // arm, armed, running
       const arm = $('pArm');
       arm.className = 'parm' + (armed ? ' armed' : running ? ' running' : '');
-      arm.disabled = !P?.inOk && !armed && !running;
+      arm.disabled = (!P?.inOk || !!PL.pend) && !armed && !running;
       let big = 'ARM', small = '';
       if (P) {
         const left = P.at - barNow(out);
         const secs = (secOf(out, barBeat(out, P.at)) - pos(out)) / (1 + ko.pitch);
-        small = `in ${Math.max(0, Math.ceil(left))} bars · ${mmss(Math.max(0, secs))}`;
-        big = armed ? `bar ${P.at}` : `ARM · bar ${P.at}`;
+        small = (P.peek ? `loads ${to.toUpperCase()} · ` : '') + `in ${Math.max(0, Math.ceil(left))} bars · ${mmss(Math.max(0, secs))}`;
+        big = armed ? `bar ${P.at}` : PL.pend ? `loading ${to.toUpperCase()}` : `ARM · bar ${P.at}`;
         if (running) {
           const len = P.kind === 'cut' ? 1 : P.len, b = S.plan.beat / 4;
           big = `bar ${clamp(Math.floor(b) + 1, 1, len)} / ${len}`; small = '';
@@ -1369,7 +1443,7 @@
       }
       if (!running) $('pFill').style.width = '0';
       $('pArmB').textContent = big; $('pArmS').textContent = small;
-      $('pNow').disabled = running || !P?.inOk;
+      $('pNow').disabled = running || !P?.inOk || P.peek || !!PL.pend;
       $('pX').disabled = !S.plan;
     }
 
@@ -1391,7 +1465,14 @@
       PL.entry = v;
       planChanged();
     };
-    $('pArm').onclick = () => { const P = planShown(); if (P && P.state === 'plan') planSend(P.at); };
+    $('pArm').onclick = () => { const P = planShown(); if (P && P.state === 'plan' && !PL.pend) P.peek ? nextGo(true) : planSend(P.at); };
+    $('planTracks').onclick = (e) => {
+      const step = +e.target.closest('[data-step]')?.dataset.step, list = pickList(PL.out);
+      if (!step || list.length < 2) return;
+      const id = list[(Math.max(0, list.indexOf(PL.pick)) + step + list.length) % list.length];
+      PL.pick = id; PL.entry = 1; PL.chosen = true;
+      planChanged();
+    };
     $('pNow').onclick = () => planSend(null);
     $('pX').onclick = () => send({ type: 'plan_cancel' });
 
@@ -1430,7 +1511,9 @@
     };
     $('viewSeg').onclick = (e) => {
       const v = e.target.closest('button')?.dataset.v;
-      if (!v) return;
+      if (v) viewSet(v);
+    };
+    function viewSet(v) {
       PL.view = v;
       try { localStorage.setItem('djinn-view', v); } catch {}
       viewShow();
@@ -1438,7 +1521,7 @@
       if (S) planBar();
       dirty = true;
       libRender();
-    };
+    }
     viewShow();
 
     // ═══ vertical faders ═══════════════════════════════
@@ -1997,7 +2080,7 @@
     function nextState() {
       const L = S.library; if (!L) return;
       // In journey mode, the plan instead; back from it, asked again.
-      if (JY.on) { likes.plan = true; return DECKS.forEach(drawPlan); }
+      if (JY.on) { likes.plan = true; DECKS.forEach(drawPlan); return DECKS.forEach(nextShow); }
       if (likes.plan) { likes.plan = false; likes.a.key = likes.b.key = null; }
       DECKS.forEach((d, j) => {
         const k = S.decks[d], lk = likes[d], id = L.decks[j], other = L.decks[1 - j];
@@ -2012,18 +2095,19 @@
         fetch(`/api/library/alike?i=${id}&bpm=${tempo.toFixed(2)}&key=${k.camelot}${other != null ? '&not=' + other : ''}`)
           .then((r) => (r.ok ? r.json() : [])).then((p) => { lk.picks = p; drawNext(d); }).catch(() => {}).finally(() => (lk.busy = false));
       });
+      DECKS.forEach(nextShow);
     }
     // [id, name, bpm, camelot, likeness]
     function drawNext(d) {
-      const k = S.decks[d], el = $(`${d}Next`), o = DECKS.find((x) => x !== d), picks = likes[d].picks || [];
+      const k = S.decks[d], o = DECKS.find((x) => x !== d), picks = likes[d].picks || [];
       const tempo = k.bpm * (1 + k.pitch);
-      el.innerHTML = picks.length ? '<span class="nl">≈</span>' + picks.map(([id, name, bpm, camelot, s]) => {
+      likes[d].chips = picks.length ? '<span class="nl">≈</span>' + picks.map(([id, name, bpm, camelot, s]) => {
         const off = Math.abs(bpmOff(bpm, tempo)), bars = clamp(Math.floor(s * 10) - 1, 1, 5);
         return `<button class="nx" data-i="${id}" data-d="${o}" title="${esc(name)} → deck ${o.toUpperCase()}">` +
           `<span class="nn">${esc(shortName(name))}</span><span class="nm"><span class="${off <= 0.03 ? 'ok' : 'near'}">${bpm.toFixed(1)}</span>` +
           `<span class="ok">${camelot}</span><span class="lk">${'<i class="on"></i>'.repeat(bars)}${'<i></i>'.repeat(5 - bars)}</span></span></button>`;
       }).join('') : '';
-      el.plan = null;
+      nextShow(d);
     }
     // Journey mode: the tracks picked on the trail after the deck's, for
     // the other deck.
@@ -2031,7 +2115,7 @@
       const L = S.library, j = DECKS.indexOf(d), id = L.decks[j], o = DECKS[1 - j], k = S.decks[d];
       const at = id == null ? -1 : JY.trail.indexOf(id), plan = at >= 0 ? JY.trail.slice(at + 1, at + 6) : [];
       const tempo = k.loaded && k.bpm ? k.bpm * (1 + k.pitch) : 0;
-      const html = plan.length ? '<span class="nl w">next</span>' + plan.map((pid, n) => {
+      likes[d].trail = plan.length ? '<span class="nl w">next</span>' + plan.map((pid, n) => {
         const r = JY.rows[pid] || [], bpm = r[2], off = bpm && tempo ? Math.abs(bpmOff(bpm, tempo)) : null;
         const on = DECKS.filter((x, m) => L.decks[m] === pid).map((x) => `<span class="tag ${x}">${x.toUpperCase()}</span>`).join('');
         return `<button class="nx${n ? ' then' : ''}" data-i="${pid}" data-d="${o}" title="→ deck ${o.toUpperCase()}">` +
@@ -2039,9 +2123,154 @@
           (bpm ? `<span class="${!n && off != null ? (off <= 0.03 ? 'ok' : 'near') : ''}">${Number(bpm).toFixed(1)}</span>` : '') +
           `<span>${r[3] || ''}</span></span></button>`;
       }).join('') : '';
-      const el = $(`${d}Next`);
-      if (el.plan !== html) { el.innerHTML = html; el.plan = html; }
     }
+
+    // ═══ next: the track to come in and where, picked before it loads ═══
+    // Under the deck playing, the tracks lined up to follow it, each with its
+    // sections: one tapped is where that track comes in. Looked at unloaded,
+    // a library track is a deck of its own, 'p' + its id: its beats, bar 1s
+    // and sections as a deck will find them, kept ahead.
+    const PEEK = new Map();
+    const peekDeck = (id) => 'p' + id;
+    function peekAttach() {
+      if (S) for (const [id, x] of PEEK) if (x.k) S.decks[peekDeck(id)] = x.k;
+    }
+    // Track `id`, asked for once (again with its waveform, decoded for it, if `full`).
+    function peek(id, full, camelot) {
+      let x = PEEK.get(id);
+      if (!x) {
+        x = { k: null, busy: false, full: false, failed: -Infinity, camelot: camelot || '' };
+        PEEK.set(id, x);
+        wave[peekDeck(id)] = noWave();
+        peekTrim();
+      }
+      if (x.busy || (x.k && (x.full || !full)) || performance.now() - x.failed < 30000) return x;
+      x.busy = true;
+      fetch(`/api/library/peek?i=${id}${full ? '&wave=1' : ''}`).then((r) => (r.ok ? r.json() : null)).then((j) => {
+        if (!j || PEEK.get(id) !== x) { x.failed = performance.now(); return; }
+        const d = peekDeck(id), a = j.analysis;
+        wave[d] = { ...noWave(), track: d, gen: wave[d].gen + 1, beats: a.beats, downs: a.downbeats,
+          bands: a.bands?.low ? envelopes(a.bands, BANDS) : null, sections: j.sections.length ? j.sections : null, sectionsFor: d };
+        x.k = { loaded: true, playing: false, name: j.name, duration_secs: j.duration_secs, bpm: j.bpm, pitch: 0, camelot: x.camelot,
+          meter: a.meter || 4, bar_shift: j.bar_shift || 0, bar_one: [], track: d, position_secs: 0, rate: 0 };
+        // Kept in seconds; the decks count them in beats.
+        x.k.bar_one = j.bar_one.filter((t) => t != null).map((t) => Math.round(beatAt(d, t)));
+        x.full = full;
+        peekAttach();
+        DECKS.forEach(nextShow); planBar(); dirty = true;
+      }).catch(() => { x.failed = performance.now(); }).finally(() => { x.busy = false; });
+      return x;
+    }
+    // At most 40 looked at, the oldest out first unless in use.
+    function peekTrim() {
+      if (PEEK.size <= 40) return;
+      const keep = new Set([PL.pick, ...DECKS.flatMap((d) => nextOf(d).map((c) => c.id))]);
+      for (const id of PEEK.keys()) {
+        if (PEEK.size <= 40) break;
+        if (keep.has(id)) continue;
+        const d = peekDeck(id);
+        PEEK.delete(id); delete wave[d]; delete DOWNS[d]; delete secCache[d]; delete ODD[d];
+        if (S) delete S.decks[d];
+      }
+    }
+
+    // The tracks lined up to follow deck d's: on the journey's trail, else
+    // those that sound like it.
+    function nextOf(d) {
+      const id = S?.library?.decks[DECKS.indexOf(d)];
+      if (id == null) return [];
+      if (JY.on) {
+        const at = JY.trail.indexOf(id);
+        return (at >= 0 ? JY.trail.slice(at + 1, at + 6) : []).map((pid) => {
+          const r = JY.rows[pid] || [];
+          return { id: pid, name: JY.names[pid] || '…', bpm: r[2], camelot: r[3] };
+        });
+      }
+      return (likes[d].picks || []).map(([pid, name, bpm, camelot]) => ({ id: pid, name: shortName(name), bpm, camelot }));
+    }
+    // What can come in after deck `out`'s track, in order: the incoming deck's
+    // own (null), then the tracks lined up.
+    function pickList(out) {
+      const to = other(out), onTo = S.library?.decks[DECKS.indexOf(to)];
+      const ids = nextOf(out).map((c) => c.id).filter((id) => id !== onTo);
+      return S.decks[to].loaded ? [null, ...ids] : ids;
+    }
+
+    // Under the deck going out, while the other is free: rows; else the chips.
+    function nextShow(d) {
+      const el = $(`${d}Next`), rows = nextRows(d);
+      const html = rows ?? ((JY.on ? likes[d].trail : likes[d].chips) || '');
+      el.classList.toggle('rows', rows != null);
+      if (el.html !== html) { el.innerHTML = html; el.html = html; }
+    }
+
+    function nextRows(d) {
+      const o = other(d), k = S.decks[d], P = planShown();
+      if (d !== PL.out || !k.loaded || S.decks[o].playing || !P) return null;
+      const list = nextOf(d);
+      if (!list.length) return null;
+      const tempo = k.bpm * (1 + k.pitch), onO = S.library?.decks[DECKS.indexOf(o)];
+      const chosen = PL.chosen ? PL.pick ?? onO : null;
+      const el = $(`${d}Next`), w = el.querySelector('.nxs')?.clientWidth || el.clientWidth || 340;
+      const rows = list.map((c) => {
+        const pd = peekDeck(c.id), x = peek(c.id, false, c.camelot), mine = chosen === c.id;
+        const secs = x.k ? sectionsOf(pd) : null, last = secs ? Math.floor(barsIn(pd)) : 0;
+        const blocks = secs && last > 0 ? secs.map((sc, i) => {
+          const end = i + 1 < secs.length ? secs[i + 1].bar : last + 1;
+          const left = (sc.bar - 1) / last, width = Math.max(0, end - sc.bar) / last, px = width * w;
+          const ink = sc.name ? LABEL_INK[sc.name] : '';
+          const text = sc.name && px >= 62 ? `${sc.name} ${sc.bar}` : px >= 28 ? String(sc.bar) : '';
+          return `<button class="sb${mine && P.entry === sc.bar ? ' on' : ''}" data-bar="${sc.bar}" aria-label="${sc.name || 'section'} at bar ${sc.bar}" ` +
+            `style="left:${(left * 100).toFixed(2)}%;width:calc(${(width * 100).toFixed(2)}% - 2px)${ink ? `;color:${ink};background:${ink}2b` : ''}">${text}</button>`;
+        }).join('') : `<button class="sb wide${mine ? ' on' : ''}" data-bar="1" aria-label="from the start">${x.busy || x.failed < 0 ? '' : '1'}</button>`;
+        const off = c.bpm && tempo ? bpmOff(c.bpm, tempo) : null;
+        const bc = off == null ? '' : Math.abs(off) <= 0.03 ? 'ok' : Math.abs(off) <= 0.08 ? 'near' : '';
+        return `<div class="nxr${mine ? ' on' : ''}" data-i="${c.id}"><button class="nxh" data-bar="1">` +
+          `<span class="nn">${esc(c.name)}</span><span class="nb ${bc}">${c.bpm ? Number(c.bpm).toFixed(1) : '…'}</span>` +
+          `<span class="nk${keyMatch(c.camelot, k.camelot) ? ' ok' : ''}">${c.camelot || '–'}</span></button><div class="nxs">${blocks}</div></div>`;
+      }).join('');
+      return rows + nextDock(d, o, P, list);
+    }
+
+    // The pick and where it comes in; when and how belong to Plan.
+    function nextDock(d, o, P, list) {
+      const armed = S.plan?.state === 'armed' && S.plan.to === o;
+      if (!PL.chosen && !armed) return '';
+      const name = PL.pick != null ? list.find((c) => c.id === PL.pick)?.name ?? PEEK.get(PL.pick)?.k?.name ?? '…' : S.decks[o].loaded ? bare(S.decks[o].name) : '';
+      if (!name) return '';
+      const sec = P.inOk ? sectionsOf(P.src)?.find((x) => x.bar === P.entry) : null;
+      const how = P.kind === 'cut' ? 'cut' : `${P.kind} ${P.len}`;
+      return `<div class="nxd${armed ? ' armed' : ''}"><span class="deck-tag">${o.toUpperCase()}</span>` +
+        `<div class="nxdt"><b>${esc(name)}</b><span>${sec ? secLabel(sec) : '<i>bar</i>'} <b>${P.entry}</b>${armed ? ` · ${d.toUpperCase()} ${P.at} · ${how}` : ''}</span></div>` +
+        (armed ? `<button class="pbtn nxx" data-go="x" aria-label="Cancel the plan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><span class="nxarm on">ARMED</span>`
+          : (PL.pick != null ? `<button class="pbtn nxld" data-go="load"${PL.pend ? ' disabled' : ''}>${PL.pend ? '…' : 'load'}</button>` : '') +
+            (PL.view === 'plan' ? '' : `<button class="pbtn nxld nxpl" data-go="plan">Plan</button>`)) + '</div>';
+    }
+
+    // The pick onto the incoming deck, coming in where chosen; armed, if `arm`.
+    async function nextGo(arm) {
+      const P = planShown();
+      if (!P || PL.pend || P.state !== 'plan') return;
+      if (PL.pick == null) { if (arm && P.inOk) planSend(P.at); return; }
+      if (S.decks[P.to].playing) return toast(`${P.to.toUpperCase()} is playing`);
+      PL.pend = { id: PL.pick, to: P.to, entry: PL.entry, arm, t: performance.now() };
+      DECKS.forEach(nextShow); planBar();
+      const r = await fetch(`/api/library?i=${PL.pend.id}&deck=${P.to}`, { method: 'POST' });
+      if (!r.ok) { PL.pend = null; toast(await r.text()); }
+    }
+
+    for (const d of DECKS) $(`${d}Next`).addEventListener('click', (e) => {
+      const go = e.target.closest('[data-go]')?.dataset.go;
+      if (go) return go === 'x' ? send({ type: 'plan_cancel' }) : go === 'plan' ? viewSet('plan') : nextGo(false);
+      const b = e.target.closest('[data-bar]'), r = b?.closest('.nxr');
+      if (!r || PL.pend) return;
+      const id = +r.dataset.i, onO = S.library?.decks[DECKS.indexOf(other(d))];
+      // An armed plan takes another entry, not another track.
+      if (S.plan && id !== onO) return toast('× the plan first');
+      PL.pick = id === onO ? null : id; PL.entry = +b.dataset.bar; PL.chosen = true;
+      planChanged(); nextShow(d);
+    });
+
     document.addEventListener('click', async (e) => {
       const b = e.target.closest('.nx'); if (!b) return;
       const r = await fetch(`/api/library?i=${b.dataset.i}&deck=${b.dataset.d}`, { method: 'POST' });
