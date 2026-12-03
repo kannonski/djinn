@@ -115,30 +115,42 @@ pub const MelBank = struct {
     }
 };
 
-/// The log-mel frames of `mono` (16 kHz), frame-major: frameCount × 96.
-pub fn melFrames(gpa: Allocator, mono: []const f32) ![]f32 {
+/// The log-mel frames of `mono` (16 kHz), frame-major: frameCount × 96. With
+/// `max_patches` (0: all frames), only those its patches read; the rest zero.
+pub fn melFrames(gpa: Allocator, mono: []const f32, max_patches: usize) ![]f32 {
     var fft = try djinn.fft.Real.init(gpa, frame_size);
     defer fft.deinit(gpa);
     const bank = MelBank.init();
     var window: [frame_size]f32 = undefined;
     for (&window, 0..) |*w, i| w.* = @floatCast(0.5 - 0.5 * @cos(2 * std.math.pi * @as(f64, @floatFromInt(i)) / (frame_size - 1)));
     const n = frameCount(mono.len);
+    const starts: []const usize = if (max_patches == 0) &.{} else try patchStarts(gpa, n, max_patches);
+    defer gpa.free(starts);
     const out = try gpa.alloc(f32, n * n_mels);
     errdefer gpa.free(out);
+    if (max_patches != 0) @memset(out, 0);
     var frame: [frame_size]f32 = undefined;
     var power: [n_bins]f32 = undefined;
-    for (0..n) |k| {
-        const start = @as(isize, @intCast(k * hop)) - hop;
-        for (&frame, 0..) |*x, i| {
-            const at = start + @as(isize, @intCast(i));
-            x.* = if (at >= 0 and at < mono.len) mono[@intCast(at)] else 0;
+    var made: usize = 0;
+    var p: usize = 0;
+    while (true) : (p += 1) {
+        const from = if (max_patches == 0) 0 else if (p < starts.len) @max(starts[p], made) else break;
+        const to = if (max_patches == 0) n else starts[p] + patch_frames;
+        for (from..to) |k| {
+            const start = @as(isize, @intCast(k * hop)) - hop;
+            for (&frame, 0..) |*x, i| {
+                const at = start + @as(isize, @intCast(i));
+                x.* = if (at >= 0 and at < mono.len) mono[@intCast(at)] else 0;
+            }
+            fft.power(&frame, &window, &power);
+            for (out[k * n_mels ..][0..n_mels], 0..) |*o, i| {
+                var s: f32 = 0;
+                for (bank.first[i]..@as(usize, bank.last[i]) + 1) |j| s += power[j] * bank.w[i][j];
+                o.* = std.math.log10(1 + 10000 * s);
+            }
         }
-        fft.power(&frame, &window, &power);
-        for (out[k * n_mels ..][0..n_mels], 0..) |*o, i| {
-            var s: f32 = 0;
-            for (bank.first[i]..@as(usize, bank.last[i]) + 1) |j| s += power[j] * bank.w[i][j];
-            o.* = std.math.log10(1 + 10000 * s);
-        }
+        made = to;
+        if (max_patches == 0) break;
     }
     return out;
 }
@@ -252,8 +264,8 @@ pub const Dump = struct {
     }
 };
 
-/// Scores from `mel` (melFrames' output), at most `max_patches` patches
-/// (0: all), `batch` per forward pass.
+/// Scores from `mel` (melFrames' output for as many patches), at most
+/// `max_patches` patches (0: all), `batch` per forward pass.
 pub fn classify(m: *Model, gpa: Allocator, mel: []const f32, batch: usize, max_patches: usize, dump: ?*Dump) !Scores {
     const starts = try patchStarts(gpa, mel.len / n_mels, max_patches);
     defer gpa.free(starts);

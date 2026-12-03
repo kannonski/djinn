@@ -8,6 +8,7 @@ const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const effnet = @import("effnet.zig");
+const audio = @import("audio.zig");
 const store = @import("store.zig");
 const Io = std.Io;
 
@@ -72,19 +73,11 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     if (files.items.len == 0) return usageError();
-    const dir = weights orelse blk: {
-        if (store.embedded(weights_dir ++ "/" ++ effnet.net_file ++ ".onnx") != null) break :blk store.builtin ++ weights_dir;
-        const home = init.environ_map.get("HOME") orelse return usageError();
-        const p = try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home, weights_dir });
-        if (Io.Dir.cwd().access(io, try std.fmt.allocPrint(arena, "{s}/{s}.onnx", .{ p, effnet.net_file }), .{})) |_| break :blk p else |_| {}
-        std.debug.print("No EffNet-Discogs models found (Essentia's, 22 MB in all):\n", .{});
-        std.debug.print("  curl -fL --create-dirs -o ~/.cache/djinn/{s}/{s}.onnx {s}/feature-extractors/discogs-effnet/{s}.onnx\n", .{ weights_dir, effnet.net_file, models_url, effnet.net_file });
-        for (effnet.heads) |h| std.debug.print("  curl -fL -o ~/.cache/djinn/{s}/{s}-discogs-effnet-1.onnx {s}/classification-heads/{s}/{s}-discogs-effnet-1.onnx\n", .{ weights_dir, h.file, models_url, h.file, h.file });
-        std.debug.print("  (and each .json beside its .onnx)\n", .{});
-        return error.NoWeights;
-    };
+    const dir = try weightsDir(init, arena, weights);
 
     mlx.init();
+    // As fast (beats 9% slower), a third of the memory or less.
+    mlx.limitCache(4 << 30);
     const model = effnet.Model.load(gpa, io, dir) catch |err| {
         std.debug.print("loading {s}: {t}: {s}\n", .{ dir, err, mlx.lastError() });
         return err;
@@ -95,12 +88,12 @@ pub fn main(init: std.process.Init) !void {
     defer dump.deinit(gpa);
     for (files.items) |file| {
         const t0 = Io.Timestamp.now(io, .awake);
-        const mono = decodeMono(gpa, io, file, effnet.sample_rate) catch |err| {
+        const mono = audio.file(gpa, io, file, effnet.sample_rate) catch |err| {
             std.debug.print("{s}: {t}\n", .{ file, err });
             continue;
         };
         defer gpa.free(mono);
-        const mel = try effnet.melFrames(gpa, mono);
+        const mel = try effnet.melFrames(gpa, mono, max_patches);
         defer gpa.free(mel);
         dump.clear();
         const s = effnet.classify(model, gpa, mel, batch, max_patches, if (dump_dir != null) &dump else null) catch |err| {
@@ -146,30 +139,18 @@ fn writeDump(gpa: std.mem.Allocator, io: Io, dir: []const u8, base: []const u8, 
     try fw.interface.flush();
 }
 
-/// Decodes `path` to mono (the channels' mean) at `rate`.
-fn decodeMono(gpa: std.mem.Allocator, io: Io, path: []const u8, rate: u32) ![]f32 {
-    const d = try djinn.decode.file(gpa, io, path);
-    defer gpa.free(d.samples);
-    const n = d.samples.len / d.channels;
-    const mono = try gpa.alloc(f32, n);
-    for (mono, 0..) |*m, k| {
-        var s: f32 = 0;
-        for (d.samples[k * d.channels ..][0..d.channels]) |x| s += x;
-        m.* = s / @as(f32, @floatFromInt(d.channels));
-    }
-    if (d.sample_rate == rate) return mono;
-    defer gpa.free(mono);
-    const st = try gpa.alloc(f32, 2 * n);
-    defer gpa.free(st);
-    for (mono, 0..) |m, k| {
-        st[2 * k] = m;
-        st[2 * k + 1] = m;
-    }
-    const r = try djinn.resample.resampleStereo(gpa, io, st, d.sample_rate, rate);
-    defer gpa.free(r);
-    const out = try gpa.alloc(f32, r.len / 2);
-    for (out, 0..) |*o, k| o.* = r[2 * k];
-    return out;
+/// EffNet's models: in `given`, built in, or in ~/.cache/djinn/effnet.
+pub fn weightsDir(init: std.process.Init, arena: std.mem.Allocator, given: ?[]const u8) ![]const u8 {
+    if (given) |d| return d;
+    if (store.embedded(weights_dir ++ "/" ++ effnet.net_file ++ ".onnx") != null) return store.builtin ++ weights_dir;
+    const home = init.environ_map.get("HOME") orelse return error.NoWeights;
+    const p = try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home, weights_dir });
+    if (Io.Dir.cwd().access(init.io, try std.fmt.allocPrint(arena, "{s}/{s}.onnx", .{ p, effnet.net_file }), .{})) |_| return p else |_| {}
+    std.debug.print("No EffNet-Discogs models found (Essentia's, 22 MB in all):\n", .{});
+    std.debug.print("  curl -fL --create-dirs -o ~/.cache/djinn/{s}/{s}.onnx {s}/feature-extractors/discogs-effnet/{s}.onnx\n", .{ weights_dir, effnet.net_file, models_url, effnet.net_file });
+    for (effnet.heads) |h| std.debug.print("  curl -fL -o ~/.cache/djinn/{s}/{s}-discogs-effnet-1.onnx {s}/classification-heads/{s}/{s}-discogs-effnet-1.onnx\n", .{ weights_dir, h.file, models_url, h.file, h.file });
+    std.debug.print("  (and each .json beside its .onnx)\n", .{});
+    return error.NoWeights;
 }
 
 fn eql(a: []const u8, b: []const u8) bool {

@@ -43,6 +43,8 @@ pub const Model = struct {
     head: Lin,
     window: Array,
     mel: Array,
+    /// `forward` compiled: a third faster, a chunk at a time.
+    compiled: Compiled,
 
     pub fn load(gpa: Allocator, io: std.Io, path: []const u8) !*Model {
         var ck = try torch.Checkpoint.load(gpa, io, path);
@@ -83,11 +85,13 @@ pub const Model = struct {
         m.head = try l.linear("", "task_heads.beat_downbeat_lin", true);
         try m.constants();
         try mlx.eval(m.ctx.owned.items);
+        m.compiled = try Compiled.init(gpa, m);
         return m;
     }
 
     pub fn deinit(m: *Model) void {
         const gpa = m.ctx.gpa;
+        m.compiled.deinit();
         gpa.free(m.layers);
         m.ctx.deinit();
         gpa.destroy(m);
@@ -174,7 +178,13 @@ pub const Model = struct {
         const h = try ctx.halves(y, -1);
         return ctx.concat(&.{ try ctx.add(h[0], h[1]), h[1] }, -1);
     }
+
+    fn traced(m: *Model, ctx: *Ctx, spect: Array) Error!Array {
+        return m.forward(ctx, spect);
+    }
 };
+
+const Compiled = mlx.Compiled(Model, Model.traced);
 
 pub const Logits = struct {
     beat: []f32,
@@ -223,7 +233,8 @@ pub fn logits(m: *const Model, gpa: Allocator, mono: []const f32, batch: usize) 
             if (left > 0 or right > 0) p = try ctx.padAxis(p, 0, @intCast(left), @intCast(right));
             parts[k] = p;
         }
-        const y = try m.forward(&ctx, try ctx.stack(parts[0..n], 0));
+        const y = try m.compiled.apply(&ctx, try ctx.stack(parts[0..n], 0));
+        ctx.releaseAllButThese(&.{ spect, y });
         try mlx.eval(&.{y});
         const v = mlx.dataF32(y);
         const len: i64 = mlx.dim(y, 1);

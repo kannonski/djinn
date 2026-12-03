@@ -1,14 +1,23 @@
 //! djinn-styles: music styles with MAEST on the GPU (MLX). One line per file:
 //! path, the top styles with their scores ("Category---Style:score",
 //! semicolon-separated: some labels have commas), with --embed the track's
-//! embedding, analysis milliseconds.
+//! embedding, with --moods its moods from the same decoded audio, analysis
+//! milliseconds.
 
 const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const maest = @import("maest.zig");
+const effnet = @import("effnet.zig");
+const moods = @import("moods.zig");
+const audio = @import("audio.zig");
 const store = @import("store.zig");
 const Io = std.Io;
+
+comptime {
+    // One mono for both models.
+    std.debug.assert(maest.sample_rate == effnet.sample_rate);
+}
 
 const weights_dir = "maest-519l";
 const weights_url = "https://huggingface.co/mtg-upf/discogs-maest-30s-pw-129e-519l/resolve/main";
@@ -23,6 +32,9 @@ const usage =
     \\  --top N          styles printed a track (default: 5)
     \\  --embed          also print each track's embedding (2304 float16,
     \\                   little-endian, base64), for tracks that sound alike
+    \\  --moods N        also print what djinn-moods --patches N would for each
+    \\                   track, space-separated ("-": no EffNet models; empty:
+    \\                   shorter than a patch)
     \\  --dump DIR       also write each file's spectrogram windows, their
     \\                   logits and their embeddings to DIR/<name>.f32
     \\
@@ -44,6 +56,7 @@ pub fn main(init: std.process.Init) !void {
     var max_windows: usize = 16;
     var top: usize = 5;
     var embed = false;
+    var mood_patches: ?usize = null;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -57,6 +70,8 @@ pub fn main(init: std.process.Init) !void {
             max_windows = try number(args, &i, 1, 1000);
         } else if (eql(a, "--embed")) {
             embed = true;
+        } else if (eql(a, "--moods")) {
+            mood_patches = try number(args, &i, 0, 100000);
         } else if (eql(a, "--top")) {
             top = try number(args, &i, 1, 1000);
         } else if (a.len > 0 and a[0] == '-') {
@@ -78,18 +93,29 @@ pub fn main(init: std.process.Init) !void {
     };
 
     mlx.init();
+    // As fast (beats 9% slower), a third of the memory or less.
+    mlx.limitCache(4 << 30);
     const model = maest.Model.load(gpa, io, dir) catch |err| {
         std.debug.print("loading {s}: {t}: {s}\n", .{ dir, err, mlx.lastError() });
         return err;
     };
     defer model.deinit();
+    // Without its models the styles still go out.
+    const feel: ?*effnet.Model = if (mood_patches == null) null else blk: {
+        const d = moods.weightsDir(init, arena, null) catch break :blk null;
+        break :blk effnet.Model.load(gpa, io, d) catch |err| {
+            std.debug.print("loading {s}: {t}: {s}\n", .{ d, err, mlx.lastError() });
+            break :blk null;
+        };
+    };
+    defer if (feel) |m| m.deinit();
 
     const order = try gpa.alloc(usize, model.labels.len);
     defer gpa.free(order);
     var dump: maest.Dump = .{};
     defer dump.deinit(gpa);
     for (files.items) |file| {
-        const mono = decodeMono(gpa, io, file, maest.sample_rate) catch |err| {
+        const mono = audio.file(gpa, io, file, maest.sample_rate) catch |err| {
             std.debug.print("{s}: {t}\n", .{ file, err });
             continue;
         };
@@ -116,6 +142,19 @@ pub fn main(init: std.process.Init) !void {
             var b64: [std.base64.standard.Encoder.calcSize(@sizeOf(@TypeOf(half)))]u8 = undefined;
             try w.print("\t{s}", .{std.base64.standard.Encoder.encode(&b64, std.mem.asBytes(&half))});
         }
+        if (mood_patches) |patches| {
+            try w.writeAll("\t");
+            if (feel) |m| {
+                const mel = try effnet.melFrames(gpa, mono, patches);
+                defer gpa.free(mel);
+                if (effnet.classify(m, gpa, mel, 32, patches, null)) |f| {
+                    if (f.patches > 0) for (f.mean, 0..) |p, k| try w.print("{s}{d:.3}", .{ if (k > 0) " " else "", p });
+                } else |err| {
+                    std.debug.print("{s}: moods: {t}: {s}\n", .{ file, err, mlx.lastError() });
+                    try w.writeAll("-");
+                }
+            } else try w.writeAll("-");
+        }
         try w.print("\t{d:.0}\n", .{ms});
         try w.flush();
         if (dump_dir) |d| {
@@ -131,32 +170,6 @@ pub fn main(init: std.process.Init) !void {
             try fw.interface.flush();
         }
     }
-}
-
-/// Decodes `path` to mono (the channels' mean) at `rate`.
-fn decodeMono(gpa: std.mem.Allocator, io: Io, path: []const u8, rate: u32) ![]f32 {
-    const d = try djinn.decode.file(gpa, io, path);
-    defer gpa.free(d.samples);
-    const n = d.samples.len / d.channels;
-    const mono = try gpa.alloc(f32, n);
-    for (mono, 0..) |*m, k| {
-        var s: f32 = 0;
-        for (d.samples[k * d.channels ..][0..d.channels]) |x| s += x;
-        m.* = s / @as(f32, @floatFromInt(d.channels));
-    }
-    if (d.sample_rate == rate) return mono;
-    defer gpa.free(mono);
-    const st = try gpa.alloc(f32, 2 * n);
-    defer gpa.free(st);
-    for (mono, 0..) |m, k| {
-        st[2 * k] = m;
-        st[2 * k + 1] = m;
-    }
-    const r = try djinn.resample.resampleStereo(gpa, io, st, d.sample_rate, rate);
-    defer gpa.free(r);
-    const out = try gpa.alloc(f32, r.len / 2);
-    for (out, 0..) |*o, k| o.* = r[2 * k];
-    return out;
 }
 
 fn eql(a: []const u8, b: []const u8) bool {

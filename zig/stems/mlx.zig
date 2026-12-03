@@ -37,6 +37,7 @@ extern fn mlx_set_error_handler(h: *const fn ([*:0]const u8, ?*anyopaque) callco
 extern fn mlx_get_peak_memory(res: *usize) c_int;
 extern fn mlx_reset_peak_memory() c_int;
 extern fn mlx_clear_cache() c_int;
+extern fn mlx_set_cache_limit(res: *usize, limit: usize) c_int;
 extern fn mlx_compile(res: *Closure, fun: Closure, shapeless: bool) c_int;
 extern fn mlx_closure_new_func_payload(fun: *const fn (*VecArray, VecArray, ?*anyopaque) callconv(.c) c_int, payload: ?*anyopaque, dtor: ?*const fn (?*anyopaque) callconv(.c) void) Closure;
 extern fn mlx_closure_apply(res: *VecArray, cls: Closure, input: VecArray) c_int;
@@ -99,6 +100,13 @@ fn onError(msg: [*:0]const u8, _: ?*anyopaque) callconv(.c) void {
 /// message instead and return error.Mlx.
 pub fn init() void {
     mlx_set_error_handler(onError, null, null);
+}
+
+/// How much MLX keeps of the buffers it frees, for reuse; by default up to
+/// its memory limit, 19-28 GB on a 48 GB Mac for a run of tracks.
+pub fn limitCache(bytes: usize) void {
+    var old: usize = 0;
+    _ = mlx_set_cache_limit(&old, bytes);
 }
 
 pub fn lastError() []const u8 {
@@ -231,11 +239,17 @@ pub const Ctx = struct {
     /// built: MLX frees each intermediate buffer during evaluation only when no
     /// handle holds it.
     pub fn releaseAllBut(ctx: *Ctx, a: Array) void {
+        ctx.releaseAllButThese(&.{a});
+    }
+
+    pub fn releaseAllButThese(ctx: *Ctx, keep_: []const Array) void {
         for (ctx.owned.items) |x| {
-            if (x.ctx != a.ctx) _ = mlx_array_free(x);
+            for (keep_) |a| {
+                if (x.ctx == a.ctx) break;
+            } else _ = mlx_array_free(x);
         }
         ctx.owned.clearRetainingCapacity();
-        ctx.owned.appendAssumeCapacity(a);
+        for (keep_) |a| ctx.owned.appendAssumeCapacity(a);
     }
 
     /// Takes ownership of `a`.

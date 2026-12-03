@@ -260,9 +260,10 @@ Made for hundreds of thousands of tracks (`zig/library.zig`):
   nothing to do but note the moves.
 - Up to six analyses at a time (half the cores), two while a deck plays;
   the rows a page shows go first. On an M5 Pro, 314 tracks in 60 s (0.95 GB
-  at the peak); styles take about 0.6 s a track on the GPU, and a second
-  djinn-styles at once gains nothing. A first pass over 300 000 tracks:
-  some 16 h for tempo and key, 2 days for styles.
+  at the peak); styles and moods take about 0.55 s a track on the GPU, from
+  one decoding (0.95 s as two runs), and a second djinn-styles at once gains
+  nothing. A first pass over 300 000 tracks: some 16 h for tempo and key,
+  2 days for styles and moods.
 - The engine filters and sorts; the page holds only the rows it shows,
   fetched as it scrolls. On 300 000 generated tracks (empty files, made-up
   analyses and embeddings): ready in 0.2 s, then a 1 s walk; 100 MB resident;
@@ -318,9 +319,9 @@ below 150 Hz) and the shares of power below 150 Hz and above 4 kHz, measured
 in the analysis' onset pass (`Analysis.energy`), loudness aside; shown 1-10 by
 tenths of the library. An ear check of it only partly agreed.
 
-Vocals, tone, danceability and moods come from djinn-moods (see below), run
-in the background in turn with djinn-styles, 64 patches a track (0.3 s, most
-of it decoding). Its probabilities sit where the library puts them (on
+Vocals, tone, danceability and moods come from djinn-moods' model (see
+below), which djinn-styles runs in the background on the audio it has
+decoded for the styles, 64 patches a track. Its probabilities sit where the library puts them (on
 `~/Music`, brightness 0.40-0.48 for 80% of the tracks, danceability above 0.9
 for 75%), so tone, danceability and moods move in the library's standard
 deviations of their logits, as energy does; a mood is kept by a track at
@@ -355,6 +356,21 @@ choice, "any" at first, and sound is what the picks rest on. Squeezed to 64
 dimensions (principal components) in int8 with one scale for all, the
 embeddings pick as well (5.7%, 10.2%, median 203): 64 bytes a track instead
 of 4,608.
+
+So each track also keeps its sound in 64 numbers (f16): its embedding
+standardized as 3,077 reference tracks' were (the pilot's and `~/Music`) and
+put on their 64 principal axes (`zig/sound64.bin`, 70% of the variance),
+centred on the library's mean. Their cosine ranks every candidate, and only
+the best 1,024 are scored on the full embeddings, for the journey and for
+sounds-like alike. The picks are the same as scoring them all: every one of
+1,000 journeys on the pilot's 2,763 tracks and of 400 on 276,300 made from
+them (each copy's embedding with noise), and every sounds-like. At 276,300
+tracks a journey takes 8 ms instead of 104 and reads about 27 MB instead of
+0.8 GB; sounds-like 4 ms instead of 50. The sounds are made as the
+embeddings are summed at start (1.4 s for 276,300 tracks, in the
+background) and as each track is embedded. What a journey needs of the
+whole library (energies, their ranks, the moods' spreads) is kept until
+anything changes.
 
 `GET /api/journey?i=ID[&n=5][&go=hold|lift|peak|ease|switch][&key=any|mix][&vocals=vocal|inst][&fresh=new|known][&not=ID,…]`
 answers `{root, picks}`, each a row `[id, name, bpm, camelot, energy 1-10 (0
@@ -457,16 +473,18 @@ not ground truth, and its models (CC BY-NC-SA) are not used here.
 
 ## Stems (macOS)
 
-`djinn-stems` splits a track into drums, bass, other and vocals with
-HTDemucs on the GPU, through Apple's MLX C API (`zig/stems/`). It needs
-`brew install mlx-c` and Meta's checkpoint, read as is (`zig/stems/torch.zig`
-reads torch.save's zip and pickle; the SHA-256 prefix in the file name is
-checked). It is looked for in `~/.cache/djinn`, then in torch's cache, where
-demucs puts it:
+`djinn-stems` splits a track into drums, bass, other and vocals with SCNet
+Roformer (SCNet, Tong et al. 2024, with RoPE transformers in place of its
+LSTMs, as ZFTurbo's Music-Source-Separation-Training trains it on MUSDB18-HQ
+and MoisesDB) on the GPU, through Apple's MLX C API (`zig/stems/`). It needs
+`brew install mlx-c` and MSST's checkpoint (40 MB, float16), read as is
+(`zig/stems/torch.zig` reads torch.save's zip and pickle), in
+`~/.cache/djinn`:
 
 ```sh
-curl -fL --create-dirs -o ~/.cache/djinn/955717e8-8726e21a.th \
-  https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th
+f=scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt
+curl -fL --create-dirs -o ~/.cache/djinn/$f \
+  https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/$f
 ```
 
 ```sh
@@ -476,27 +494,72 @@ djinn-stems --from 200 track.mp3       # segment by segment from 200 s, as serve
 djinn-stems --serve                    # for the host: tracks in, pieces out (serve.zig)
 ```
 
-Served, a track is split one 7.8 s segment at a time in the order its host
+Served, a track is split one 8 s segment at a time in the order its host
 wants, each piece of frames sent once every segment over it is done: the
-same stems as the whole-track split, bit for bit (checked on a 6.6-minute
-track from 200 s). One segment a pass, 78x real time against 110x; two
+same stems as the whole-track split, bit for bit (checked on a 5.4-minute
+track from 130 s). One segment a pass, 96x real time against 103x; two
 tracks (one per deck) take turns until each has the 20 s after its cue,
-then the newest goes on. Idle, it holds 0.6 GB.
+then the newest goes on. On a deck, a 3.3-minute track has its first stems
+after 0.1 s and all of them after 2.1 s. Idle, it holds 0.1 GB.
 
-- float16 by default; a batch that overflows (none seen so far) makes it
-  start again in float32. `--float32` forces float32.
+- It took HTDemucs' place: by ear its vocals are far cleaner, at the same
+  speed (HTDemucs 108x on the same track). Stems kept from HTDemucs are
+  split again when their track is next loaded.
+- Three of the checkpoint's four decoders run (drums, bass, vocals); "other"
+  is the track less those, as a deck plays it anyway: a quarter of the
+  decoding less.
+- Its decoders' convolutions run as matrix products over their shifted
+  inputs, and GroupNorm through the layer-norm kernel: 103x real time
+  instead of 83x, the same output (MLX's convolution does about 2 TMAC/s
+  where its matrix product does 5).
+- float16 by default, as the checkpoint is; a segment that overflows (none
+  seen so far) is done again in float32. `--float32` forces float32 (63x).
 - Output is streamed: each block is written once no later segment overlaps
   it, and the files are renamed into place only when complete. Memory does
   not grow with the track beyond the decoded input.
-- `--overlap` (default 0.25, as upstream) trades speed for a different
-  segmentation: 0.1 changes the stems by 17-28 dB SNR, exactly as it does in
-  PyTorch; whether that is worse is unmeasured.
+- Segments are weighted as MSST's demix does (linear fades over a tenth of
+  each, none at the track's ends), zero-padded at the end rather than
+  reflected. `--overlap` is 0.25: MSST's 0.5 is a third slower (68x) for
+  stems 20 to 30 dB below the signal apart; 0.125 would be 119x.
 
-M5 Pro, 7.3-minute track: 112x real time (4.1 s end to end), 0.5 GB of RAM,
-1.3 GB on the GPU; `--float32` 73x. A 58-minute file: 111x, 1.6 GB of RAM.
-Against Meta's PyTorch model (float32, MPS) the stems differ by 43-59 dB
-(float16) and 49-61 dB (float32) below the signal, and the four stems sum
-back to the input within about -40 dB.
+`djinn-sections --split` splits each track this way, then finds its sections
+with allin1: 4.3 s a track on club tracks (32 tracks of 5 minutes in 138 s,
+103 s of it splitting), 5.1 s where three in four are songs, 1.8 GB resident.
+Raveform's two folds run first; a club track takes its sections from them, so
+the eight Harmonix folds run only for the others. Each fold is compiled, its
+elementwise chains fused (23% faster), and the buffer cache capped at 4 GB;
+float16 folds would save 2% and are not used.
+
+Stems only the sections model hears need not be fine, so unless it keeps
+them (`--keep-stems`) the host asks for `--speed 1.5 --overlap 0`: the track
+is split as it sounds played 1.5 times faster, a third less to split and no
+overlap, then drums, bass and vocals are slowed back with a short resampler
+and the other is the track less them. On 32 tracks from a DJ's crates (24 of
+them songs) the pass takes 126 s instead of 163, the splitting 58 s instead
+of 95; 82% of section starts stay within 0.5 s (96% of the strongest), the
+label is the same 89% of the time and no track changes between club and
+song. On 32 club tracks, 84% and 93%. Which sections are right is
+unmeasured: allin1 was trained on HTDemucs stems, and on SCNet's 85% of its
+starts stay and 90% of its labels. Twice as fast keeps only 75% of the
+labels, and with no stems at all allin1 is lost (34%, 14 of 32 club calls).
+Nothing else tried came near it: change peaks in a beat-level spectrogram
+put 32% of their cuts on allin1's and CUE-DETR 30%, each about half of them
+on a bar line where allin1 puts 90%. A song's sections could also come from
+fewer of the eight folds (`--folds`): on the same 32 tracks four keep 94% of
+the starts and of the labels for a pass a fifth shorter, two 90% and 92%,
+one 84% and 89%. All eight are used.
+
+The host runs two side by side until a deck is loaded (with 16 GB of memory
+or more): one finds sections while the other splits, a tenth faster at full
+quality (124 s for the 32 club tracks, the same sections); a third gains
+nothing, and beside both a deck's own stems would take 10-13 s instead of
+6-9. With the faster split, those 32 tracks are analysed whole (tempo, key,
+styles, moods, beats, sections) in 113 s instead of 160.
+
+M5 Pro, 5.4-minute track: 103x real time (3.2 s), 1.3 GB on the GPU. Against
+MSST's PyTorch model (float32) on one 8 s chunk, the stems differ by 59 dB
+(drums), 48 dB (bass) and 33 dB (vocals, near silent there) below the
+signal; float16 from float32 by 49-57 dB.
 
 ## Beats and downbeats (macOS)
 
@@ -543,8 +606,12 @@ djinn-beats --out-dir DIR track.mp3 …  # DIR/<name>.beats (--out FILE for one 
   83%, as in PyTorch; the analysis above scores 0.754 on beats and 71% on
   tempo, and madmom's downbeat tracker 0.857 / 0.643 / 79%. The checkpoint
   was trained without GTZAN.
-- M5 Pro, 6.5-minute track: about 0.65 s, decoding excluded. `small0.ckpt`
-  (2 M parameters instead of 20 M) also loads: 0.882 / 0.766 / 83%.
+- M5 Pro: 0.48 s a 5-minute track, decoding excluded: the forward pass is
+  compiled and takes one 30 s chunk at a time (0.69 s uncompiled, four at a
+  time; the same beats on 32 tracks). `small0.ckpt` (2 M parameters instead
+  of 20 M) also loads: 0.882 / 0.766 / 83%.
+- MLX's buffer cache is capped at 4 GB (by default it grows to the memory
+  limit): a run peaks at 8.3 GB instead of 28, about 9% slower.
 
 ## Styles (macOS)
 
@@ -563,6 +630,7 @@ done                                   # 348 MB
 zig build styles                       # zig-out/bin/djinn-styles
 djinn-styles track.mp3 ...             # path, Category---Style:score;… (top 5), ms
 djinn-styles --embed track.mp3 ...     # also its embedding, base64 float16
+djinn-styles --moods 64 track.mp3 ...  # also what djinn-moods --patches 64 gives
 ```
 
 - Same front end as the authors' feature extractor (16 kHz, 96 Slaney mel
@@ -571,8 +639,11 @@ djinn-styles --embed track.mp3 ...     # also its embedding, base64 float16
   the logits within 4e-5 on the same 16 kHz audio. TF32, MLX's default on
   M5, moves logits by up to 0.07 (a score by under 0.02) and halves the
   time; that default is kept.
-- M5 Pro: about 50 ms a window, decoding excluded (0.7 s for a 7-minute
-  track); the 314-track library in about 3.5 min, decoding included.
+- M5 Pro: about 30 ms a window compiled, decoding excluded (0.31 s for a
+  5-minute track, 0.40 uncompiled, the same scores and embeddings); with
+  `--moods`, 0.55 s a track in all, decoding included.
+- Intermediates are released before evaluating and the buffer cache capped
+  at 4 GB: a run peaks at 5.6 GB instead of 19.2, as fast.
 - On 50 tracks of the library, against their genre tags: for 27 of the 35
   tags more precise than "Electronic", the top three styles include the tag
   or its Discogs name (House, Acid, Psy-Trance for "Psychedelic", Future Jazz

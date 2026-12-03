@@ -182,6 +182,7 @@ pub fn run(init: std.process.Init, bundled: bool) !void {
             controller.library = l;
             server.library = l;
             l.busy = .{ .ctx = &engine, .f = decksPlaying };
+            l.unused = .{ .ctx = &engine, .f = decksEmpty };
             lists = Lists.open(gpa, io, l, cache) catch |err| blk: {
                 std.log.warn("no gigs or crates: {t}", .{err});
                 break :blk null;
@@ -217,6 +218,13 @@ fn decksPlaying(ctx: *anyopaque) bool {
     const e: *djinn.engine.Engine = @ptrCast(@alignCast(ctx));
     for (&e.decks) |*d| if (d.playing.load(.monotonic)) return true;
     return false;
+}
+
+fn decksEmpty(ctx: *anyopaque) bool {
+    const e: *djinn.engine.Engine = @ptrCast(@alignCast(ctx));
+    e.lock.lockUncancelable(e.io);
+    defer e.lock.unlock(e.io);
+    return e.loaded[0] == null and e.loaded[1] == null;
 }
 
 fn printDevice(_: void, d: output.Device) void {

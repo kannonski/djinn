@@ -11,7 +11,8 @@ const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.stems);
 
 pub const rate = 44100;
-const magic = "djstems1";
+/// "djstems1" were htdemucs': those are split again.
+pub const magic = "djstems2";
 const names = [3][]const u8{ "drums", "bass", "vocals" };
 
 comptime {
@@ -76,6 +77,7 @@ pub const Cache = struct {
         const in = &r.interface;
         var head: [24]u8 = undefined;
         try in.readSliceAll(&head);
+        if (std.mem.eql(u8, head[0..8], "djstems1")) return null;
         if (!std.mem.eql(u8, head[0..8], magic)) return error.BadStemsFile;
         const frames = std.mem.readInt(u64, head[8..16], .little);
         const scale: f32 = @bitCast(std.mem.readInt(u32, head[16..20], .little));
@@ -172,4 +174,8 @@ test "stems survive the cache, within 16 bits" {
         for (b, w) |q, v| try std.testing.expectApproxEqAbs(v, @as(f32, @floatFromInt(q)) * back.unit, 1.3 / 32767.0);
     }
     try std.testing.expect(try c.load(gpa, io, 8) == null);
+    var old: [24]u8 = @splat(0);
+    @memcpy(old[0..8], "djstems1");
+    try tmp.dir.writeFile(io, .{ .sub_path = "0000000000000009.stems", .data = &old });
+    try std.testing.expect(try c.load(gpa, io, 9) == null);
 }

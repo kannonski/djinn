@@ -1,6 +1,6 @@
 //! All-In-One (Kim and Nam 2023, github.com/mir-aidj/all-in-one, MIT): where a
 //! song's sections change and what Harmonix calls them (intro, verse, chorus…),
-//! from its four demucs stems, inference only, on MLX. Weights: the authors'
+//! from its four stems, inference only, on MLX. Weights: the authors'
 //! eight Harmonix folds, their outputs averaged as their "harmonix-all", and
 //! two trained on Raveform's club tracks (intro, buildup, drop, breakdown…)
 //! for tracks more like those. The
@@ -152,28 +152,35 @@ pub const Model = struct {
         @memset(padded, 0);
         const n = @min(mono.len, padded.len - half);
         @memcpy(padded[half..][0..n], mono[0..n]);
-        const sig = try ctx.fromSlice(f32, padded, &.{@intCast(padded.len)});
+        // A chunk at a time, each one's buffers freed before the next.
+        var cc = Ctx.init(gpa);
+        defer cc.deinit();
+        const sig = try cc.fromSlice(f32, padded, &.{@intCast(padded.len)});
+        const bands: usize = @intCast(mlx.dim(m.filters, 1));
+        const out = try gpa.alloc(f32, t * bands);
+        defer gpa.free(out);
         const chunk = 8192;
-        var parts: std.ArrayList(Array) = .empty;
-        defer parts.deinit(gpa);
         var s: usize = 0;
         while (s < t) : (s += chunk) {
             const c: c_int = @intCast(@min(chunk, t - s));
-            const fr = try ctx.asStrided(sig, &.{ c, frame }, &.{ hop, 1 }, s * hop);
-            const spec = try ctx.sliceAxis(try ctx.rfft(try ctx.mul(fr, m.window), frame, -1), -1, 0, n_bins);
-            const re = try ctx.real(spec);
-            const im = try ctx.imag(spec);
-            const mag = try ctx.sqrt(try ctx.add(try ctx.mul(re, re), try ctx.mul(im, im)));
-            const y = try ctx.mul(try ctx.log1p(try ctx.matmul(mag, m.filters)), try ctx.scalar(1.0 / std.math.ln10));
+            const fr = try cc.asStrided(sig, &.{ c, frame }, &.{ hop, 1 }, s * hop);
+            const spec = try cc.sliceAxis(try cc.rfft(try cc.mul(fr, m.window), frame, -1), -1, 0, n_bins);
+            const re = try cc.real(spec);
+            const im = try cc.imag(spec);
+            const mag = try cc.sqrt(try cc.add(try cc.mul(re, re), try cc.mul(im, im)));
+            const y = try cc.mul(try cc.log1p(try cc.matmul(mag, m.filters)), try cc.scalar(1.0 / std.math.ln10));
+            cc.releaseAllButThese(&.{ sig, y });
             try mlx.eval(&.{y});
-            try parts.append(gpa, y);
+            @memcpy(out[s * bands ..][0 .. @as(usize, @intCast(c)) * bands], mlx.dataF32(y));
+            cc.releaseAllBut(sig);
         }
-        return ctx.concat(parts.items, 0);
+        return ctx.fromSlice(f32, out, &.{ @intCast(t), @intCast(bands) });
     }
 
     /// Frame outputs of the stems' spectrograms (4, T, 81) in allin1's order:
-    /// bass, drums, other, vocals. Logits, each set of folds' mean.
-    pub fn logits(m: *const Model, gpa: Allocator, spec: Array) !Logits {
+    /// bass, drums, other, vocals. Logits, each set of folds' mean; the
+    /// Harmonix ones empty for a club track unless `all`.
+    pub fn logits(m: *const Model, gpa: Allocator, spec: Array, all: bool) !Logits {
         const t: usize = @intCast(mlx.dim(spec, 1));
         if (t < ks) return error.TooShort;
         var ctx = Ctx.init(gpa);
@@ -181,10 +188,11 @@ pub const Model = struct {
         const ix = try Index.init(&ctx, gpa, t);
         var club: f64 = 0;
         var seen: usize = 0;
-        const h = try mean(gpa, m.folds, spec, &ix, outputs, &club, &seen);
-        errdefer gpa.free(h);
         const r = try mean(gpa, m.club, spec, &ix, club_outputs, &club, &seen);
-        return .{ .harmonix = h, .raveform = r, .club = if (seen > 0) @floatCast(club / @as(f64, @floatFromInt(seen))) else 0 };
+        errdefer gpa.free(r);
+        const c: f32 = if (seen > 0) @floatCast(club / @as(f64, @floatFromInt(seen))) else 0;
+        const h = if (all or c < 0.5) try mean(gpa, m.folds, spec, &ix, outputs, &club, &seen) else try gpa.alloc(f32, 0);
+        return .{ .harmonix = h, .raveform = r, .club = c };
     }
 
     /// The first `n` outputs a frame, `folds`' mean; and each frame's
@@ -197,7 +205,10 @@ pub const Model = struct {
         for (folds_) |*f| {
             var fc = Ctx.init(gpa);
             defer fc.deinit();
-            const y = try forward(&fc, f, spec, ix);
+            var run: FoldRun = .{ .f = f, .ix = ix };
+            const compiled = try FoldRun.C.init(gpa, &run);
+            defer compiled.deinit();
+            const y = try compiled.apply(&fc, spec);
             fc.releaseAllBut(y);
             try mlx.eval(&.{y});
             const d = mlx.dataF32(y);
@@ -282,6 +293,17 @@ fn window(len: usize, d: usize, keys: []i32, rel: []i32) void {
         }
     }
 }
+
+/// One fold's forward on one track's frames, compiled: its elementwise chains
+/// fused.
+const FoldRun = struct {
+    f: *const Fold,
+    ix: *const Index,
+    const C = mlx.Compiled(FoldRun, run);
+    fn run(r: *FoldRun, ctx: *Ctx, spec: Array) Error!Array {
+        return forward(ctx, r.f, spec, r.ix);
+    }
+};
 
 fn forward(ctx: *Ctx, f: *const Fold, spec: Array, ix: *const Index) Error!Array {
     const t = mlx.dim(spec, 1);

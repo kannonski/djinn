@@ -1,7 +1,7 @@
-//! The tensors of a PyTorch checkpoint in torch.save's zip format, as demucs
-//! and PyTorch Lightning save models: a pickled dict whose "state" (demucs) or
-//! "state_dict" (Lightning) maps parameter names to tensors stored
-//! uncompressed beside the pickle. Integer tensors (batch counters) are skipped. The unpickler runs the
+//! The tensors of a PyTorch checkpoint in torch.save's zip format: a pickled
+//! dict of parameter names to tensors stored uncompressed beside the pickle,
+//! bare or under "state" or "state_dict" (as PyTorch Lightning saves models).
+//! Integer tensors (batch counters) are skipped. The unpickler runs the
 //! opcodes torch.save emits and builds values only as far as finding the
 //! tensors needs; anything else in the pickle becomes an opaque object.
 
@@ -27,8 +27,8 @@ pub const Checkpoint = struct {
     file: store.File,
     tensors: std.StringHashMapUnmanaged(Tensor) = .empty,
 
-    /// Reads `path`. A demucs file name ends in the first 8 hex digits of the
-    /// file's SHA-256 (`955717e8-8726e21a.th`); those are checked when present.
+    /// Reads `path`. A torch hub file name ends in the first 8 hex digits of
+    /// the file's SHA-256 (`955717e8-8726e21a.th`); those are checked when present.
     pub fn load(gpa: Allocator, io: Io, path: []const u8) !Checkpoint {
         const f = try store.read(io, gpa, path, .limited(1 << 32));
         checkHash(path, f.bytes) catch |err| {
@@ -75,7 +75,8 @@ pub const Checkpoint = struct {
         }
         var vm: Unpickler = .{ .a = a, .files = &files, .prefix = prefix };
         const root = try vm.run(pickle orelse return error.BadCheckpoint);
-        const state = (root.get("state") orelse (root.get("state_dict") orelse return error.BadCheckpoint)).asDict() orelse return error.BadCheckpoint;
+        const wrapped = root.get("state") orelse root.get("state_dict");
+        const state = (if (wrapped) |w| w.asDict() else root.asDict()) orelse return error.BadCheckpoint;
         for (state.items) |kv| {
             if (kv.k == .str and kv.v == .tensor) try c.tensors.put(a, kv.k.str, kv.v.tensor);
         }

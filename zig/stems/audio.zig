@@ -1,0 +1,24 @@
+//! A track's audio as the models take it.
+
+const std = @import("std");
+const djinn = @import("djinn");
+
+/// The channels' mean of interleaved `samples`, at `to` Hz.
+pub fn mono(gpa: std.mem.Allocator, samples: []const f32, channels: usize, rate: u32, to: u32) ![]f32 {
+    const m = try gpa.alloc(f32, samples.len / channels);
+    for (m, 0..) |*o, k| {
+        var s: f32 = 0;
+        for (samples[k * channels ..][0..channels]) |x| s += x;
+        o.* = s / @as(f32, @floatFromInt(channels));
+    }
+    if (rate == to) return m;
+    defer gpa.free(m);
+    return djinn.resample.resampleMono(gpa, m, rate, to);
+}
+
+/// `path` decoded to mono at `to` Hz.
+pub fn file(gpa: std.mem.Allocator, io: std.Io, path: []const u8, to: u32) ![]f32 {
+    var d = try djinn.decode.file(gpa, io, path);
+    defer d.deinit(gpa);
+    return mono(gpa, d.samples, d.channels, d.sample_rate, to);
+}

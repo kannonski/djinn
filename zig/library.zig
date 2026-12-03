@@ -66,6 +66,11 @@ pub const Library = struct {
     /// Guards the map and the per-dimension sums `alike` standardizes with.
     emb_lock: Io.Mutex = .init,
     stats: ?*Stats = null,
+    /// The embedded tracks' `Sound`s by id, once `stats` are summed, and the
+    /// basis they are made with; guarded by `emb_lock`, as is `jc`.
+    sounds: std.ArrayList(Sound) = .empty,
+    basis: ?*Basis = null,
+    jc: JourneyCache = .{},
 
     /// The view the browse knobs walk: the last a page asked for, all tracks
     /// by path until then. Guarded by `query_lock`, as is all below.
@@ -106,6 +111,8 @@ pub const Library = struct {
     analysing: std.atomic.Value(u32) = .init(0),
     /// Whether a deck plays: then only two analyses run at a time.
     busy: ?Busy = null,
+    /// Whether no deck holds a track yet: then two djinn-sections run.
+    unused: ?Busy = null,
     tasks: Io.Group = .init,
 
     pub const Track = struct {
@@ -339,6 +346,10 @@ pub const Library = struct {
         if (l.emb_file) |f| f.close(l.io);
         if (l.emb_map.len > 0) std.posix.munmap(l.emb_map);
         if (l.stats) |s| gpa.destroy(s);
+        if (l.basis) |b| gpa.destroy(b);
+        l.sounds.deinit(gpa);
+        l.jc.index.deinit(gpa);
+        l.jc.below.deinit(gpa);
         l.paths.deinit(gpa);
         l.ids.deinit(gpa);
         l.moved.deinit(gpa);
@@ -868,7 +879,11 @@ pub const Library = struct {
         if (embedded) {
             l.emb_lock.lockUncancelable(l.io);
             defer l.emb_lock.unlock(l.io);
-            if (l.stats) |s| addStats(s, std.mem.bytesAsSlice(f16, &e));
+            if (l.stats) |s| {
+                const v: []const f16 = std.mem.bytesAsSlice(f16, &e);
+                addStats(s, v);
+                l.keepSound(id, v);
+            }
         }
         l.setStyles(id, styles, embedded);
         var buf: [512]u8 = undefined;
@@ -1160,8 +1175,9 @@ pub const Library = struct {
         return x[0..n];
     }
 
-    /// One model at a time, djinn-styles and djinn-moods in turn, each on up
-    /// to `per_run` tracks, so a model is loaded once for many.
+    /// djinn-styles on up to `per_run` tracks at a time, so that the model is
+    /// loaded once for many, with their moods from the same decoded audio
+    /// while djinn-moods is there; then djinn-moods on the tracks left without.
     fn modelWorker(l: *Library, tools: Tools) Io.Cancelable!void {
         l.sumEmbeddings() catch |err| log.warn("embeddings: {t}", .{err});
         const per_run = 64;
@@ -1170,38 +1186,44 @@ pub const Library = struct {
         defer argv.deinit(gpa);
         var batch: std.ArrayList(u32) = .empty;
         defer batch.deinit(gpa);
+        // Per track of the batch: its moods are this run's to find.
+        var felt: std.ArrayList(bool) = .empty;
+        defer felt.deinit(gpa);
         var styles = tools.styles;
         var moods = tools.moods;
         while (styles != null or moods != null) {
-            inline for (.{ .styles, .moods }) |which| {
-                const tool = if (which == .styles) &styles else &moods;
-                if (tool.*) |exe| {
-                    batch.clearRetainingCapacity();
-                    argv.clearRetainingCapacity();
-                    argv.appendSlice(gpa, exe) catch return;
-                    argv.appendSlice(gpa, if (which == .styles) &.{ "--top", "5", "--embed" } else &.{ "--patches", "64" }) catch return;
-                    while (batch.items.len < per_run) {
-                        const id = (if (which == .styles)
-                            l.claim(Flag.styled, Flag.claimed_styles, &l.next_styles)
-                        else
-                            l.claim(Flag.mooded, Flag.claimed_moods, &l.next_moods)) orelse break;
-                        batch.append(gpa, id) catch return;
-                        argv.append(gpa, l.path(id)) catch return;
-                    }
-                    const ran = if (batch.items.len == 0)
-                        error.NothingLeft
-                    else if (which == .styles) l.styleRun(argv.items, batch.items) else l.moodRun(argv.items, batch.items);
-                    ran catch |err| {
-                        if (err == error.Canceled) return error.Canceled;
-                        if (err == error.FileNotFound) {
-                            log.warn("no {t}: {s} not found (zig build {t})", .{ which, exe[0], which });
-                        } else if (err != error.NothingLeft) log.warn("{t}: {s}: {t}", .{ which, exe[0], err });
-                        tool.* = null;
-                    };
-                }
+            const both = styles != null;
+            const exe = styles orelse moods.?;
+            batch.clearRetainingCapacity();
+            felt.clearRetainingCapacity();
+            argv.clearRetainingCapacity();
+            argv.appendSlice(gpa, exe) catch return;
+            argv.appendSlice(gpa, if (!both) &.{ "--patches", mood_patches } else if (moods != null) &.{ "--top", "5", "--embed", "--moods", mood_patches } else &.{ "--top", "5", "--embed" }) catch return;
+            while (batch.items.len < per_run) {
+                const id = (if (both)
+                    l.claim(Flag.styled, Flag.claimed_styles, &l.next_styles)
+                else
+                    l.claim(Flag.mooded, Flag.claimed_moods, &l.next_moods)) orelse break;
+                batch.append(gpa, id) catch return;
+                felt.append(gpa, both and moods != null and l.take(id, 0, Flag.mooded, Flag.claimed_moods)) catch return;
+                argv.append(gpa, l.path(id)) catch return;
             }
+            const ran = if (batch.items.len == 0)
+                error.NothingLeft
+            else if (both) l.styleRun(argv.items, batch.items, if (moods != null) felt.items else null) else l.moodRun(argv.items, batch.items);
+            ran catch |err| {
+                if (err == error.Canceled) return error.Canceled;
+                const which = if (both) "styles" else "moods";
+                if (err == error.FileNotFound) {
+                    log.warn("no {s}: {s} not found (zig build {s})", .{ which, exe[0], which });
+                } else if (err != error.NothingLeft) log.warn("{s}: {s}: {t}", .{ which, exe[0], err });
+                if (both) styles = null else moods = null;
+            };
         }
     }
+
+    /// Patches djinn-moods takes of a track, spread over it.
+    const mood_patches = "64";
 
     fn moodRun(l: *Library, argv: []const []const u8, batch: []const u32) !void {
         const io = l.io;
@@ -1241,9 +1263,13 @@ pub const Library = struct {
     /// only while no deck plays: what a deck would otherwise find as the track
     /// loads, kept where it looks.
     fn prepareWorker(l: *Library, tools: Tools) Io.Cancelable!void {
-        if (tools.beats) |p| try l.prepare(.beats, p, null);
+        if (tools.beats) |p| try l.prepare(.beats, p, null, 1);
         l.unclaim(Flag.claimed_prep);
-        if (tools.sections) |p| try l.prepare(.sections, p, tools.stems);
+        // Two djinn-sections side by side, each finding sections while the
+        // other splits, are a tenth faster than one; more are not. 2.5 GB
+        // each, and a deck's stems would take half as long again beside both.
+        const roomy = (std.process.totalSystemMemory() catch 0) >= 16 << 30;
+        if (tools.sections) |p| try l.prepare(.sections, p, tools.stems, if (roomy) 2 else 1);
     }
 
     fn unclaim(l: *Library, bit: u16) void {
@@ -1254,7 +1280,24 @@ pub const Library = struct {
 
     const Ahead = enum { beats, sections };
 
-    fn prepare(l: *Library, comptime which: Ahead, p: Prep, stems: ?[]const u8) Io.Cancelable!void {
+    /// With `workers` tools side by side, all but one only until a deck is
+    /// loaded.
+    fn prepare(l: *Library, which: Ahead, p: Prep, stems: ?[]const u8, workers: usize) Io.Cancelable!void {
+        var found: std.atomic.Value(usize) = .init(0);
+        const t0 = Io.Timestamp.now(l.io, .awake);
+        defer l.next_prep.store(0, .monotonic);
+        {
+            var beside: ?Io.Future(Io.Cancelable!void) = if (workers > 1) l.io.concurrent(prepareWith, .{ l, which, p, stems, &found, true }) catch null else null;
+            defer if (beside) |*f| f.cancel(l.io) catch {};
+            try l.prepareWith(which, p, stems, &found, false);
+            if (beside) |*f| try f.await(l.io);
+        }
+        const n = found.load(.monotonic);
+        if (n > 0) log.info("{t} of {d} tracks found ahead in {d:.0} s", .{ which, n, @as(f64, @floatFromInt(t0.untilNow(l.io, .awake).toNanoseconds())) / 1e9 });
+    }
+
+    /// One tool's share of `prepare`; a `spare` one ends once a deck is loaded.
+    fn prepareWith(l: *Library, which: Ahead, p: Prep, stems: ?[]const u8, found: *std.atomic.Value(usize), spare: bool) Io.Cancelable!void {
         const io = l.io;
         const gpa = l.gpa;
         const done: u16 = if (which == .beats) Flag.beaten else Flag.sectioned | if (stems != null) Flag.stemmed else 0;
@@ -1264,18 +1307,21 @@ pub const Library = struct {
         defer argv.deinit(gpa);
         argv.appendSlice(gpa, p.tool) catch return;
         argv.appendSlice(gpa, if (which == .beats) &.{ "--ids", p.dir } else &.{ "--split", "--out-dir", p.dir }) catch return;
-        if (stems) |s| argv.appendSlice(gpa, &.{ "--keep-stems", s }) catch return;
+        if (stems) |s| {
+            argv.appendSlice(gpa, &.{ "--keep-stems", s }) catch return;
+        } else if (which == .sections) {
+            // Stems only the sections model hears: split faster and rougher.
+            argv.appendSlice(gpa, &.{ "--speed", "1.5", "--overlap", "0" }) catch return;
+        }
         argv.append(gpa, "-") catch return;
 
         var tool: Asker = undefined;
         var running = false;
         defer if (running) tool.end(io);
-        var n: usize = 0;
         // Answers missed in a row.
         var missed: usize = 0;
-        const t0 = Io.Timestamp.now(io, .awake);
-        defer l.next_prep.store(0, .monotonic);
         while (true) {
+            if (spare) if (l.unused) |u| if (!u.f(u.ctx)) break;
             if (l.busy) |b| if (b.f(b.ctx)) {
                 if (running) tool.end(io);
                 running = false;
@@ -1311,10 +1357,9 @@ pub const Library = struct {
             const tab = std.mem.lastIndexOfScalar(u8, answer, '\t') orelse answer.len;
             const hex = if (tab < answer.len) answer[tab + 1 ..] else "-";
             l.prepared(which, dir, id, if (std.mem.eql(u8, hex, "-")) null else hex, stems != null);
-            n += 1;
+            const n = found.fetchAdd(1, .monotonic) + 1;
             if (n % 50 == 0) log.info("{t} ahead: {d} tracks", .{ which, n });
         }
-        if (n > 0) log.info("{t} of {d} tracks found ahead in {d:.0} s", .{ which, n, @as(f64, @floatFromInt(t0.untilNow(io, .awake).toNanoseconds())) / 1e9 });
     }
 
     /// Track `id` done ahead: its files named `hex` in `dir`, or none if it
@@ -1348,7 +1393,8 @@ pub const Library = struct {
         return a.bpm;
     }
 
-    fn styleRun(l: *Library, argv: []const []const u8, batch: []const u32) !void {
+    /// `felt`: the run also gives moods (--moods), kept for the tracks set.
+    fn styleRun(l: *Library, argv: []const []const u8, batch: []const u32, felt: ?[]const bool) !void {
         const io = l.io;
         var child = try std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .inherit });
         defer child.kill(io);
@@ -1360,13 +1406,28 @@ pub const Library = struct {
             error.ReadFailed => return r.err orelse error.ReadFailed,
             else => return err,
         }) |line| {
-            // path, styles, embedding, milliseconds
-            const ms = std.mem.lastIndexOfScalar(u8, line, '\t') orelse continue;
-            const e = std.mem.lastIndexOfScalar(u8, line[0..ms], '\t') orelse continue;
+            // path, styles, embedding, moods if asked for, milliseconds
+            var end = std.mem.lastIndexOfScalar(u8, line, '\t') orelse continue;
+            var feels: []const u8 = "-";
+            if (felt != null) {
+                const m = std.mem.lastIndexOfScalar(u8, line[0..end], '\t') orelse continue;
+                feels = line[m + 1 .. end];
+                end = m;
+            }
+            const e = std.mem.lastIndexOfScalar(u8, line[0..end], '\t') orelse continue;
             const tab = std.mem.lastIndexOfScalar(u8, line[0..e], '\t') orelse continue;
             const id = l.find(line[0..tab]) orelse continue;
-            if (std.mem.indexOfScalar(u32, batch, id)) |j| answered.set(j);
-            l.classified(id, line[tab + 1 .. e], line[e + 1 .. ms]);
+            const j = std.mem.indexOfScalar(u32, batch, id);
+            if (j) |k| answered.set(k);
+            l.classified(id, line[tab + 1 .. e], line[e + 1 .. end]);
+            // "-": djinn-styles has no moods to give; djinn-moods will say why.
+            if (j) |k| if (felt) |f| if (f[k] and !std.mem.eql(u8, feels, "-")) {
+                var out: [128]u8 = undefined;
+                const tabbed = out[0..@min(feels.len, out.len)];
+                _ = std.mem.replace(u8, feels[0..tabbed.len], " ", "\t", tabbed);
+                l.setFeels(id, parseFeels(tabbed));
+                l.appendFmt("M\t{d}{s}{s}\n", .{ id, if (tabbed.len > 0) "\t" else "", tabbed });
+            };
         }
         const term = try child.wait(io);
         if (!term.success()) return error.DjinnStylesFailed;
@@ -1374,6 +1435,10 @@ pub const Library = struct {
         for (batch, 0..) |id, j| if (!answered.isSet(j)) {
             l.setStyles(id, "", false);
             l.appendFmt("S\t{d}\t0\t\n", .{id});
+            if (felt) |f| if (f[j]) {
+                l.setFeels(id, @splat(no_feel));
+                l.appendFmt("M\t{d}\n", .{id});
+            };
         };
     }
 
@@ -1736,17 +1801,17 @@ pub const Library = struct {
         defer l.emb_lock.unlock(io);
         l.lock.lockSharedUncancelable(io);
         defer l.lock.unlockShared(io);
-        const best = try l.gpa.alloc(Pick, n);
-        defer l.gpa.free(best);
-        var found: usize = 0;
+        const kept = try l.gpa.alloc(Cand, @max(n, keep));
+        defer l.gpa.free(kept);
+        var best: []const Cand = &.{};
         if (ref < l.paths.items.len and l.flagsOf(ref) & Flag.embedded != 0 and bpm > 0 and l.stats != null and l.stats.?.count > 1) {
             try l.mapEmbeddings();
             defer l.unmapEmbeddings();
-            if ((@as(usize, ref) + 1) * record <= l.emb_map.len) found = l.rankAlike(best, ref, bpm, key, not);
+            if ((@as(usize, ref) + 1) * record <= l.emb_map.len) best = l.rankAlike(kept, ref, bpm, key, not);
         }
         try w.writeByte('[');
         const t = l.tracks.slice();
-        for (best[0..found], 0..) |p, j| {
+        for (best[0..@min(n, best.len)], 0..) |p, j| {
             if (j > 0) try w.writeByte(',');
             var js: std.json.Stringify = .{ .writer = w };
             try js.beginArray();
@@ -1760,14 +1825,16 @@ pub const Library = struct {
         try w.writeByte(']');
     }
 
-    const Pick = struct { id: u32, score: f32 };
     const V = @Vector(16, f32);
 
-    fn rankAlike(l: *Library, best: []Pick, ref: u32, bpm: f32, key: u8, not: u32) usize {
+    /// The sounds rank them all, the full cosine the `kept.len` best; best
+    /// first.
+    fn rankAlike(l: *Library, kept: []Cand, ref: u32, bpm: f32, key: u8, not: u32) []Cand {
         var lk: Likeness = undefined;
         lk.init(l, ref);
+        const near = Near.init(l, ref);
         const t = l.tracks.slice();
-        var found: usize = 0;
+        var best: Best = .{ .items = kept };
         const map_n = l.emb_map.len / record;
         for (0..l.paths.items.len) |i| {
             const id: u32 = @intCast(i);
@@ -1776,18 +1843,11 @@ pub const Library = struct {
             if (f & (Flag.embedded | Flag.analysed | Flag.hidden) != Flag.embedded | Flag.analysed) continue;
             const b = t.items(.bpm)[id];
             if (b <= 0 or @abs(bpmOff(b, bpm)) > 0.08 or !keysMix(t.items(.key)[id], key)) continue;
-            const score = lk.of(l, id);
-            // Kept best first.
-            var at = found;
-            while (at > 0 and best[at - 1].score < score) : (at -= 1) {
-                if (at < best.len) best[at] = best[at - 1];
-            }
-            if (at < best.len) {
-                best[at] = .{ .id = id, .score = score };
-                found = @min(found + 1, best.len);
-            }
+            const sim = if (near) |*nr| nr.of(l, id) orelse lk.of(l, id) else lk.of(l, id);
+            best.offer(.{ .id = id, .score = sim, .embedded = true });
         }
-        return found;
+        for (best.items[0..best.n]) |*c| c.score = lk.of(l, c.id);
+        return best.sorted();
     }
 
     /// The cosine of an embedding with one track's, each dimension
@@ -1833,6 +1893,112 @@ pub const Library = struct {
                 nn += z * z;
             }
             return @reduce(.Add, dot) / @sqrt(@max(@reduce(.Add, nn) * lk.rr, 1e-12));
+        }
+    };
+
+    /// A track's sound in 64 numbers: its embedding standardized as 3,077
+    /// reference tracks' (DJ mixes', ~/Music) and put on their 64 main axes.
+    /// Centred on the library's mean, its cosine ranks candidates nearly as
+    /// `Likeness` does, from 36 times less memory.
+    const sound_dims = 64;
+    const Sound = [sound_dims]f16;
+    const SV = @Vector(sound_dims, f32);
+
+    /// sound64.bin: o (64 f32), then W (embedding_size × 64 f16); a sound is
+    /// Wᵀx − o.
+    const Basis = struct {
+        w: [embedding_size][sound_dims]f32,
+        o: [sound_dims]f32,
+
+        fn make(gpa: Allocator) !*Basis {
+            const raw = @embedFile("sound64.bin");
+            comptime std.debug.assert(raw.len == 4 * sound_dims + 2 * sound_dims * embedding_size);
+            const b = try gpa.create(Basis);
+            for (&b.o, 0..) |*x, k| x.* = @bitCast(std.mem.readInt(u32, raw[4 * k ..][0..4], .little));
+            const w = raw[4 * sound_dims ..];
+            for (&b.w, 0..) |*row, i| for (row, 0..) |*x, k| {
+                x.* = @as(f16, @bitCast(std.mem.readInt(u16, w[2 * (i * sound_dims + k) ..][0..2], .little)));
+            };
+            return b;
+        }
+
+        /// The sound of `e`, an embedding or a mean of them.
+        fn of(b: *const Basis, comptime T: type, e: []const T) SV {
+            var acc: SV = @splat(0);
+            for (e, &b.w) |x, row| acc = @mulAdd(SV, @splat(@as(f32, @floatCast(x))), row, acc);
+            return acc - @as(SV, b.o);
+        }
+    };
+
+    /// The caller holds `emb_lock`, the stats summed.
+    fn keepSound(l: *Library, id: u32, e: []const f16) void {
+        if (id >= l.sounds.items.len) l.sounds.appendNTimes(l.gpa, @splat(0), id + 1 - l.sounds.items.len) catch return;
+        l.sounds.items[id] = @as(@Vector(sound_dims, f16), @floatCast(l.basis.?.of(f16, e)));
+    }
+
+    /// The cosine of sounds with one track's, centred on the library's mean.
+    const Near = struct {
+        mean: SV,
+        r: SV,
+        rr: f32,
+
+        /// Null if `ref` has no sound.
+        fn init(l: *const Library, ref: u32) ?Near {
+            if (ref >= l.sounds.items.len) return null;
+            const s = l.stats.?;
+            var c: [embedding_size]f32 = undefined;
+            for (&c, s.sum) |*x, a| x.* = @floatCast(a / s.count);
+            const mean = l.basis.?.of(f32, &c);
+            const r = unpack(&l.sounds.items[ref]) - mean;
+            return .{ .mean = mean, .r = r, .rr = @reduce(.Add, r * r) };
+        }
+
+        fn of(nr: *const Near, l: *const Library, id: u32) ?f32 {
+            if (id >= l.sounds.items.len) return null;
+            const z = unpack(&l.sounds.items[id]) - nr.mean;
+            return @reduce(.Add, z * nr.r) / @sqrt(@max(@reduce(.Add, z * z) * nr.rr, 1e-12));
+        }
+
+        fn unpack(x: *const Sound) SV {
+            return @floatCast(@as(@Vector(sound_dims, f16), x.*));
+        }
+    };
+
+    /// The `items.len` best candidates offered (by score, then the lower
+    /// id), the worst on top.
+    const Best = struct {
+        items: []Cand,
+        n: usize = 0,
+
+        fn worse(a: Cand, b: Cand) bool {
+            return a.score < b.score or (a.score == b.score and a.id > b.id);
+        }
+
+        fn offer(h: *Best, c: Cand) void {
+            var at: usize = undefined;
+            if (h.n < h.items.len) {
+                at = h.n;
+                h.n += 1;
+                while (at > 0 and worse(c, h.items[(at - 1) / 2])) : (at = (at - 1) / 2) h.items[at] = h.items[(at - 1) / 2];
+            } else {
+                if (h.n == 0 or !worse(h.items[0], c)) return;
+                at = 0;
+                while (true) {
+                    var k = 2 * at + 1;
+                    if (k >= h.n) break;
+                    if (k + 1 < h.n and worse(h.items[k + 1], h.items[k])) k += 1;
+                    if (!worse(h.items[k], c)) break;
+                    h.items[at] = h.items[k];
+                    at = k;
+                }
+            }
+            h.items[at] = c;
+        }
+
+        /// Best first.
+        fn sorted(h: *Best) []Cand {
+            std.mem.sort(Cand, h.items[0..h.n], {}, Cand.better);
+            return h.items[0..h.n];
         }
     };
 
@@ -1896,22 +2062,14 @@ pub const Library = struct {
         defer l.lock.unlockShared(io);
         if (ref >= l.paths.items.len) return w.writeAll("{\"root\":null,\"picks\":[]}");
         const t = l.tracks.slice();
-        const index = try l.energyIndex(gpa, t);
-        defer gpa.free(index);
-        const fz = l.feelNorm(t);
-        var skip: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        const count = l.paths.items.len;
+        const jc = try l.journeyCache(t, course.go == .peak);
+        var skip: std.DynamicBitSetUnmanaged = try .initEmpty(gpa, count);
         defer skip.deinit(gpa);
-        for (not) |id| try skip.put(gpa, id, {});
-        var played: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        for (not) |id| if (id < count) skip.set(id);
+        var played: std.DynamicBitSetUnmanaged = try .initEmpty(gpa, count);
         defer played.deinit(gpa);
-        for (course.played) |id| try played.put(gpa, id, {});
-        // The energies known, sorted: where a track stands among them.
-        var ranked: std.ArrayList(f32) = .empty;
-        defer ranked.deinit(gpa);
-        if (course.go == .peak) {
-            for (index) |x| if (!std.math.isNan(x)) try ranked.append(gpa, x);
-            std.mem.sort(f32, ranked.items, {}, std.sort.asc(f32));
-        }
+        for (course.played) |id| if (id < count) played.set(id);
 
         const lk = try gpa.create(Likeness);
         defer gpa.destroy(lk);
@@ -1927,15 +2085,17 @@ pub const Library = struct {
             }
         }
         const map_n = if (likeable) l.emb_map.len / record else 0;
+        const near: ?Near = if (likeable) Near.init(l, ref) else null;
 
-        const aim = aimOf(course.go);
-        var cands: std.ArrayList(Cand) = .empty;
-        defer cands.deinit(gpa);
+        const sc: Scorer = .{ .t = t, .jc = jc, .course = course, .aim = aimOf(course.go), .ref = ref, .played = &played };
         const rbpm = t.items(.bpm)[ref];
-        const rkey = t.items(.key)[ref];
-        if (l.flagsOf(ref) & Flag.analysed != 0 and rbpm > 0) for (0..l.paths.items.len) |i| {
+        const kept = try gpa.alloc(Cand, if (near != null or !likeable) @min(keep, count) else count);
+        defer gpa.free(kept);
+        var best: Best = .{ .items = kept };
+        // The sounds rank them all; the full cosine scores the best again.
+        if (l.flagsOf(ref) & Flag.analysed != 0 and rbpm > 0) for (0..count) |i| {
             const id: u32 = @intCast(i);
-            if (id == ref or skip.contains(id)) continue;
+            if (id == ref or skip.isSet(id)) continue;
             const f = l.flagsOf(id);
             if (f & (Flag.analysed | Flag.hidden) != Flag.analysed) continue;
             const b = t.items(.bpm)[id];
@@ -1943,11 +2103,52 @@ pub const Library = struct {
             const off = bpmOff(b, rbpm);
             if (@abs(off) > 0.08) continue;
             const embedded = f & Flag.embedded != 0 and id < map_n;
-            const sim: f32 = if (embedded) lk.of(l, id) else 0;
+            const sim: f32 = if (!embedded) 0 else if (near) |*nr| nr.of(l, id) orelse lk.of(l, id) else lk.of(l, id);
+            best.offer(.{ .id = id, .score = sc.score(id, off, sim, false), .embedded = embedded });
+        };
+        for (best.items[0..best.n]) |*c| {
+            const sim: f32 = if (c.embedded) lk.of(l, c.id) else 0;
+            c.score = sc.score(c.id, bpmOff(t.items(.bpm)[c.id], rbpm), sim, true);
+        }
+        const ranked = best.sorted();
+        const picks = try gpa.alloc(Cand, @min(n, ranked.len));
+        defer gpa.free(picks);
+        try l.diverse(lk, likeable, ranked[0..@min(ranked.len, 64)], picks);
+
+        try w.writeAll("{\"root\":");
+        try l.journeyRow(w, t, jc, ref);
+        try w.writeAll(",\"picks\":[");
+        for (picks, 0..) |c, j| {
+            if (j > 0) try w.writeByte(',');
+            try l.journeyRow(w, t, jc, c.id);
+        }
+        try w.writeAll("]}");
+    }
+
+    /// How many candidates the sounds keep for the full cosine: the same
+    /// picks as scoring them all, on the pilot's tracks and on 276,300 made
+    /// from them (README, Journey).
+    const keep = 1024;
+
+    const Scorer = struct {
+        t: TrackSlice,
+        jc: *const JourneyCache,
+        course: Course,
+        aim: Aim,
+        ref: u32,
+        played: *const std.DynamicBitSetUnmanaged,
+
+        /// Track `id`'s, `off` from the tempo, `sim` its sound's likeness;
+        /// `full`: the same song's and artist's too (their tags are slower).
+        fn score(sc: *const Scorer, id: u32, off: f32, sim: f32, comptime full: bool) f32 {
+            const t = sc.t;
+            const ref = sc.ref;
+            const aim = sc.aim;
+            const course = sc.course;
+            const index = sc.jc.index.items;
             // Each push in -1..1, 1 the best.
             const energy: f32 = if (std.math.isNan(index[id]) or std.math.isNan(index[ref])) -0.3 else if (course.go == .peak) peak: {
-                const below = std.sort.lowerBound(f32, ranked.items, index[id], orderF32);
-                const top = @as(f32, @floatFromInt(below)) / @as(f32, @floatFromInt(@max(ranked.items.len, 1)));
+                const top = @as(f32, @floatFromInt(sc.jc.below.items[id])) / @as(f32, @floatFromInt(@max(sc.jc.known, 1)));
                 // Not down from where the night is.
                 break :peak 2 * top - 1 - @as(f32, if (index[id] < index[ref]) 0.5 else 0);
             } else move: {
@@ -1958,44 +2159,80 @@ pub const Library = struct {
             };
             const shared = sharesStyle(t, ref, id);
             const other = otherStyle(t, ref, id);
-            var score = learned.tempo * @abs(off - aim.off) + aim.energy * energy;
+            var sum = learned.tempo * @abs(off - aim.off) + aim.energy * energy;
             // Nor the tempo much the other way.
-            if (aim.off * off < 0 and @abs(off) > 0.02) score -= 1;
+            if (aim.off * off < 0 and @abs(off) > 0.02) sum -= 1;
             if (course.go == .@"switch") {
-                score += 0.5 * learned.sound * sim + @as(f32, if (other) 0.8 else if (shared) -0.8 else 0);
+                sum += 0.5 * learned.sound * sim + @as(f32, if (other) 0.8 else if (shared) -0.8 else 0);
             } else {
-                score += learned.sound * sim + @as(f32, if (shared) learned.shared else if (other) learned.other else 0);
+                sum += learned.sound * sim + @as(f32, if (shared) learned.shared else if (other) learned.other else 0);
             }
-            if (course.key == .mix) score += @as(f32, if (keysMix(t.items(.key)[id], rkey)) 1 else -1);
+            if (course.key == .mix) sum += @as(f32, if (keysMix(t.items(.key)[id], t.items(.key)[ref])) 1 else -1);
             const voice = t.items(.feels)[id][@intFromEnum(Feel.voice)];
             if (course.vocals != .any) {
                 const v: f32 = if (voice == no_feel) -0.3 else std.math.clamp((@as(f32, @floatFromInt(voice)) - 125) / 125, -1, 1);
-                score += 0.9 * if (course.vocals == .vocal) v else -v;
+                sum += 0.9 * if (course.vocals == .vocal) v else -v;
             }
             switch (course.fresh) {
                 .any => {},
-                .new => score += 0.9 * @as(f32, if (played.contains(id)) -1 else 0.3),
-                .known => score += 0.9 * @as(f32, if (played.contains(id)) 1 else -0.5),
+                .new => sum += 0.9 * @as(f32, if (sc.played.isSet(id)) -1 else 0.3),
+                .known => sum += 0.9 * @as(f32, if (sc.played.isSet(id)) 1 else -0.5),
             }
             // Another version of the same song is not where a night goes,
             // nor the same artist twice running.
-            if (sameSong(t, ref, id)) score -= 1 else if (sameTag(t, ref, id, 1)) score -= 0.1;
-            try cands.append(gpa, .{ .id = id, .score = score, .embedded = embedded });
-        };
-
-        std.mem.sort(Cand, cands.items, {}, Cand.better);
-        const picks = try gpa.alloc(Cand, @min(n, cands.items.len));
-        defer gpa.free(picks);
-        try l.diverse(lk, likeable, cands.items[0..@min(cands.items.len, 64)], picks);
-
-        try w.writeAll("{\"root\":");
-        try l.journeyRow(w, t, index, &fz, ref);
-        try w.writeAll(",\"picks\":[");
-        for (picks, 0..) |c, j| {
-            if (j > 0) try w.writeByte(',');
-            try l.journeyRow(w, t, index, &fz, c.id);
+            if (full) {
+                if (sameSong(t, ref, id)) sum -= 1 else if (sameTag(t, ref, id, 1)) sum -= 0.1;
+            }
+            return sum;
         }
-        try w.writeAll("]}");
+    };
+
+    /// What a journey needs of the whole library, made again when `gen`
+    /// moves; guarded by `emb_lock`.
+    const JourneyCache = struct {
+        gen: u64 = 0,
+        tracks: usize = 0,
+        /// `energyIndex`.
+        index: std.ArrayList(f32) = .empty,
+        /// How many energies are known, and how many below each track's
+        /// (once `ranked`).
+        known: u32 = 0,
+        below: std.ArrayList(u32) = .empty,
+        ranked: bool = false,
+        fz: FeelNorm = .{},
+    };
+
+    /// The caller holds `emb_lock`, and `lock` shared.
+    fn journeyCache(l: *Library, t: TrackSlice, ranks: bool) !*const JourneyCache {
+        const gpa = l.gpa;
+        const jc = &l.jc;
+        const gen = l.gen.load(.acquire);
+        const count = l.paths.items.len;
+        if (jc.gen != gen or jc.tracks != count) {
+            jc.gen = 0;
+            try jc.index.resize(gpa, count);
+            l.energyIndex(t, jc.index.items);
+            jc.known = 0;
+            for (jc.index.items) |x| jc.known += @intFromBool(!std.math.isNan(x));
+            jc.fz = l.feelNorm(t);
+            jc.ranked = false;
+            jc.gen = gen;
+            jc.tracks = count;
+        }
+        if (ranks and !jc.ranked) {
+            const sorted = try gpa.alloc(f32, jc.known);
+            defer gpa.free(sorted);
+            var k: usize = 0;
+            for (jc.index.items) |x| if (!std.math.isNan(x)) {
+                sorted[k] = x;
+                k += 1;
+            };
+            std.sort.pdq(f32, sorted, {}, std.sort.asc(f32));
+            try jc.below.resize(gpa, count);
+            for (jc.below.items, jc.index.items) |*b, x| b.* = if (std.math.isNan(x)) 0 else @intCast(std.sort.lowerBound(f32, sorted, x, orderF32));
+            jc.ranked = true;
+        }
+        return jc;
     }
 
     fn orderF32(a: f32, b: f32) std.math.Order {
@@ -2027,10 +2264,12 @@ pub const Library = struct {
         var sum: [feels_n]f64 = @splat(0);
         var sq: [feels_n]f64 = @splat(0);
         var count: f64 = 0;
+        var logits: [256]f32 = undefined;
+        for (&logits, 0..) |*y, v| y.* = logit(@intCast(v));
         for (t.items(.feels)[0..l.paths.items.len], 0..) |v, i| {
             if (v[0] == no_feel or l.flagsOf(@intCast(i)) & Flag.hidden != 0) continue;
             for (v, &sum, &sq) |x, *a, *b| {
-                const y = logit(x);
+                const y = logits[x];
                 a.* += y;
                 b.* += y * y;
             }
@@ -2052,7 +2291,7 @@ pub const Library = struct {
         embedded: bool,
 
         fn better(_: void, a: Cand, b: Cand) bool {
-            return a.score > b.score;
+            return a.score > b.score or (a.score == b.score and a.id < b.id);
         }
     };
 
@@ -2146,9 +2385,8 @@ pub const Library = struct {
     /// (nan: unknown): the mean of its measures' z-scores, tempo among them
     /// (folded into 80-160), as the DJ-mix study made it. The caller holds
     /// `lock` shared.
-    fn energyIndex(l: *Library, gpa: Allocator, t: TrackSlice) ![]f32 {
-        const n = l.paths.items.len;
-        const index = try gpa.alloc(f32, n);
+    fn energyIndex(l: *Library, t: TrackSlice, index: []f32) void {
+        const n = index.len;
         @memset(index, std.math.nan(f32));
         var sum: [5]f64 = @splat(0);
         var sq: [5]f64 = @splat(0);
@@ -2161,7 +2399,7 @@ pub const Library = struct {
             }
             count += 1;
         }
-        if (count < 2) return index;
+        if (count < 2) return;
         var mu: [5]f64 = undefined;
         var k: [5]f64 = undefined;
         for (&mu, &k, sum, sq) |*m, *kk, a, b| {
@@ -2182,7 +2420,6 @@ pub const Library = struct {
         const im = isum / count;
         const isd: f32 = @floatCast(@sqrt(@max(isq / count - im * im, 1e-12)));
         for (index) |*x| x.* = (x.* - @as(f32, @floatCast(im))) / isd;
-        return index;
     }
 
     fn measures(l: *Library, t: TrackSlice, id: u32) ?[5]f64 {
@@ -2209,7 +2446,9 @@ pub const Library = struct {
         return @intCast(@min(10, 1 + below * 10 / n));
     }
 
-    fn journeyRow(l: *Library, w: *Io.Writer, t: TrackSlice, index: []const f32, fz: *const FeelNorm, id: u32) !void {
+    fn journeyRow(l: *Library, w: *Io.Writer, t: TrackSlice, jc: *const JourneyCache, id: u32) !void {
+        const index = jc.index.items;
+        const fz = &jc.fz;
         var js: std.json.Stringify = .{ .writer = w };
         try js.beginArray();
         try js.write(id);
@@ -2261,9 +2500,9 @@ pub const Library = struct {
         l.emb_map = &.{};
     }
 
-    /// The sums `alike` standardizes with, over the embeddings known; then
-    /// each new one adds to them. Read, not mapped: the pages stay out of
-    /// djinn's memory.
+    /// The sums `alike` standardizes with, over the embeddings known, and
+    /// their sounds; then each new one adds to them. Read, not mapped: the
+    /// pages stay out of djinn's memory.
     fn sumEmbeddings(l: *Library) !void {
         const io = l.io;
         const gpa = l.gpa;
@@ -2280,8 +2519,12 @@ pub const Library = struct {
             have = try .initEmpty(gpa, flags.len);
             for (flags, 0..) |*f, i| if (@atomicLoad(u16, f, .acquire) & Flag.embedded != 0) have.set(i);
         }
-        l.emb_lock.lockUncancelable(io);
-        defer l.emb_lock.unlock(io);
+        // Read without `emb_lock`: journeys go on meanwhile, without sounds.
+        const basis = l.basis orelse try Basis.make(gpa);
+        errdefer if (l.basis == null) gpa.destroy(basis);
+        var sounds: std.ArrayList(Sound) = .empty;
+        errdefer sounds.deinit(gpa);
+        try sounds.appendNTimes(gpa, @splat(0), have.bit_length);
         if (l.emb_file) |f| {
             const per: usize = 256;
             const buf = try gpa.alignedAlloc(u8, .@"64", per * record);
@@ -2291,12 +2534,19 @@ pub const Library = struct {
                 const n: usize = @min(per, have.bit_length - at);
                 const got = try f.readPositionalAll(io, buf[0 .. n * record], @as(u64, at) * record);
                 for (0..@min(n, got / record)) |j| if (have.isSet(at + j)) {
-                    addStats(s, @alignCast(std.mem.bytesAsSlice(f16, buf[j * record ..][0..record])));
+                    const e: []const f16 = @alignCast(std.mem.bytesAsSlice(f16, buf[j * record ..][0..record]));
+                    addStats(s, e);
+                    sounds.items[at + j] = @as(@Vector(sound_dims, f16), @floatCast(basis.of(f16, e)));
                 };
             }
         }
+        l.emb_lock.lockUncancelable(io);
+        defer l.emb_lock.unlock(io);
+        l.basis = basis;
         if (l.stats) |old| gpa.destroy(old);
         l.stats = s;
+        l.sounds.deinit(gpa);
+        l.sounds = sounds;
         if (s.count > 0) log.info("{d} embeddings summed in {d} ms", .{ s.count, @divTrunc(t0.untilNow(io, .awake).toNanoseconds(), std.time.ns_per_ms) });
     }
 
@@ -2679,6 +2929,15 @@ test "what is learnt survives a restart" {
     try testing.expectEqual(@as(f64, 1), l.stats.?.count);
     try l.mapEmbeddings();
     try testing.expectEqualSlices(u8, &e, std.mem.sliceAsBytes(l.embedding(1)));
+}
+
+test "the best kept: by score, ties to the lower id" {
+    var items: [3]Library.Cand = undefined;
+    var best: Library.Best = .{ .items = &items };
+    for ([_]f32{ 0.1, 0.5, 0.3, 0.5, 0.9, 0.2, 0.5 }, 0..) |s, i| best.offer(.{ .id = @intCast(i), .score = s, .embedded = false });
+    var ids: [3]u32 = undefined;
+    for (best.sorted(), &ids) |c, *id| id.* = c.id;
+    try testing.expectEqualSlices(u32, &.{ 4, 1, 3 }, &ids);
 }
 
 test "sounds like: the closest that mix, each dimension standardized" {

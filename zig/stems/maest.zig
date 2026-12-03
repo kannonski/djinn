@@ -50,6 +50,8 @@ pub const Model = struct {
     head: Lin,
     window: Array,
     mel: Array,
+    /// `forward` compiled: each window's logits, then its embedding.
+    compiled: Compiled,
 
     /// `dir` holds model.safetensors and config.json (for the labels).
     pub fn load(gpa: Allocator, io: std.Io, dir: []const u8) !*Model {
@@ -105,11 +107,13 @@ pub const Model = struct {
         }
         try m.constants();
         try mlx.eval(m.ctx.owned.items);
+        m.compiled = try Compiled.init(gpa, m);
         return m;
     }
 
     pub fn deinit(m: *Model) void {
         const gpa = m.ctx.gpa;
+        m.compiled.deinit();
         m.ctx.deinit();
         m.arena.deinit();
         gpa.destroy(m);
@@ -188,7 +192,14 @@ pub const Model = struct {
         const pooled = try ctx.reshape(try ctx.mean(try layerNorm(ctx, try ctx.sliceAxis(x, 1, 0, 2), m.norm), &.{1}), &.{ b, d });
         return .{ .logits = try linear(ctx, try layerNorm(ctx, pooled, m.head_norm), m.head), .embedding = embedding };
     }
+
+    fn traced(m: *Model, ctx: *Ctx, spect: Array) Error!Array {
+        const y = try m.forward(ctx, spect);
+        return ctx.concat(&.{ y.logits, y.embedding }, 1);
+    }
 };
+
+const Compiled = mlx.Compiled(Model, Model.traced);
 
 /// Where a track's windows start: every 30 s, the last only when at least
 /// 10 s long (or when it is the only one), at most `max` of them spread over
@@ -254,19 +265,23 @@ pub fn classify(m: *const Model, gpa: Allocator, mono: []const f32, batch: usize
         var parts: [64]Array = undefined;
         for (starts[i .. i + n], 0..) |s, k| parts[k] = try m.spectrogram(&ctx, gpa, mono[s..@min(mono.len, s + window_samples)]);
         const spect = try ctx.stack(parts[0..n], 0);
-        const y = try m.forward(&ctx, spect);
-        const p = try ctx.sigmoid(y.logits);
-        if (dump != null) try mlx.eval(&.{ spect, y.logits, p, y.embedding }) else try mlx.eval(&.{ p, y.embedding });
-        if (dump) |out| {
-            try out.spect.appendSlice(gpa, mlx.dataF32(spect));
-            try out.logits.appendSlice(gpa, mlx.dataF32(y.logits));
-            try out.embedding.appendSlice(gpa, mlx.dataF32(y.embedding));
-        }
+        // Each row: the window's logits, then its embedding.
+        const both = try m.compiled.apply(&ctx, spect);
+        const p = try ctx.sigmoid(try ctx.sliceAxis(both, 1, 0, @intCast(n_labels)));
+        if (dump != null) ctx.releaseAllButThese(&.{ spect, both, p }) else ctx.releaseAllButThese(&.{ both, p });
+        if (dump != null) try mlx.eval(&.{ spect, both, p }) else try mlx.eval(&.{ both, p });
         const v = mlx.dataF32(p);
-        const e = mlx.dataF32(y.embedding);
+        const rows = mlx.dataF32(both);
+        const row = n_labels + embedding_size;
+        if (dump) |out| try out.spect.appendSlice(gpa, mlx.dataF32(spect));
         for (0..n) |k| {
+            const e = rows[k * row + n_labels ..][0..embedding_size];
             for (mean, v[k * n_labels ..][0..n_labels]) |*acc, x| acc.* += x;
-            for (emb, e[k * embedding_size ..][0..embedding_size]) |*acc, x| acc.* += x;
+            for (emb, e) |*acc, x| acc.* += x;
+            if (dump) |out| {
+                try out.logits.appendSlice(gpa, rows[k * row ..][0..n_labels]);
+                try out.embedding.appendSlice(gpa, e);
+            }
         }
         ctx.release();
         i += n;

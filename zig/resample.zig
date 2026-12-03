@@ -316,17 +316,92 @@ pub fn resampleStereo(gpa: Allocator, io: Io, stereo: []const f32, src_sr: u32, 
 
     const out = try gpa.alloc(f32, expected * 2);
     errdefer gpa.free(out);
-    var right = io.async(resampleChannel, .{ gpa, sinc, stereo, 1, ratio, out });
+    var right = io.async(resampleChannel, .{ gpa, sinc, stereo, 2, 1, ratio, out });
     defer right.cancel(io) catch {};
-    try resampleChannel(gpa, sinc, stereo, 0, ratio, out);
+    try resampleChannel(gpa, sinc, stereo, 2, 0, ratio, out);
     try right.await(io);
     return out;
 }
 
-/// Channel `ch` of interleaved stereo `src` into channel `ch` of `dst`.
-fn resampleChannel(gpa: Allocator, sinc: *const Sinc, src: []const f32, ch: usize, ratio: f64, dst: []f32) !void {
-    const frames = src.len / 2;
-    const expected = dst.len / 2;
+/// Resample mono: as either channel of `resampleStereo`.
+pub fn resampleMono(gpa: Allocator, mono: []const f32, src_sr: u32, dst_sr: u32) ![]f32 {
+    if (src_sr == dst_sr or mono.len == 0) return gpa.dupe(f32, mono);
+    const ratio = @as(f64, @floatFromInt(dst_sr)) / @as(f64, @floatFromInt(src_sr));
+    const sinc = try gpa.create(Sinc);
+    defer gpa.destroy(sinc);
+    sinc.init(if (ratio >= 1.0) f_cutoff else f_cutoff * @as(f32, @floatCast(ratio)));
+    const out = try gpa.alloc(f32, @intFromFloat(@round(@as(f64, @floatFromInt(mono.len)) * ratio)));
+    errdefer gpa.free(out);
+    try resampleChannel(gpa, sinc, mono, 1, 0, ratio, out);
+    return out;
+}
+
+/// Resample mono where only its spectrogram matters: 32 taps a sample when
+/// the rates are in a small ratio (an eighth of `resampleMono`'s work), else
+/// as `resampleMono`.
+pub fn resampleMonoQuick(gpa: Allocator, mono: []const f32, src_sr: u32, dst_sr: u32) ![]f32 {
+    const g = std.math.gcd(src_sr, dst_sr);
+    const up = dst_sr / g;
+    const down = src_sr / g;
+    const half = 16;
+    const Q = @Vector(2 * half, f32);
+    var kernels: [16][2 * half]f32 = undefined;
+    if (src_sr == dst_sr or mono.len == 0 or up > kernels.len) return resampleMono(gpa, mono, src_sr, dst_sr);
+
+    // kernels[p][j] weighs input i - (half - 1) + j for the output at input i + p / up.
+    const cutoff: f64 = f_cutoff * @min(1.0, @as(f64, @floatFromInt(dst_sr)) / @as(f64, @floatFromInt(src_sr)));
+    for (kernels[0..up], 0..) |*k, p| {
+        var w: [2 * half]f64 = undefined;
+        var sum: f64 = 0;
+        for (&w, 0..) |*v, j| {
+            const x = @as(f64, @floatFromInt(j)) - (half - 1) - @as(f64, @floatFromInt(p)) / @as(f64, @floatFromInt(up));
+            const a = std.math.pi * cutoff * x;
+            v.* = (0.5 + 0.5 * @cos(std.math.pi * x / half)) * (if (x == 0) 1.0 else @sin(a) / a);
+            sum += v.*;
+        }
+        for (k, w) |*o, v| o.* = @floatCast(v / sum);
+    }
+
+    const n = mono.len;
+    const out = try gpa.alloc(f32, @intFromFloat(@round(@as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(up)) / @as(f64, @floatFromInt(down)))));
+    var i: usize = 0;
+    var p: usize = 0;
+    for (out) |*o| {
+        if (i >= half - 1 and i + half + 1 <= n) {
+            const x: Q = mono[i - (half - 1) ..][0 .. 2 * half].*;
+            o.* = @reduce(.Add, x * @as(Q, kernels[p]));
+        } else {
+            var s: f32 = 0;
+            for (kernels[p], 0..) |c, j| {
+                if (i + j >= half - 1 and i + j - (half - 1) < n) s += c * mono[i + j - (half - 1)];
+            }
+            o.* = s;
+        }
+        p += down;
+        i += p / up;
+        p %= up;
+    }
+    return out;
+}
+
+test "the quick resampling is the long one's, near enough" {
+    const gpa = std.testing.allocator;
+    var x: [20_000]f32 = undefined;
+    for (&x, 0..) |*v, i| v.* = @sin(@as(f32, @floatFromInt(i)) * 0.21) + 0.5 * @sin(@as(f32, @floatFromInt(i)) * 0.6);
+    for ([_][2]u32{ .{ 29_400, 44_100 }, .{ 44_100, 29_400 }, .{ 44_100, 22_050 } }) |r| {
+        const long = try resampleMono(gpa, &x, r[0], r[1]);
+        defer gpa.free(long);
+        const quick = try resampleMonoQuick(gpa, &x, r[0], r[1]);
+        defer gpa.free(quick);
+        try std.testing.expectEqual(long.len, quick.len);
+        for (long[200 .. long.len - 200], quick[200 .. quick.len - 200]) |a, b| try std.testing.expectApproxEqAbs(a, b, 0.02);
+    }
+}
+
+/// Channel `ch` of `src`, `channels` interleaved, into channel `ch` of `dst`.
+fn resampleChannel(gpa: Allocator, sinc: *const Sinc, src: []const f32, channels: usize, ch: usize, ratio: f64, dst: []f32) !void {
+    const frames = src.len / channels;
+    const expected = dst.len / channels;
     const out_max = Channel.outputMax(ratio);
     // No delay to trim: the first output is centred on the first input frame
     // (djinn trimmed rubato's output_delay too, which put tracks early by it).
@@ -343,7 +418,7 @@ fn resampleChannel(gpa: Allocator, sinc: *const Sinc, src: []const f32, ch: usiz
     var pos: usize = 0;
     while (len < expected) : (pos += chunk) {
         const take = if (pos < frames) @min(chunk, frames - pos) else 0;
-        for (in[0..take], 0..) |*v, i| v.* = src[2 * (pos + i) + ch];
+        for (in[0..take], 0..) |*v, i| v.* = src[channels * (pos + i) + ch];
         @memset(in[take..], 0);
         const n = st.process(&in, raw[len..]);
         if (n == 0) break;
@@ -351,8 +426,30 @@ fn resampleChannel(gpa: Allocator, sinc: *const Sinc, src: []const f32, ch: usiz
     }
 
     const end = @min(expected, len);
-    for (raw[0..end], 0..) |v, i| dst[2 * i + ch] = v;
-    for (end..expected) |i| dst[2 * i + ch] = 0;
+    for (raw[0..end], 0..) |v, i| dst[channels * i + ch] = v;
+    for (end..expected) |i| dst[channels * i + ch] = 0;
+}
+
+test "mono resamples as a channel of stereo" {
+    const gpa = std.testing.allocator;
+    const frames = 5000;
+    const mono = try gpa.alloc(f32, frames);
+    defer gpa.free(mono);
+    const stereo = try gpa.alloc(f32, 2 * frames);
+    defer gpa.free(stereo);
+    for (mono, 0..) |*m, i| {
+        m.* = @sin(@as(f32, @floatFromInt(i)) * 0.07) * 0.5;
+        stereo[2 * i] = m.*;
+        stereo[2 * i + 1] = -m.*;
+    }
+    for ([_]u32{ 16_000, 22_050, 48_000 }) |to| {
+        const a = try resampleMono(gpa, mono, 44_100, to);
+        defer gpa.free(a);
+        const b = try resampleStereo(gpa, std.testing.io, stereo, 44_100, to);
+        defer gpa.free(b);
+        try std.testing.expectEqual(b.len / 2, a.len);
+        for (a, 0..) |v, i| try std.testing.expectEqual(b[2 * i], v);
+    }
 }
 
 test "resample keeps duration and level" {

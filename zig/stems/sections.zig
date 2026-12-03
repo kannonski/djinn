@@ -11,23 +11,33 @@ const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const allin1 = @import("allin1.zig");
 const store = @import("store.zig");
-const htdemucs = @import("htdemucs.zig");
-const demucs_checkpoint = @import("main.zig").checkpoint;
+const scnet = @import("scnet.zig");
+const sound = @import("audio.zig");
+const stems_main = @import("main.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+
+/// As zig/stemcache.zig has it.
+const stems_magic = "djstems2";
 
 const usage =
     \\usage: djinn-sections [options] --stems FILE.stems AUDIO
     \\       djinn-sections [options] --split --out-dir DIR AUDIO...
     \\
     \\  --stems FILE     the track's drums, bass and vocals as the host keeps them
-    \\  --split          split each track's stems here (htdemucs) instead
+    \\  --split          split each track's stems here (SCNet Roformer) instead
     \\  --out-dir DIR    with --split: keep each track's sections in
     \\                   DIR/<id>.sections, under the hash of its audio as the
     \\                   decks find them, and answer "AUDIO<tab>id" ("AUDIO<tab>-"
     \\                   if it fails); kept ones are not found again
     \\  --keep-stems DIR with --split: also keep its drums, bass and vocals in
     \\                   DIR/<id>.stems, as the host keeps them
+    \\  --overlap F      with --split: the fraction of each 8 s segment shared
+    \\                   with the next (default 0.25)
+    \\  --speed F        with --split, stems not kept: split the track played F
+    \\                   times faster, that much less to split (default 1)
+    \\  --folds N        a song's sections from the first N Harmonix folds, 1 to
+    \\                   8 (default 8)
     \\  --weights DIR    allin1's eight harmonix-fold*.pth, raveform-fold3-*.pth and
     \\                   all-fold0-*.pth (default: ~/.cache/djinn/allin1)
     \\  --out FILE       keep the sections there (for the host): a "# club" line,
@@ -58,6 +68,9 @@ pub fn main(init: std.process.Init) !void {
     var split = false;
     var out_dir: ?[]const u8 = null;
     var keep_dir: ?[]const u8 = null;
+    var overlap: f32 = 0.25;
+    var speed: f32 = 1;
+    var n_folds: usize = allin1.folds.len;
     var files: std.ArrayList([]const u8) = .empty;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -78,6 +91,15 @@ pub fn main(init: std.process.Init) !void {
             out_dir = try value(args, &i);
         } else if (eql(a, "--keep-stems")) {
             keep_dir = try value(args, &i);
+        } else if (eql(a, "--overlap")) {
+            overlap = try std.fmt.parseFloat(f32, try value(args, &i));
+            if (!(overlap >= 0 and overlap <= 0.9)) return usageError();
+        } else if (eql(a, "--folds")) {
+            n_folds = try std.fmt.parseInt(usize, try value(args, &i), 10);
+            if (n_folds < 1 or n_folds > allin1.folds.len) return usageError();
+        } else if (eql(a, "--speed")) {
+            speed = try std.fmt.parseFloat(f32, try value(args, &i));
+            if (!(speed >= 1 and speed <= 4)) return usageError();
         } else if (a.len > 1 and a[0] == '-') {
             return usageError();
         } else {
@@ -86,7 +108,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     if (split) {
-        if (out_dir == null or files.items.len == 0 or stems_path != null) return usageError();
+        if (out_dir == null or files.items.len == 0 or stems_path != null or (speed != 1 and keep_dir != null)) return usageError();
     } else if (out_dir != null or keep_dir != null or files.items.len != 1) return usageError();
     const file = audio orelse return usageError();
 
@@ -114,27 +136,29 @@ pub fn main(init: std.process.Init) !void {
     }
 
     mlx.init();
-    const model = allin1.Model.load(gpa, io, paths[0..allin1.folds.len], paths[allin1.folds.len..]) catch |err| {
+    // As fast (beats 9% slower), a third of the memory or less.
+    mlx.limitCache(4 << 30);
+    const model = allin1.Model.load(gpa, io, paths[0..n_folds], paths[allin1.folds.len..]) catch |err| {
         std.debug.print("loading allin1: {t}: {s}\n", .{ err, mlx.lastError() });
         return err;
     };
     defer model.deinit();
 
     if (split) {
-        var sp: Split = .{ .gpa = gpa, .io = io, .model = model, .weights = try demucsWeights(init, arena), .out = undefined, .keep = null };
+        var sp: Split = .{ .gpa = gpa, .io = io, .model = model, .weights = try stemsWeights(init, arena), .out = undefined, .keep = null, .overlap = overlap, .speed = speed };
         sp.out = try Io.Dir.cwd().createDirPathOpen(io, out_dir.?, .{});
         defer sp.out.close(io);
         if (keep_dir) |d| sp.keep = try Io.Dir.cwd().createDirPathOpen(io, d, .{});
         defer if (sp.keep) |*d| d.close(io);
-        sp.demucs = htdemucs.Model.load(gpa, io, sp.weights, .float16) catch |err| {
-            std.debug.print("loading htdemucs: {t}: {s}\n", .{ err, mlx.lastError() });
+        sp.splitter = scnet.Model.load(gpa, io, sp.weights, .float16) catch |err| {
+            std.debug.print("loading SCNet: {t}: {s}\n", .{ err, mlx.lastError() });
             return err;
         };
-        defer sp.demucs.deinit();
-        sp.compiled = try htdemucs.Compiled.init(gpa, sp.demucs);
+        defer sp.splitter.deinit();
+        sp.compiled = try scnet.Compiled.init(gpa, sp.splitter);
         defer sp.compiled.deinit();
         defer if (sp.wide) |m| m.deinit();
-        try htdemucs.warmUp(sp.demucs, gpa, &sp.compiled, 1);
+        try scnet.warmUp(sp.splitter, gpa, &sp.compiled, 1);
         const piped = files.items.len == 1 and eql(files.items[0], "-");
         var in_buf: [std.fs.max_path_bytes + 1]u8 = undefined;
         var stdin = Io.File.stdin().readerStreaming(io, &in_buf);
@@ -157,7 +181,7 @@ pub fn main(init: std.process.Init) !void {
     const parts = try monoStems(gpa, io, file, stems_path orelse return usageError());
     defer for (parts) |p| gpa.free(p);
 
-    const found = analyse(model, gpa, parts, spec_file != null) catch |err| {
+    const found = analyse(model, gpa, parts, spec_file != null, logits_file != null) catch |err| {
         std.debug.print("{s}: {t}: {s}\n", .{ file, err, mlx.lastError() });
         return err;
     };
@@ -189,14 +213,14 @@ const Found = struct {
 };
 
 /// The sections of a track's stems, mono at 44.1 kHz in allin1's order.
-fn analyse(model: *const allin1.Model, gpa: Allocator, parts: [4][]f32, want_spec: bool) !Found {
+fn analyse(model: *const allin1.Model, gpa: Allocator, parts: [4][]f32, want_spec: bool, want_logits: bool) !Found {
     var ctx = mlx.Ctx.init(gpa);
     defer ctx.deinit();
     var specs: [4]mlx.Array = undefined;
     for (&specs, parts) |*s, p| s.* = try model.spectrogram(&ctx, gpa, p);
     const spec = try ctx.stack(&specs, 0);
     try mlx.eval(&.{spec});
-    const l = try model.logits(gpa, spec);
+    const l = try model.logits(gpa, spec, want_logits);
     errdefer l.deinit(gpa);
     const secs = if (l.club >= 0.5) try allin1.sections(gpa, l.raveform, &allin1.club_labels) else try allin1.sections(gpa, l.harmonix, &allin1.labels);
     errdefer gpa.free(secs);
@@ -222,10 +246,12 @@ const Split = struct {
     weights: []const u8,
     out: Io.Dir,
     keep: ?Io.Dir,
-    demucs: *htdemucs.Model = undefined,
-    compiled: htdemucs.Compiled = undefined,
+    overlap: f32,
+    speed: f32,
+    splitter: *scnet.Model = undefined,
+    compiled: scnet.Compiled = undefined,
     /// In float32, for a track float16 overflows on.
-    wide: ?*htdemucs.Model = null,
+    wide: ?*scnet.Model = null,
 
     fn one(sp: *Split, w: *Io.Writer, file: []const u8) !void {
         const gpa = sp.gpa;
@@ -246,9 +272,18 @@ const Split = struct {
             return err;
         };
         gpa.free(d.samples);
-        const mix = if (d.sample_rate == htdemucs.sample_rate) st else blk: {
+        // Played `speed` times faster there is that much less to split; the
+        // stems are slowed back for the sections.
+        const heard: u32 = @intFromFloat(@round(@as(f32, scnet.sample_rate) / sp.speed));
+        var whole: ?[]f32 = null;
+        defer if (whole) |x| gpa.free(x);
+        if (heard != scnet.sample_rate) whole = sound.mono(gpa, st, 2, d.sample_rate, allin1.sample_rate) catch |err| {
+            gpa.free(st);
+            return err;
+        };
+        const mix = if (d.sample_rate == heard) st else blk: {
             defer gpa.free(st);
-            break :blk try djinn.resample.resampleStereo(gpa, io, st, d.sample_rate, htdemucs.sample_rate);
+            break :blk try djinn.resample.resampleStereo(gpa, io, st, d.sample_rate, heard);
         };
         defer gpa.free(mix);
         const n = mix.len / 2;
@@ -270,16 +305,40 @@ const Split = struct {
             }
             c.keep = keep;
         }
-        const sink: htdemucs.Sink = .{ .ptr = &c, .write = Collect.write };
-        htdemucs.separate(sp.demucs, gpa, &sp.compiled, mix, .{}, sink) catch |err| switch (err) {
+        const sink: scnet.Sink = .{ .ptr = &c, .write = Collect.write };
+        scnet.separate(sp.splitter, gpa, &sp.compiled, mix, .{ .overlap = sp.overlap }, sink) catch |err| switch (err) {
             error.NonFinite => {
-                if (sp.wide == null) sp.wide = try htdemucs.Model.load(gpa, io, sp.weights, .float32);
-                try htdemucs.separate(sp.wide.?, gpa, null, mix, .{}, sink);
+                if (sp.wide == null) sp.wide = try scnet.Model.load(gpa, io, sp.weights, .float32);
+                try scnet.separate(sp.wide.?, gpa, null, mix, .{ .overlap = sp.overlap }, sink);
             },
             else => return err,
         };
+        var len = n;
+        if (whole) |m| {
+            len = m.len;
+            const to: u32 = allin1.sample_rate;
+            var bass = io.async(djinn.resample.resampleMonoQuick, .{ gpa, @as([]const f32, c.mono[0]), heard, to });
+            var drums = io.async(djinn.resample.resampleMonoQuick, .{ gpa, @as([]const f32, c.mono[1]), heard, to });
+            const slow = [3]anyerror![]f32{ bass.await(io), drums.await(io), djinn.resample.resampleMonoQuick(gpa, c.mono[3], heard, to) };
+            for (slow) |r| _ = r catch |err| {
+                for (slow) |x| gpa.free(x catch continue);
+                return err;
+            };
+            for (slow, [3]usize{ 0, 1, 3 }) |r, j| {
+                gpa.free(c.mono[j]);
+                c.mono[j] = r catch unreachable;
+                len = @min(len, c.mono[j].len);
+            }
+            // The other: the track less them, as from kept stems.
+            const other = try gpa.alloc(f32, len);
+            gpa.free(c.mono[2]);
+            c.mono[2] = other;
+            for (other, 0..) |*o, f| o.* = m[f] - c.mono[0][f] - c.mono[1][f] - c.mono[3][f];
+        }
+        var parts: [4][]f32 = undefined;
+        for (&parts, c.mono) |*p, x| p.* = x[0..len];
         const t1 = Io.Timestamp.now(io, .awake);
-        const found = try analyse(sp.model, gpa, c.mono, false);
+        const found = try analyse(sp.model, gpa, parts, false, false);
         defer found.deinit(gpa);
         if (sp.keep) |dir| try keepStems(io, dir, stems_name, keep);
         try keepSections(gpa, io, sp.out, name, found);
@@ -288,7 +347,7 @@ const Split = struct {
     }
 };
 
-/// htdemucs' pieces as they come: mono in allin1's order (bass, drums,
+/// The splitter's pieces as they come: mono in allin1's order (bass, drums,
 /// other, vocals), and drums, bass and vocals as they are if kept.
 const Collect = struct {
     mono: [4][]f32,
@@ -296,7 +355,7 @@ const Collect = struct {
 
     fn write(ptr: *anyopaque, start: usize, stems: [4][]const f32) anyerror!void {
         const c: *Collect = @ptrCast(@alignCast(ptr));
-        // htdemucs: drums, bass, other, vocals.
+        // In: drums, bass, other, vocals.
         for (stems, [4]usize{ 1, 0, 2, 3 }) |x, j| {
             for (c.mono[j][start..][0 .. x.len / 2], 0..) |*m, f| m.* = (x[2 * f] + x[2 * f + 1]) / 2;
         }
@@ -313,7 +372,7 @@ fn isKept(io: Io, dir: Io.Dir, name: []const u8) bool {
     return std.mem.startsWith(u8, buf[0..n], "# club ");
 }
 
-/// As stemcache.zig keeps them: "djstems1", frames, the loudest sample, then
+/// As stemcache.zig keeps them: its magic, frames, the loudest sample, then
 /// drums, bass and vocals interleaved at 16 bits scaled to it.
 fn keepStems(io: Io, dir: Io.Dir, name: []const u8, k: [3][]f32) !void {
     var peak: f32 = 1;
@@ -326,7 +385,7 @@ fn keepStems(io: Io, dir: Io.Dir, name: []const u8, k: [3][]f32) !void {
     var fw = f.file.writer(io, &buf);
     const out = &fw.interface;
     var head: [24]u8 = @splat(0);
-    @memcpy(head[0..8], "djstems1");
+    @memcpy(head[0..8], stems_magic);
     std.mem.writeInt(u64, head[8..16], k[0].len / 2, .little);
     std.mem.writeInt(u32, head[16..20], @bitCast(peak), .little);
     try out.writeAll(&head);
@@ -335,16 +394,10 @@ fn keepStems(io: Io, dir: Io.Dir, name: []const u8, k: [3][]f32) !void {
     try f.replace(io);
 }
 
-/// htdemucs' checkpoint: built in, else as djinn-stems finds it.
-fn demucsWeights(init: std.process.Init, arena: Allocator) ![]const u8 {
-    if (store.embedded(demucs_checkpoint) != null) return store.builtin ++ demucs_checkpoint;
-    const home = init.environ_map.get("HOME") orelse return error.NoWeights;
-    for ([_][]const u8{ ".cache/djinn", ".cache/torch/hub/checkpoints" }) |dir| {
-        const p = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ home, dir, demucs_checkpoint });
-        if (Io.Dir.cwd().access(init.io, p, .{})) |_| return p else |_| {}
-    }
-    std.debug.print("No htdemucs checkpoint found (see djinn-stems).\n", .{});
-    return error.NoWeights;
+/// The splitter's checkpoint: built in, else as djinn-stems finds it.
+fn stemsWeights(init: std.process.Init, arena: Allocator) ![]const u8 {
+    if (store.embedded(stems_main.checkpoint) != null) return store.builtin ++ stems_main.checkpoint;
+    return stems_main.found(init.io, arena, init.environ_map.get("HOME") orelse return error.NoWeights);
 }
 
 fn seconds(a: Io.Timestamp, b: Io.Timestamp) f64 {
@@ -356,7 +409,7 @@ fn seconds(a: Io.Timestamp, b: Io.Timestamp) f64 {
 fn monoStems(gpa: Allocator, io: Io, audio: []const u8, stems_path: []const u8) ![4][]f32 {
     const raw = try Io.Dir.cwd().readFileAlloc(io, stems_path, gpa, .limited(1 << 32));
     defer gpa.free(raw);
-    if (raw.len < 24 or !std.mem.eql(u8, raw[0..8], "djstems1")) return error.BadStemsFile;
+    if (raw.len < 24 or !std.mem.eql(u8, raw[0..8], stems_magic)) return error.BadStemsFile;
     const frames: usize = @intCast(std.mem.readInt(u64, raw[8..16], .little));
     const unit = @as(f32, @bitCast(std.mem.readInt(u32, raw[16..20], .little))) / 32767;
     if (raw.len < 24 + 3 * 4 * frames) return error.BadStemsFile;

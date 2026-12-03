@@ -6,6 +6,7 @@ const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const beatthis = @import("beatthis.zig");
+const audio = @import("audio.zig");
 const store = @import("store.zig");
 const Io = std.Io;
 
@@ -17,7 +18,8 @@ const usage =
     \\
     \\  --weights FILE   Beat This! checkpoint (default: beat_this-final0.ckpt in
     \\                   ~/.cache/djinn, else in ~/.cache/torch/hub/checkpoints)
-    \\  --batch N        30 s chunks per forward pass, 1 to 64 (default: 4)
+    \\  --batch N        30 s chunks per forward pass, 1 to 64 (default: 1, the
+    \\                   fastest compiled)
     \\  --logits DIR     also write each file's frame logits, 50 a second, to
     \\                   DIR/<name>.f32: all beat logits, then all downbeat ones
     \\  --out-dir DIR    also keep each file's beats in DIR/<name>.beats
@@ -46,7 +48,7 @@ pub fn main(init: std.process.Init) !void {
     var out_dir: ?[]const u8 = null;
     var out_file: ?[]const u8 = null;
     var ids_path: ?[]const u8 = null;
-    var batch: usize = 4;
+    var batch: usize = 1;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -82,6 +84,8 @@ pub fn main(init: std.process.Init) !void {
     };
 
     mlx.init();
+    // As fast (beats 9% slower), a third of the memory or less.
+    mlx.limitCache(4 << 30);
     const model = beatthis.Model.load(gpa, io, path) catch |err| {
         std.debug.print("loading {s}: {t}: {s}\n", .{ path, err, mlx.lastError() });
         return err;
@@ -163,29 +167,10 @@ fn one(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, o: Opts, file: []const u8)
 /// Decodes `path` to mono (the channels' mean, as Beat This!) at 22050 Hz;
 /// and its id, as the decks have it.
 fn decodeMono22k(gpa: std.mem.Allocator, io: Io, path: []const u8) !struct { mono: []f32, id: u64 } {
-    const d = try djinn.decode.file(gpa, io, path);
-    defer gpa.free(d.samples);
+    var d = try djinn.decode.file(gpa, io, path);
+    defer d.deinit(gpa);
     const id = djinn.marks.trackId(d.samples, d.channels, d.sample_rate);
-    const frames = d.samples.len / d.channels;
-    const mono = try gpa.alloc(f32, frames);
-    for (mono, 0..) |*m, k| {
-        var s: f32 = 0;
-        for (d.samples[k * d.channels ..][0..d.channels]) |x| s += x;
-        m.* = s / @as(f32, @floatFromInt(d.channels));
-    }
-    if (d.sample_rate == beatthis.sample_rate) return .{ .mono = mono, .id = id };
-    defer gpa.free(mono);
-    const st = try gpa.alloc(f32, 2 * frames);
-    defer gpa.free(st);
-    for (mono, 0..) |m, k| {
-        st[2 * k] = m;
-        st[2 * k + 1] = m;
-    }
-    const r = try djinn.resample.resampleStereo(gpa, io, st, d.sample_rate, beatthis.sample_rate);
-    defer gpa.free(r);
-    const out = try gpa.alloc(f32, r.len / 2);
-    for (out, 0..) |*o, k| o.* = r[2 * k];
-    return .{ .mono = out, .id = id };
+    return .{ .mono = try audio.mono(gpa, d.samples, d.channels, d.sample_rate, beatthis.sample_rate), .id = id };
 }
 
 fn eql(a: []const u8, b: []const u8) bool {

@@ -205,7 +205,7 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
 /// The tools' weights zig build bundle builds in, named as the tools look
 /// for them.
 const bundled_files = [_][]const u8{
-    "955717e8-8726e21a.th",
+    "scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt",
     "beat_this-final0.ckpt",
     "maest-519l/model.safetensors",
     "maest-519l/config.json",

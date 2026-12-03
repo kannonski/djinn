@@ -20,7 +20,7 @@
 const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
-const htdemucs = @import("htdemucs.zig");
+const scnet = @import("scnet.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -40,11 +40,11 @@ const Inbox = struct {
     closed: bool = false,
 };
 
-const Entry = struct { id: u64, job: htdemucs.Job, seq: u64 };
+const Entry = struct { id: u64, job: scnet.Job, seq: u64 };
 
 pub fn run(gpa: Allocator, io: Io, weights: []const u8, overlap: f32) !void {
-    var models: [2]?*htdemucs.Model = .{ null, null };
-    var compiled: [2]?htdemucs.Compiled = .{ null, null };
+    var models: [2]?*scnet.Model = .{ null, null };
+    var compiled: [2]?scnet.Compiled = .{ null, null };
     defer for (models, compiled) |m, c| {
         if (c) |x| x.deinit();
         if (m) |x| x.deinit();
@@ -58,9 +58,9 @@ pub fn run(gpa: Allocator, io: Io, weights: []const u8, overlap: f32) !void {
     var reader = try io.concurrent(readRequests, .{ gpa, io, &inbox });
     defer reader.cancel(io);
 
-    models[0] = try htdemucs.Model.load(gpa, io, weights, .float16);
-    compiled[0] = try htdemucs.Compiled.init(gpa, models[0].?);
-    try htdemucs.warmUp(models[0].?, gpa, &compiled[0].?, 1);
+    models[0] = try scnet.Model.load(gpa, io, weights, .float16);
+    compiled[0] = try scnet.Compiled.init(gpa, models[0].?);
+    try scnet.warmUp(models[0].?, gpa, &compiled[0].?, 1);
 
     var buf: [1 << 16]u8 = undefined;
     var stdout = Io.File.stdout().writer(io, &buf);
@@ -91,7 +91,7 @@ pub fn run(gpa: Allocator, io: Io, weights: []const u8, overlap: f32) !void {
         for (msgs.items) |m| switch (m) {
             .track => |t| {
                 drop(&jobs, t.id);
-                var job = htdemucs.Job.init(gpa, t.stereo, overlap) catch {
+                var job = scnet.Job.init(gpa, t.stereo, overlap) catch {
                     gpa.free(t.stereo);
                     try send(w, 'F', t.id);
                     continue;
@@ -122,7 +122,7 @@ pub fn run(gpa: Allocator, io: Io, weights: []const u8, overlap: f32) !void {
         }
         const e = &jobs.items[pick.?];
         var out: Out = .{ .w = w, .id = e.id };
-        const sink: htdemucs.Sink = .{ .ptr = &out, .write = Out.write };
+        const sink: scnet.Sink = .{ .ptr = &out, .write = Out.write };
         const k = e.job.next() orelse {
             try send(w, 'D', e.id);
             e.job.deinit();
@@ -134,8 +134,8 @@ pub fn run(gpa: Allocator, io: Io, weights: []const u8, overlap: f32) !void {
                 error.NonFinite => {
                     // float16 overflowed: this segment again in float32.
                     if (models[1] == null) {
-                        models[1] = htdemucs.Model.load(gpa, io, weights, .float32) catch break :blk false;
-                        compiled[1] = htdemucs.Compiled.init(gpa, models[1].?) catch break :blk false;
+                        models[1] = scnet.Model.load(gpa, io, weights, .float32) catch break :blk false;
+                        compiled[1] = scnet.Compiled.init(gpa, models[1].?) catch break :blk false;
                     }
                     e.job.run(models[1].?, &compiled[1].?, k, sink) catch break :blk false;
                     break :blk true;
@@ -256,7 +256,7 @@ fn stereo44k(gpa: Allocator, io: Io, x: []f32, channels: usize, rate: u32) ![]f3
     for (st) |*v| if (!std.math.isFinite(v.*)) {
         v.* = 0;
     };
-    if (rate == htdemucs.sample_rate) return st;
+    if (rate == scnet.sample_rate) return st;
     defer gpa.free(st);
-    return djinn.resample.resampleStereo(gpa, io, st, rate, htdemucs.sample_rate);
+    return djinn.resample.resampleStereo(gpa, io, st, rate, scnet.sample_rate);
 }
