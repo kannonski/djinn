@@ -1,0 +1,172 @@
+<script lang="ts">
+  import type { DeckId, TrackJson } from '../lib/protocol';
+  import { S, pos, send } from '../lib/live.svelte';
+  import { barBeat, beatAt, decks, inMeter, secOf, tookUpload } from '../lib/track.svelte';
+  import { clamp, keyColor, mmss } from '../lib/util';
+  import { ctx2d, DOUBT, drawIdle, layers, offscreen, paint, shownMode } from '../lib/wave';
+  import { painter, tick, ui } from '../lib/ui.svelte';
+  import Fader from './Fader.svelte';
+  import Pads from './Pads.svelte';
+  import Next from './Next.svelte';
+
+  let { d }: { d: DeckId } = $props();
+  const k = $derived(S()?.decks[d]);
+  const t = $derived(decks[d]);
+  let upload = $state<string | null>(null);
+  let over = $state(false);
+
+  // ═══ the beat counter: a dot per beat of the meter, the one playing lit,
+  // red through djinn's odd bars; a tap makes that beat bar 1 from there.
+  const counter = $derived.by(() => {
+    void tick.n;
+    if (!k?.loaded || !t?.gridOk) return null;
+    const b = beatAt(t, pos(d));
+    const x = b === null ? null : inMeter(t, b);
+    return x && b !== null ? { n: t.meter, on: Math.floor(x.at + 0.02) % t.meter, odd: x.odd, beat: b, at: x.at } : null;
+  });
+  function barOne(j: number) {
+    const c = counter;
+    if (c) send({ type: 'bar_one', deck: d, at: Math.round(c.beat - c.at) + j });
+  }
+
+  // ═══ the whole track, drawn once per size, track and look ═══
+  let ovr = $state<HTMLCanvasElement>();
+  let cache: { key: string; img: HTMLCanvasElement } | null = null;
+  function overview(w: number, h: number): HTMLCanvasElement | null {
+    const tr = t!, mode = shownMode(tr, ui.wave);
+    const key = `${tr.key}|${w}|${h}|${devicePixelRatio}|${tr.gen}|${mode}`;
+    if (cache?.key === key) return cache.img;
+    const L = layers(tr, mode, 0, tr.duration / w, Math.ceil(w), null);
+    if (!L) return null;
+    const [c, x] = offscreen(w, h);
+    paint(x, L, Math.ceil(w), h / 2, h / 2 - 1);
+    cache = { key, img: c };
+    return c;
+  }
+  $effect(() =>
+    painter(() => {
+      if (!ovr) return;
+      const [ctx, w, h] = ctx2d(ovr);
+      if (!w || !h) return;
+      ctx.clearRect(0, 0, w, h);
+      const kk = S()?.decks[d], tr = decks[d];
+      const img = kk?.loaded && tr && tr.duration > 0 ? overview(w, h) : null;
+      if (!img || !tr) return drawIdle(ctx, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const dur = tr.duration;
+      if (tr.pads) {
+        ctx.fillStyle = '#ffffffb3';
+        for (const s of tr.pads.slice(1)) ctx.fillRect(Math.round((secOf(tr, barBeat(tr, s.bar)) / dur) * w), h - 7, 1, 7);
+      }
+      ctx.fillStyle = DOUBT;
+      for (const [s0, s1] of tr.oddBars) {
+        const x0 = (s0 / dur) * w;
+        ctx.fillRect(x0, h - 3, Math.max(1.5, (s1 / dur) * w - x0), 3);
+      }
+      const x = (pos(d) / dur) * w;
+      ctx.fillStyle = '#0b0c0fa6';
+      ctx.fillRect(0, 0, x, h);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(x - 1, 0, 2, h);
+    }),
+  );
+  function seek(e: PointerEvent) {
+    if (!k?.loaded) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    send({ type: 'seek', deck: d, secs: clamp((e.clientX - r.left) / r.width, 0, 1) * k.duration_secs });
+  }
+  // The DJ's bar 1s on the overview: a tap takes one back.
+  const pins = $derived(k?.loaded && t?.beats && t.duration > 0 ? t.ones.map((b) => ({ b, at: secOf(t, b) })) : []);
+
+  // ═══ pitch: ±8% varispeed, centre detent, double-tap to zero ═══
+  const RANGE = 0.08;
+  const pitch01 = (p: number) => clamp(p / (2 * RANGE) + 0.5, 0, 1);
+  const pitchOf = (v: number) => (v - 0.5) * 2 * RANGE;
+  const fmtPitch = (v: number) => {
+    const p = pitchOf(v) * 100;
+    return `${p >= 0 ? '+' : ''}${p.toFixed(1)}%`;
+  };
+
+  // ═══ a file dropped on the deck ═══
+  function uploadTo(file: File) {
+    upload = `uploading ${file.name}`;
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/upload/${d}`);
+    xhr.upload.onprogress = (e) => {
+      upload = e.lengthComputable && e.loaded < e.total ? `uploading ${file.name} · ${Math.round((e.loaded / e.total) * 100)}%` : `analyzing ${file.name}…`;
+    };
+    xhr.onload = () => {
+      if (xhr.status === 200) {
+        upload = null;
+        tookUpload(d, JSON.parse(xhr.responseText) as TrackJson);
+      } else upload = `upload failed (${xhr.status})`;
+    };
+    xhr.onerror = () => (upload = 'upload failed');
+    const fd = new FormData();
+    fd.append('file', file);
+    xhr.send(fd);
+  }
+</script>
+
+<section
+  class="panel deck-{d}"
+  class:drag={over}
+  style="grid-area:{d}"
+  id="panel{d.toUpperCase()}"
+  aria-label="Deck {d.toUpperCase()}"
+  ondragover={(e) => {
+    e.preventDefault();
+    over = true;
+  }}
+  ondragleave={(e) => {
+    if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) over = false;
+  }}
+  ondrop={(e) => {
+    e.preventDefault();
+    over = false;
+    const f = e.dataTransfer?.files[0];
+    if (f) uploadTo(f);
+  }}
+>
+  <div class="deck-head">
+    <span class="deck-tag">{d.toUpperCase()}</span>
+    <div class="tname" class:empty={!k?.loaded && !upload}>{upload ?? (k?.loaded ? k.name : 'load a track')}</div>
+    <div class="readout">
+      <span class="chip"><b>{k?.bpm ? (k.bpm * (1 + k.pitch)).toFixed(1) : '–'}</b><span class="u">BPM</span></span>
+      <span class="chip key"><b style:color={keyColor(k?.camelot)}>{k?.camelot || '–'}</b></span>
+      <span class="bars" class:odd={counter?.odd} style="--acc:#ffb020" title="Beat of the bar; tap the one that should be 1">
+        {#each Array.from({ length: counter?.n ?? 0 }, (_, j) => j) as j}
+          <button class:on={counter?.on === j} aria-label="beat {j + 1}: make it bar 1" onclick={() => barOne(j)}></button>
+        {/each}
+      </span>
+    </div>
+  </div>
+  <div class="deck-body">
+    <div class="deck-main">
+      <div class="ovw">
+        <canvas class="ovr" bind:this={ovr} onpointerdown={seek}></canvas>
+        <div class="pins">
+          {#each pins as p (p.b)}
+            <button style="left:{((p.at / t!.duration) * 100).toFixed(2)}%" aria-label="take back bar 1 at {mmss(p.at)}" onclick={() => send({ type: 'bar_one', deck: d, at: p.b, on: false })}>1</button>
+          {/each}
+        </div>
+        <div class="times"><span>{(void tick.n, mmss(pos(d)))}</span><span>{mmss(k?.duration_secs ?? 0)}</span></div>
+      </div>
+      <div class="prow">
+        <button class="play" class:on={k?.playing} disabled={!k?.loaded} aria-label={k?.playing ? 'Pause' : 'Play'} onclick={() => send({ type: k?.playing ? 'pause' : 'play', deck: d })}>
+          {#if k?.playing}
+            <svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z" /></svg>
+          {:else}
+            <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" /></svg>
+          {/if}
+        </button>
+        <Pads {d} />
+      </div>
+    </div>
+    <div class="pitch-col">
+      <Fader value={pitch01(k?.pitch ?? 0)} label={fmtPitch} oninput={(v) => send({ type: 'pitch', deck: d, value: pitchOf(v) })} />
+      <button class="keybtn" class:on={k?.keylock} title="Key lock (master tempo)" onclick={() => send({ type: 'keylock', deck: d, on: !k?.keylock })}>KEY</button>
+    </div>
+  </div>
+  <Next {d} />
+</section>

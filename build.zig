@@ -236,7 +236,9 @@ fn addHost(b: *std.Build, mod: *std.Build.Module) void {
     const web = b.addOptions();
     web.addOption([]const []const u8, "files", &web_files);
     mod.addOptions("web", web);
-    for (web_files) |f| mod.addAnonymousImport(b.fmt("web/{s}", .{f}), .{ .root_source_file = b.path(b.fmt("web/{s}", .{f})) });
+    const dist = webDist(b);
+    for (web_built) |f| mod.addAnonymousImport(b.fmt("web/{s}", .{f}), .{ .root_source_file = dist.path(b, f) });
+    for (web_pkg) |f| mod.addAnonymousImport(b.fmt("web/{s}", .{f}), .{ .root_source_file = b.path(b.fmt("web/{s}", .{f})) });
     if (mod.resolved_target.?.result.os.tag == .macos) {
         mod.linkFramework("CoreMIDI", .{});
         mod.linkFramework("CoreFoundation", .{});
@@ -250,8 +252,40 @@ fn addConfig(b: *std.Build, mod: *std.Build.Module, av: bool) void {
     mod.addOptions("config", o);
 }
 
-/// Served by the host, embedded in its binary.
-const web_files = [_][]const u8{ "index.html", "sw.js", "manifest.webmanifest", "icon.svg", "pkg/djinn_dsp.js", "pkg/djinn_dsp_bg.wasm" };
+/// Served by the host, embedded in its binary: the page as Vite builds it, and the DSP's WASM.
+const web_built = [_][]const u8{ "index.html", "app.js", "app.css", "sw.js", "manifest.webmanifest", "icon.svg" };
+const web_pkg = [_][]const u8{ "pkg/djinn_dsp.js", "pkg/djinn_dsp_bg.wasm" };
+const web_files = web_built ++ web_pkg;
+
+var web_dist: ?std.Build.LazyPath = null;
+
+/// web/ (Svelte + TypeScript) built by Vite, once per build and again only when its sources change.
+fn webDist(b: *std.Build) std.Build.LazyPath {
+    if (web_dist) |d| return d;
+    const vite = b.addSystemCommand(&.{ "npm", "exec", "--", "vite", "build", "--emptyOutDir", "--outDir" });
+    const out = vite.addOutputDirectoryArg("web");
+    vite.setCwd(b.path("web"));
+    vite.removeEnvironmentVariable("FORCE_COLOR");
+    vite.expectExitCode(0);
+    for ([_][]const u8{ "index.html", "package.json", "package-lock.json", "vite.config.ts", "svelte.config.js", "tsconfig.json" }) |f|
+        vite.addFileInput(b.path(b.fmt("web/{s}", .{f})));
+    const io = b.graph.io;
+    for ([_][]const u8{ "web/src", "web/public" }) |sub| {
+        var dir = b.root.openDir(io, sub, .{ .iterate = true }) catch |e| std.debug.panic("{s}: {t}", .{ sub, e });
+        defer dir.close(io);
+        var walker = dir.walk(b.allocator) catch @panic("OOM");
+        defer walker.deinit();
+        // The configure phase is cached: a file added or removed must rerun it.
+        b.dependOnDirectoryMetadata(b.path(sub));
+        while (walker.next(io) catch |e| std.debug.panic("{s}: {t}", .{ sub, e })) |e| switch (e.kind) {
+            .file => vite.addFileInput(b.path(b.fmt("{s}/{s}", .{ sub, e.path }))),
+            .directory => b.dependOnDirectoryMetadata(b.path(b.fmt("{s}/{s}", .{ sub, e.path }))),
+            else => {},
+        };
+    }
+    web_dist = out;
+    return out;
+}
 
 /// An executable's module, ReleaseFast like the engine it links, with the
 /// audio output.

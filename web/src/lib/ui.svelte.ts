@@ -1,0 +1,58 @@
+// The page's own settings and its one animation frame for every canvas.
+import { moving, onState } from './live.svelte';
+import { store, stored } from './util';
+import type { Mode } from './wave';
+
+export const ui = $state({
+  view: stored<'live' | 'plan'>('djinn-view', 'live', (s) => (s === 'plan' ? 'plan' : 'live')),
+  wave: stored<Mode>('djinn-wave', 'stems', (s) => (s === 'freq' ? 'freq' : 'stems')),
+  toast: '',
+  /** The window is wide enough for the Mac layout. */
+  wide: false,
+});
+
+const wideQuery = window.matchMedia('(min-width: 940px)');
+ui.wide = wideQuery.matches;
+wideQuery.addEventListener('change', (e) => (ui.wide = e.matches));
+
+export function setView(v: 'live' | 'plan') {
+  ui.view = v;
+  store('djinn-view', v);
+  redraw();
+}
+export function setWave(m: Mode) {
+  ui.wave = m;
+  store('djinn-wave', m);
+  redraw();
+}
+
+let toastTimer = 0;
+export function toast(msg: string) {
+  ui.toast = msg;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (ui.toast = ''), 2500);
+}
+
+// Canvases draw in one animation frame: when something changed, and every
+// frame while a deck moves.
+const painters = new Set<() => void>();
+/** Bumped each frame drawn: what shows the time reads it. */
+export const tick = $state({ n: 0 });
+let dirty = true;
+export const redraw = () => (dirty = true);
+/** Draws `f` each frame it is needed, until the returned function is called. */
+export function painter(f: () => void) {
+  painters.add(f);
+  dirty = true;
+  return () => painters.delete(f);
+}
+onState(() => (dirty = true));
+addEventListener('resize', redraw);
+function frame() {
+  requestAnimationFrame(frame);
+  if (!dirty && !moving()) return;
+  dirty = false;
+  tick.n++;
+  for (const f of painters) f();
+}
+requestAnimationFrame(frame);

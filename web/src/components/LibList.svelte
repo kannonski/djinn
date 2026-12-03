@@ -1,0 +1,158 @@
+<script lang="ts">
+  // The library's rows: only those in view are drawn, fetched as it scrolls.
+  import { DECKS } from '../lib/protocol';
+  import type { LibRow } from '../lib/protocol';
+  import { S } from '../lib/live.svelte';
+  import { LIB, libFetch, libQuery, listChange, loadTrack, reference, shown } from '../lib/library.svelte';
+  import { DRAG, dragArm } from '../lib/drag';
+  import { bpmClass, bpmOff, keyMatch, styles } from '../lib/util';
+
+  let box = $state<HTMLDivElement>();
+  let body = $state<HTMLTableSectionElement>();
+  let boxH = $state(0), headH = $state(0);
+  $effect(() => void (LIB.viewH = boxH - headH));
+
+  const range = $derived.by(() => {
+    const w = LIB.win;
+    if (!w) return null;
+    const [first, n] = shown();
+    return { lo: Math.max(0, first - 10), hi: Math.min(w.count, first + n + 10) };
+  });
+  const ref = $derived(reference());
+  const refStyles = $derived(new Set(styles(ref ? LIB.deckRows[ref.j]?.[6] : '').map((s) => s.name)));
+  const progress = $derived.by(() => {
+    const L = S()?.library;
+    if (!L) return 'no library: start djinn with --library DIR';
+    const n = L.total, c = LIB.win?.count ?? n;
+    return (
+      (L.scanning ? 'scanning · ' : '') +
+      (L.analysed < n ? `analysing ${L.analysed}/${n}` : L.styled < n ? `styles ${L.styled}/${n}` :
+        L.beats != null && L.beats < n ? `beats ${L.beats}/${n}` : L.sections != null && L.sections < n ? `sections ${L.sections}/${n}` :
+        LIB.list != null || c === n ? `${c} track${c === 1 ? '' : 's'}` : `${c} of ${n}`) +
+      (L.missing ? ` · ${L.missing} missing` : '')
+    );
+  });
+
+  // Rows outside what was fetched: fetch.
+  $effect(() => {
+    const w = LIB.win, r = range;
+    if (w && r && (r.lo < w.from || r.hi > w.from + w.rows.length)) libFetch();
+  });
+  // Every row as tall as the tallest, so that rows and pixels line up.
+  $effect(() => {
+    if (LIB.sized || !LIB.win?.rows.length || !body) return;
+    void range;
+    queueMicrotask(() => {
+      const hs = [...body!.querySelectorAll('tr[data-i]')].map((r) => r.getBoundingClientRect().height);
+      const h = Math.ceil(Math.max(0, ...hs));
+      if (h > 0) {
+        LIB.sized = true;
+        LIB.H = h;
+        document.documentElement.style.setProperty('--rh', h + 'px');
+      }
+    });
+  });
+  // Scrolls just enough to show a row.
+  $effect(() => {
+    const row = LIB.reveal;
+    if (row == null || !box) return;
+    LIB.reveal = null;
+    const top = row * LIB.H, view = LIB.viewH;
+    if (top < box.scrollTop) box.scrollTop = top;
+    else if (top + LIB.H > box.scrollTop + view) box.scrollTop = top + LIB.H - view;
+  });
+
+  const decksOn = (id: number) => DECKS.filter((_, j) => S()?.library?.decks[j] === id);
+  function cells(r: LibRow) {
+    const [, , , bpm, camelot] = r;
+    const off = ref && bpm ? bpmOff(bpm, ref.bpm) : null;
+    return { off, bc: bpmClass(off), kc: ref && keyMatch(camelot, ref.camelot) ? 'ok' : '' };
+  }
+  async function tap(e: MouseEvent, id: number, d?: 'a' | 'b') {
+    if (DRAG.dropped) return;
+    LIB.cursor = id;
+    await loadTrack(id, d);
+  }
+  function filterStyle(name: string) {
+    const f = `"${name}"`;
+    LIB.q = LIB.q === f ? '' : f;
+    libQuery();
+  }
+  function sortBy(s: string) {
+    LIB.desc = LIB.sort === s ? !LIB.desc : false;
+    LIB.sort = s;
+    libQuery();
+  }
+</script>
+
+<div class="lib-main">
+  <div class="lib-head">
+    <input
+      placeholder="Filter: words, a key like 8a, or a style"
+      autocomplete="off"
+      spellcheck="false"
+      bind:value={LIB.q}
+      oninput={libQuery}
+      onkeydown={(e) => {
+        if (e.key === 'Escape') {
+          LIB.q = '';
+          libQuery();
+        }
+      }}
+    />
+    <span class="lib-prog">{progress}</span>
+  </div>
+  <div class="lib-list" bind:this={box} bind:clientHeight={boxH} onscroll={() => (LIB.scrollTop = box!.scrollTop)}>
+    <table>
+      <thead bind:offsetHeight={headH}>
+        <tr>
+          {#each [['i', '#', 'n'], ['name', 'Track', ''], ['bpm', 'BPM', ''], ['key', 'Key', ''], ['style', 'Styles', '']] as [s, label, cls]}
+            <th class={cls} class:sorted={LIB.sort === s} onclick={() => sortBy(s)}>{label}</th>
+          {/each}
+          <th>Load</th>
+        </tr>
+      </thead>
+      <tbody bind:this={body}>
+        {#if LIB.win && range}
+          {@const w = LIB.win}
+          {#if range.lo > 0}<tr class="pad"><td colspan="6" style:height="{range.lo * LIB.H}px"></td></tr>{/if}
+          {#each Array.from({ length: range.hi - range.lo }, (_, i) => range.lo + i) as i (i)}
+            {@const r = w.rows[i - w.from]}
+            {#if r}
+              {@const c = cells(r)}
+              <tr data-i={r[0]} class:cur={r[0] === LIB.cursor} onclick={(e) => tap(e, r[0])} onpointerdown={(e) => !(e.target as Element).closest('button, .st') && dragArm(e, r[0], r[2])}>
+                <td class="n">{r[1] ?? ''}</td>
+                <td class="t">{#each decksOn(r[0]) as d}<span class="tag {d}">{d.toUpperCase()}</span>{/each}{r[2]}</td>
+                <td class={c.bc}
+                  >{r[3] == null ? '…' : r[3] === 0 ? '–' : r[3].toFixed(1)}{#if c.bc && c.off != null}<small>{c.off >= 0 ? '+' : ''}{(c.off * 100).toFixed(1)}%</small>{/if}</td
+                >
+                <td class={c.kc} title={r[5]}>{r[4]}</td>
+                <td>
+                  {#each styles(r[6]) as s}
+                    <span
+                      class="st s{s.score >= 0.6 ? 3 : s.score >= 0.4 ? 2 : 1}"
+                      class:ok={refStyles.has(s.name)}
+                      title="{s.label} {s.score.toFixed(2)}"
+                      role="button"
+                      tabindex="-1"
+                      onclick={(e) => (e.stopPropagation(), filterStyle(s.name))}
+                      onkeydown={() => {}}>{s.name}</span
+                    >
+                  {/each}
+                </td>
+                <td>
+                  <button class="ld a" onclick={(e) => (e.stopPropagation(), tap(e, r[0], 'a'))}>A</button>
+                  <button class="ld b" onclick={(e) => (e.stopPropagation(), tap(e, r[0], 'b'))}>B</button>
+                  {#if LIB.list != null}<button class="ld rm" title="Take out of this list" onclick={(e) => (e.stopPropagation(), listChange({ op: 'remove', list: LIB.list, track: r[0] }))}>×</button>{/if}
+                </td>
+              </tr>
+            {:else}
+              <tr class="ph"><td colspan="6"></td></tr>
+            {/if}
+          {/each}
+          {#if range.hi < w.count}<tr class="pad"><td colspan="6" style:height="{(w.count - range.hi) * LIB.H}px"></td></tr>{/if}
+        {/if}
+      </tbody>
+    </table>
+  </div>
+</div>

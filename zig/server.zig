@@ -1,9 +1,10 @@
 //! Control plane for the phone on std.http, same protocol as the Rust engine
 //! (crates/engine/src/control.rs) so web/ works unchanged:
 //!
-//!   GET  /ws            WebSocket: commands in, state out at 30 Hz
+//!   GET  /ws            WebSocket: commands in, state out at 30 Hz, each followed
+//!                       by the stems' waveform blocks split since (`stemPieces`)
 //!   POST /upload/:deck  multipart file → decode, analyse, load
-//!   GET  /track/:deck   the loaded track's analysis, waveform included
+//!   GET  /track/:deck   the loaded track's analysis, its bands for a waveform
 //!   GET  /sections/:deck  its sections (allin1), once found
 //!   GET  /stems/:deck   each stem's waveform, once the stems are all in
 //!   GET  /api/status    one state message
@@ -239,14 +240,94 @@ pub const Server = struct {
 
     fn pushState(s: *Server, ws: *http.Server.WebSocket) Io.Cancelable!void {
         var buf: [8192]u8 = undefined;
+        var sent: [2]StemsSent = .{ .{}, .{} };
+        defer for (&sent) |*x| x.deinit(s.gpa);
+        var out: Io.Writer.Allocating = .init(s.gpa);
+        defer out.deinit();
+        var ends: std.ArrayList(usize) = .empty;
+        defer ends.deinit(s.gpa);
         while (true) {
             var w: Io.Writer = .fixed(&buf);
-            s.writeState(&w) catch |err| {
+            out.clearRetainingCapacity();
+            ends.clearRetainingCapacity();
+            s.writeState(&w, .{ .sent = &sent, .out = &out, .ends = &ends }) catch |err| {
                 log.err("state: {t}", .{err});
                 return;
             };
             ws.writeMessage(w.buffered(), .text) catch return;
+            var from: usize = 0;
+            for (ends.items) |end| {
+                ws.writeMessage(out.written()[from..end], .binary) catch return;
+                from = end;
+            }
             try s.io.sleep(.fromMilliseconds(33), .awake);
+        }
+    }
+
+    /// The blocks of a deck's stems a connection has had.
+    const StemsSent = struct {
+        shown: u32 = 0,
+        stems: ?*const djinn.engine.Stems = null,
+        bits: []u64 = &.{},
+
+        fn deinit(x: *StemsSent, gpa: Allocator) void {
+            gpa.free(x.bits);
+            x.* = .{};
+        }
+    };
+
+    /// Binary messages to follow a state message, each ending at one of `ends`.
+    const Pieces = struct {
+        sent: *[2]StemsSent,
+        out: *Io.Writer.Allocating,
+        ends: *std.ArrayList(usize),
+    };
+
+    /// Under `e.lock`: deck `d`'s stems waveform where split since the last
+    /// message, a message per run of blocks: kind 1, deck, parts, 0, then
+    /// u32s (little endian) track as shown, points, rate (f32), from, count,
+    /// then each part's `count` points (`StemWave`).
+    fn stemPieces(s: *Server, d: u1, t: ?*djinn.engine.Track, p: Pieces) !void {
+        const Stems = djinn.engine.Stems;
+        const x = &p.sent[d];
+        const st = if (t) |tr| tr.stems.load(.acquire) else null;
+        const now = s.tracks_shown[d].load(.monotonic);
+        if (st != x.stems or now != x.shown) {
+            x.deinit(s.gpa);
+            x.shown = now;
+            if (st) |y| {
+                x.bits = try s.gpa.alloc(u64, (Stems.blocks(y.len()) + 63) / 64);
+                @memset(x.bits, 0);
+            }
+            x.stems = st;
+        }
+        const y = st orelse return;
+        const wave = y.wave;
+        if (wave.points == 0) return;
+        const per = Stems.block / djinn.analysis.envelope_hop;
+        const n = Stems.blocks(y.len());
+        const whole = y.complete.load(.acquire);
+        const fresh = struct {
+            fn f(z: *const Stems, all: bool, bits: []const u64, k: usize) bool {
+                return bits[k / 64] & (@as(u64, 1) << @intCast(k % 64)) == 0 and (all or z.has(k));
+            }
+        }.f;
+        var k: usize = 0;
+        while (k < n) {
+            if (!fresh(y, whole, x.bits, k)) {
+                k += 1;
+                continue;
+            }
+            const k0 = k;
+            while (k < n and fresh(y, whole, x.bits, k)) : (k += 1) x.bits[k / 64] |= @as(u64, 1) << @intCast(k % 64);
+            const from = k0 * per;
+            const to = @min(k * per, wave.points);
+            if (to <= from) continue;
+            const w = &p.out.writer;
+            try w.writeAll(&.{ 1, @as(u8, d), @intCast(djinn.analysis.StemWave.names.len), 0 });
+            for ([_]u32{ now, @intCast(wave.points), @bitCast(wave.rate), @intCast(from), @intCast(to - from) }) |v| try w.writeInt(u32, v, .little);
+            for (0..djinn.analysis.StemWave.names.len) |i| try w.writeAll(wave.part(i)[from..to]);
+            try p.ends.append(s.gpa, p.out.written().len);
         }
     }
 
@@ -695,7 +776,7 @@ pub const Server = struct {
         return m;
     }
 
-    fn writeState(s: *Server, w: *Io.Writer) !void {
+    fn writeState(s: *Server, w: *Io.Writer, pieces: ?Pieces) !void {
         const e = s.engine;
         var device_buf: [256]u8 = undefined;
         const device = s.out.deviceName(&device_buf);
@@ -744,6 +825,7 @@ pub const Server = struct {
             };
             for (&m.hotcues_secs, 0..) |*h, j| h.* = markSecs(t, if (t) |x| &x.marks.hot[j] else null);
             for (&m.bar_one, 0..) |*h, j| h.* = if (t) |x| x.barOneBeat(j) else null;
+            if (pieces) |p| try s.stemPieces(d, t, p);
         }
         try writeJson(w, .{
             .version = @as([]const u8, version),
@@ -851,7 +933,7 @@ pub const Server = struct {
     fn status(s: *Server, req: *Request) !void {
         var buf: [8192]u8 = undefined;
         var w: Io.Writer = .fixed(&buf);
-        try s.writeState(&w);
+        try s.writeState(&w, null);
         try respondJson(req, w.buffered());
     }
 
@@ -1051,7 +1133,12 @@ pub const Server = struct {
             .bpm = a.bpm,
             .key = try std.fmt.bufPrint(&key_buf, "{s} {s}", .{ a.key.tonic, a.key.mode }),
             .camelot = a.key.camelot,
-            .analysis = a.*,
+            // Nothing draws from the 6000-point waveform: a third of the size.
+            .analysis = blk: {
+                var x = a.*;
+                x.waveform = &.{};
+                break :blk x;
+            },
         });
     }
 
@@ -1202,6 +1289,7 @@ fn mimeOf(path: []const u8) []const u8 {
     const types = [_][2][]const u8{
         .{ ".html", "text/html; charset=utf-8" },
         .{ ".js", "text/javascript" },
+        .{ ".css", "text/css; charset=utf-8" },
         .{ ".wasm", "application/wasm" },
         .{ ".svg", "image/svg+xml" },
         .{ ".webmanifest", "application/manifest+json" },

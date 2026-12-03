@@ -1,0 +1,163 @@
+// The library: the engine filters and sorts; the list holds only the rows
+// it shows, fetched as it scrolls, so a library of any size stays light.
+// And the tree beside it: the library, its history, gigs and crates.
+import type { DeckId, LibRow, LibWindow, List, ListsJson } from './protocol';
+import { DECKS } from './protocol';
+import { S, live, onState } from './live.svelte';
+import { toast } from './ui.svelte';
+import { store, stored } from './util';
+
+export const LIB = $state({
+  /** The list shown (a gig, crate or history), null for the whole library. */
+  list: null as number | null,
+  q: '',
+  sort: 'i',
+  desc: false,
+  /** Every row's height, measured once. */
+  H: 33,
+  sized: false,
+  win: null as (LibWindow & { key: string }) | null,
+  /** The rows of the tracks on the decks. */
+  deckRows: [null, null] as [LibRow | null, LibRow | null],
+  cursor: null as number | null,
+  /** A row to scroll to, once. */
+  reveal: null as number | null,
+  // The list's box, as it scrolls.
+  scrollTop: 0,
+  viewH: 0,
+});
+
+let busy = false, again = false, gen = -1, fetchedAt = 0, cursorSeen: number | null | undefined = undefined;
+const key = () => JSON.stringify([LIB.list, LIB.q, LIB.sort, LIB.desc]);
+
+/** The rows the list shows: [first, how many]. */
+export const shown = (): [number, number] => [Math.max(0, Math.floor(LIB.scrollTop / LIB.H)), Math.ceil(LIB.viewH / LIB.H) + 1];
+
+/** One fetch at a time; the latest wish goes next. */
+export function libFetch() {
+  if (busy) return void (again = true);
+  const [first, n] = shown(), from = Math.max(0, first - 40), k = key();
+  busy = true;
+  again = false;
+  fetchedAt = performance.now();
+  fetch(`/api/library?q=${encodeURIComponent(LIB.q)}&sort=${LIB.sort}&desc=${+LIB.desc}&from=${from}&n=${n + 80}${LIB.list != null ? '&list=' + LIB.list : ''}`)
+    .then((r) => r.json() as Promise<LibWindow>)
+    .then((j) => {
+      if (k !== key()) return;
+      LIB.win = { ...j, key: k };
+      LIB.deckRows = j.decks;
+    })
+    .catch(() => {})
+    .finally(() => {
+      busy = false;
+      if (again || k !== key()) libFetch();
+    });
+}
+
+/** A new query: from the top. */
+export function libQuery() {
+  LIB.scrollTop = 0;
+  LIB.reveal = 0;
+  libFetch();
+}
+
+export async function loadTrack(id: number, d?: DeckId) {
+  const r = await fetch(`/api/library?i=${id}${d ? '&deck=' + d : ''}`, { method: 'POST' });
+  if (!r.ok) toast(await r.text());
+  return r.ok;
+}
+
+/** The deck to mix into: the one playing; both, the one not synced. */
+export function reference() {
+  const s = S();
+  if (!s) return null;
+  const ks = DECKS.map((d, j) => ({ k: s.decks[d], j })).filter(({ k }) => k.loaded && k.playing && k.bpm);
+  const x = ks.find(({ k }) => !k.sync) || ks[0];
+  return x ? { bpm: x.k.bpm * (1 + x.k.pitch), camelot: x.k.camelot, j: x.j } : null;
+}
+
+// ═══ tree ══════════════════════════════════════════
+export const TREE = $state({
+  lists: [] as List[],
+  keeps: true,
+  shut: stored<Record<string, boolean>>('djinn.shut', { history: true }),
+  /** A list being named. */
+  edit: null as { kind: string; id: number | null } | null,
+  /** A list asked to delete: tapped once more, it goes. */
+  arm: null as number | null,
+});
+let treeGen = -1, armTimer = 0;
+
+export const listOf = (id: number) => TREE.lists.find((x) => x.id === id);
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const dd = (n: number) => String(n).padStart(2, '0');
+const night = (t: number) => {
+  const d = new Date(t * 1000);
+  return `${DAYS[d.getDay()]} ${dd(d.getDate())}/${dd(d.getMonth() + 1)}`;
+};
+export const listName = (x: List) => (x.kind === 'history' ? night(x.first) : x.name);
+
+export async function listChange(body: object) {
+  const r = await fetch('/api/lists', { method: 'POST', body: JSON.stringify(body) });
+  if (!r.ok && r.status !== 409) toast(await r.text());
+  return r;
+}
+
+function treeFetch() {
+  fetch('/api/lists')
+    .then((r) => r.json() as Promise<ListsJson>)
+    .then((j) => {
+      TREE.lists = j.lists;
+      TREE.keeps = j.keeps;
+      if (LIB.list != null && !listOf(LIB.list)) {
+        LIB.list = null;
+        libQuery();
+      } else if (LIB.list != null) libFetch();
+    })
+    .catch(() => {});
+}
+
+export function toggleFolder(kind: string) {
+  TREE.shut[kind] = !TREE.shut[kind];
+  store('djinn.shut', JSON.stringify(TREE.shut));
+}
+export function showList(id: number | null) {
+  if (LIB.list === id) return;
+  LIB.list = id;
+  libQuery();
+}
+/** × on a list: once to ask, again within 3 s to delete. */
+export function deleteTap(id: number) {
+  clearTimeout(armTimer);
+  if (TREE.arm !== id) {
+    TREE.arm = id;
+    armTimer = window.setTimeout(() => (TREE.arm = null), 3000);
+    return;
+  }
+  TREE.arm = null;
+  listChange({ op: 'delete', list: id });
+}
+
+let epochSeen = -1;
+onState((s) => {
+  const L = s.library;
+  if (!L) return;
+  if (live.epoch !== epochSeen) {
+    epochSeen = live.epoch;
+    LIB.win = null;
+    treeGen = -1;
+  }
+  if (L.lists !== treeGen) {
+    treeGen = L.lists;
+    treeFetch();
+  }
+  if (!LIB.win || (L.gen !== gen && performance.now() - fetchedAt > 500)) {
+    gen = L.gen;
+    libFetch();
+  }
+  if (L.cursor !== cursorSeen) {
+    cursorSeen = L.cursor;
+    LIB.cursor = L.cursor;
+    if (L.row != null) LIB.reveal = L.row;
+  }
+});

@@ -1,0 +1,187 @@
+// What djinn sends and takes (zig/server.zig): the state over /ws at 30 Hz,
+// the commands back, and the JSON of each GET the page asks for.
+
+export type DeckId = 'a' | 'b';
+export const DECKS: DeckId[] = ['a', 'b'];
+export const other = (d: DeckId): DeckId => (d === 'a' ? 'b' : 'a');
+
+export type Fx = { on: boolean; amount: number; beats: number };
+export type StemName = 'drums' | 'bass' | 'other' | 'vocals';
+export type Progress = 'none' | 'waiting' | 'splitting' | 'ready' | string;
+
+export interface DeckState {
+  playing: boolean;
+  gain: number;
+  trim: number;
+  pitch: number;
+  keylock: boolean;
+  sync: boolean;
+  eq: [number, number, number];
+  filter: number;
+  fx: { echo: Fx; reverb: Fx; flanger: Fx; phaser: Fx; gate: Fx };
+  stems: Progress;
+  sections: Progress;
+  stem_levels: Record<StemName, number>;
+  loaded: boolean;
+  /** The engine's number for the track on the deck: changes with each load and once analysed. */
+  track: number;
+  name: string;
+  position_secs: number;
+  rate: number;
+  duration_secs: number;
+  bpm: number;
+  key: string;
+  camelot: string;
+  cue_secs: number;
+  hotcues_secs: (number | null)[];
+  loop_in_secs: number | null;
+  loop_out_secs: number | null;
+  looping: boolean;
+  bar_shift: number;
+  /** The DJ's bar 1s, as grid beats. */
+  bar_one: (number | null)[];
+  meter: number;
+  jump_to: number | null;
+}
+
+export type PlanKind = 'cut' | 'blend' | 'echo' | 'stems';
+
+export interface PlanState {
+  state: 'armed' | 'running';
+  kind: PlanKind;
+  to: DeckId;
+  /** The outgoing deck's grid beat it starts on; null: the next bar. */
+  at: number | null;
+  /** The incoming deck's grid beat heard first. */
+  entry: number;
+  beats: number;
+  /** Beats into it, once running. */
+  beat: number;
+  taken: Record<DeckId, string[]>;
+}
+
+export interface LibraryState {
+  cursor: number | null;
+  row: number | null;
+  count: number;
+  total: number;
+  analysed: number;
+  styled: number;
+  embedded: number;
+  beats: number | null;
+  sections: number | null;
+  missing: number;
+  scanning: boolean;
+  gen: number;
+  /** The library track on each deck. */
+  decks: [number | null, number | null];
+  lists: number;
+}
+
+export interface State {
+  version: string;
+  build: string;
+  sample_rate: number;
+  device: string;
+  xfade: number;
+  master: number;
+  quantize: boolean;
+  levels: { a: number; b: number; master: number };
+  decks: Record<DeckId, DeckState>;
+  plan: PlanState | null;
+  library: LibraryState | null;
+}
+
+export type Command =
+  | { type: 'master'; value: number }
+  | { type: 'play' | 'pause'; deck: DeckId }
+  | { type: 'seek'; deck: DeckId; secs: number }
+  | { type: 'pitch'; deck: DeckId; value: number }
+  | { type: 'keylock'; deck: DeckId; on: boolean }
+  | { type: 'bar_one'; deck: DeckId; at: number; on?: false }
+  | { type: 'jump'; deck: DeckId; at?: number }
+  | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number }
+  | { type: 'plan_cancel' };
+
+/** Base64 of one byte a point, `rate` points a second. */
+export type Bands = { rate: number; low: string; mid: string; high: string };
+/** The stems' waveform as the engine splits them: a binary message after the state (server.zig `stemPieces`). */
+export const STEMS_PIECE = 1;
+export const STEMS_WIRE: StemName[] = ['drums', 'bass', 'vocals', 'other'];
+
+export interface Analysis {
+  sample_rate: number;
+  duration_secs: number;
+  bpm: number;
+  beat_offset_secs: number;
+  steady: boolean;
+  beats: number[];
+  /** Grid beats each bar starts on. */
+  downbeats: number[];
+  meter: number;
+  key: { tonic: string; mode: string; camelot: string; confidence: number };
+  bands?: Bands;
+}
+
+/** GET /track/:deck, and an upload's answer. */
+export interface TrackJson {
+  name: string;
+  duration_secs: number;
+  bpm: number;
+  key: string;
+  camelot: string;
+  analysis: Analysis;
+}
+
+/** allin1's sections (GET /sections/:deck), seconds in. */
+export interface Section {
+  start: number;
+  label: string;
+  p: number;
+  strength: number;
+}
+
+/** GET /api/library/peek: a library track as a deck would find it. */
+export interface PeekJson {
+  name: string;
+  duration_secs: number;
+  bpm: number;
+  bar_shift: number;
+  /** Seconds, not beats: the decks count them in beats. */
+  bar_one: (number | null)[];
+  analysis: Analysis;
+  sections: Section[];
+}
+
+/** [id, number, name, bpm, camelot, key, styles] */
+export type LibRow = [number, number | null, string, number | null, string, string, string];
+export interface LibWindow {
+  count: number;
+  from: number;
+  rows: LibRow[];
+  decks: [LibRow | null, LibRow | null];
+}
+
+/** [id, name, bpm, camelot, likeness] */
+export type AlikeRow = [number, string, number, string, number];
+
+/** [id, name, bpm, camelot, energy, style, misses, title, artist, year, label, vocal, tone, mood] */
+export type JourneyRow = [number, string, number | null, string, number, string, string[], string, string, number | null, string, boolean, string, string];
+export interface JourneyJson {
+  root: JourneyRow;
+  picks: JourneyRow[];
+}
+
+export type ListKind = 'history' | 'gig' | 'crate';
+export interface List {
+  id: number;
+  kind: ListKind;
+  name: string;
+  n: number;
+  first: number;
+}
+export interface ListsJson {
+  gen: number;
+  keeps: boolean;
+  lists: List[];
+}
