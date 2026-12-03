@@ -135,15 +135,7 @@
     button.play.on { background: var(--acc); border-color: var(--acc); }
     button.play.on svg { fill: var(--on-acc); }
 
-    label.load {
-      flex: 1; display: flex; align-items: center; justify-content: center; gap: .5rem;
-      padding: .8rem; border-radius: 12px; cursor: pointer;
-      border: 1px dashed #ffffff26; color: var(--dim);
-      font-size: .74rem; letter-spacing: .08em; text-transform: uppercase; font-weight: 600;
-      transition: border-color .2s, color .2s, background .2s;
-    }
-    label.load:hover, label.load.drag { border-color: #ffffff55; color: var(--ink); background: #ffffff06; }
-    label.load input { display: none; }
+    .panel.drag { outline: 1px dashed #ffffff55; outline-offset: -1px; }
 
     .vfader { width: 56px; height: 138px; position: relative; touch-action: none; cursor: ns-resize; }
     .vfader .vnotch { position: absolute; left: 50%; top: 50%; width: 20px; height: 2px; transform: translate(-50%, -50%); background: #ffffff26; }
@@ -344,7 +336,6 @@
       .pitch-col .vfader { min-height: 72px; }
       .keybtn { min-height: 32px; padding: .35rem .2rem; }
       button.play { width: 52px; height: 52px; }
-      label.load { padding: .6rem; }
       .board > .lib { min-height: 0; overflow: hidden; grid-template-rows: minmax(0, 1fr); }
       .lib-main { min-height: 0; }
       .lib-list { flex: 1 1 0; height: auto; min-height: 0; }
@@ -431,7 +422,6 @@
             </div>
             <div class="transport">
               <button class="play" id="${d}Play" disabled>${ICON_PLAY}</button>
-              <label class="load" id="${d}Drop">⬆ load track<input id="${d}File" type="file" accept="audio/*" /></label>
             </div>
           </div>
           <div class="pitch-col">
@@ -829,11 +819,9 @@
       const jogEnd = () => jogT0 = null;
       zoom.addEventListener('pointerup', jogEnd); zoom.addEventListener('pointercancel', jogEnd);
 
-      // upload: file picker + drag-drop, with progress
-      const drop = $(`${d}Drop`);
-      $(`${d}File`).onchange = (e) => { if (e.target.files[0]) uploadTo(d, e.target.files[0]); e.target.value = ''; };
+      const drop = $(`panel${d.toUpperCase()}`);
       drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
-      drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+      drop.addEventListener('dragleave', (e) => { if (!drop.contains(e.relatedTarget)) drop.classList.remove('drag'); });
       drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('drag'); if (e.dataTransfer.files[0]) uploadTo(d, e.dataTransfer.files[0]); });
     }
 
