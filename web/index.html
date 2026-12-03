@@ -329,6 +329,77 @@
     #toast { position: fixed; bottom: 1.2rem; left: 50%; transform: translateX(-50%); z-index: 60; background: #7f1d1d; padding: .55rem .9rem; border-radius: 10px; display: none; }
 
 
+    /* ── plan: the next transition, the outgoing deck's bars over the incoming one's ── */
+    .seg + .seg { margin-left: 0; }
+    .board > .plan { display: none; }
+    .board.planning > .plan { display: flex; }
+    .board.planning > .waves { display: none; }
+    .plan { padding: .7rem; gap: .7rem; }
+    .plan-tracks { display: grid; gap: .55rem; }
+    .pt { display: flex; align-items: center; gap: .6rem; min-width: 0; }
+    .pt .pn { flex: 1; min-width: 0; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pt .pn.empty { color: var(--dim); font-weight: 450; }
+    .pt .pm { text-align: right; color: var(--dim); font-size: .72rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .pt .pm b { display: block; color: var(--ink); font-size: .9rem; font-weight: 650; }
+    #lanes { display: block; width: 100%; height: 214px; touch-action: none; cursor: grab; }
+    #lanes.fixed { cursor: default; }
+    .plan-bar { display: flex; flex-direction: column; gap: .6rem; }
+    .plan-bar > * { order: 2; }
+    .plan-bar > .pe, .plan-bar > .pfaders { order: 0; }
+    .plan-bar > .pgo { order: 3; }
+    .pbtn {
+      appearance: none; cursor: pointer; font: inherit; color: var(--ink); background: var(--raised);
+      border: 1px solid var(--line); border-radius: 12px; min-height: 44px; touch-action: manipulation;
+    }
+    .pbtn:disabled { opacity: .35; cursor: default; }
+    .pbtn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .pkinds { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
+    .pk { min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: .74rem; font-weight: 650; }
+    .pk svg { width: 20px; height: 20px; }
+    .pk.on { background: var(--acc); border-color: var(--acc); color: var(--on-acc); }
+    .plens { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
+    .plens:empty, .psep { display: none; }
+    .pl { font-size: .8rem; font-weight: 650; }
+    .pl.on { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+    .pe { display: flex; align-items: center; gap: .4rem; }
+    .pe[hidden], .pfaders[hidden] { display: none; }
+    .pchips { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .4rem; }
+    .pc { min-height: 56px; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: .8rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .pc canvas { width: 44px; height: 16px; display: block; pointer-events: none; }
+    .pc.on { background: #ffb0201a; border: 1.5px solid var(--acc); color: #ffc65c; }
+    .pfaders { display: flex; gap: 1.2rem; min-height: 56px; align-items: flex-end; }
+    .pfg { display: flex; align-items: flex-end; gap: .3rem; }
+    .pfg .deck-tag { align-self: center; margin-right: .2rem; }
+    .pf { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 34px; font-size: .62rem; color: var(--dim); }
+    .pf > svg { width: 12px; height: 12px; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .pf > s { width: 5px; height: 5px; margin: 3.5px 0; border-radius: 50%; background: var(--acc); }
+    .pf i { position: relative; width: 12px; height: 26px; border-radius: 6px; background: var(--well); border: 1.5px solid #ffffff1f; overflow: hidden; }
+    .pf i b { position: absolute; left: 0; right: 0; bottom: 0; background: var(--ink); }
+    .pf.taken i { border-color: #fff; }
+    .pgo { display: grid; grid-template-columns: minmax(0, 1fr) 52px; gap: .6rem; }
+    .parm {
+      grid-column: 1 / -1; position: relative; overflow: hidden; appearance: none; cursor: pointer; font: inherit;
+      min-height: 68px; border: 0; border-radius: 16px; background: var(--acc); color: var(--on-acc);
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; font-variant-numeric: tabular-nums;
+    }
+    .parm b { position: relative; font-size: 1.15rem; font-weight: 800; letter-spacing: .05em; }
+    .parm span { position: relative; font-size: .74rem; font-weight: 650; }
+    .parm .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: #ffb02040; }
+    .parm:disabled { opacity: .35; cursor: default; }
+    .parm.armed { background: #ffb0201a; border: 2px solid var(--acc); color: #ffc65c; cursor: default; opacity: 1; }
+    .parm.armed b::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--acc); margin-right: 8px; vertical-align: middle; }
+    .parm.running { background: #17130b; border: 1px solid #ffb02066; color: #ffc65c; cursor: default; opacity: 1; }
+    .pnow { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: .95rem; font-weight: 700; min-height: 52px; }
+    .px { min-height: 52px; display: grid; place-items: center; padding: 0; }
+    @media (max-width: 939px) {
+      .board.planning > .deck-a, .board.planning > .deck-b, .board.planning > .lib { display: none; }
+    }
+    @media (max-width: 480px) {
+      header { gap: .5rem; }
+      .seg button { padding: .35rem .5rem; }
+      .devbtn { max-width: 26vw; }
+    }
+
     /* ── a Mac-size window: the whole of it, the library taking what is left ── */
     @media (min-width: 940px) {
       body { height: 100dvh; padding: .7rem; gap: .7rem; }
@@ -341,12 +412,27 @@
       .lib-list { flex: 1 1 0; height: auto; min-height: 0; }
       .jy { min-height: 0; overflow-y: auto; }
       .zoom { height: clamp(80px, 11vh, 240px); }
+      .plan-tracks { display: none; }
+      #lanes { height: clamp(190px, 25vh, 300px); }
+      .plan-bar { flex-direction: row; align-items: center; gap: .75rem; }
+      .plan-bar > * { order: 0; }
+      .pkinds, .plens { display: flex; gap: .4rem; }
+      .pk { min-width: 68px; padding: 0 .6rem; }
+      .pl { min-height: 52px; padding: 0 .9rem; }
+      .psep { display: block; width: 1px; align-self: stretch; background: var(--line); }
+      .pchips { display: flex; }
+      .pc { width: 58px; min-height: 52px; }
+      .pgo { margin-left: auto; display: flex; align-items: center; gap: .6rem; }
+      .parm { min-height: 52px; min-width: 250px; padding: 0 18px; flex-direction: row; gap: 12px; border-radius: 12px; }
+      .pnow { padding: 0 1.1rem; }
+      .px { width: 52px; }
     }
   </style>
 </head>
 <body>
   <header>
     <h1>djinn<span class="dot">.</span></h1>
+    <div class="seg" id="viewSeg"><button data-v="live">Live</button><button data-v="plan">Plan</button></div>
     <div class="seg" id="waveSeg"><button data-m="freq">Freq</button><button data-m="stems">Stems</button></div>
     <button class="devbtn" id="devBtn" title="Output device — click to switch">…</button>
     <div class="conn" id="conn"><span class="led"></span><span id="connTxt">connecting</span></div>
@@ -357,6 +443,22 @@
     <section class="panel waves" style="grid-area:w">
       <div class="wrow"><span class="deck-tag">A</span><canvas class="zoom" id="aZoom"></canvas></div>
       <div class="wrow"><span class="deck-tag">B</span><canvas class="zoom" id="bZoom"></canvas></div>
+    </section>
+    <section class="panel plan" style="grid-area:w" id="plan">
+      <div class="plan-tracks" id="planTracks"></div>
+      <canvas id="lanes"></canvas>
+      <div class="plan-bar">
+        <div class="pkinds" id="pKinds"></div>
+        <div class="plens" id="pLens"></div>
+        <span class="psep"></span>
+        <div class="pe" id="pEntry"><span class="deck-tag" id="pInTag">B</span><div class="pchips" id="pChips"></div></div>
+        <div class="pfaders" id="pFaders" hidden></div>
+        <div class="pgo">
+          <button class="parm" id="pArm"><span class="fill" id="pFill"></span><b id="pArmB">ARM</b><span id="pArmS"></span></button>
+          <button class="pbtn pnow" id="pNow"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5l9 7-9 7zM18 5v14"/></svg>now</button>
+          <button class="pbtn px" id="pX" aria-label="Cancel the plan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+      </div>
     </section>
     <section class="panel deck-a" style="grid-area:a" id="panelA"></section>
 
@@ -539,6 +641,7 @@
       $('connTxt').textContent = `live · v${S.version}`;
       libState();
       nextState();
+      planState();
       // Stale page against a newer engine? Reload once per engine build.
       if (S.build && !BUILD.startsWith('__') && S.build !== BUILD
           && sessionStorage.getItem('djinn-build') !== S.build) {
@@ -665,6 +768,7 @@
 
     function drawZoom(d) {
       const [ctx, w, h] = ctx2d($(`${d}Zoom`));
+      if (!w || !h) return;
       ctx.clearRect(0, 0, w, h);
       const k = S?.decks[d];
       if (!k?.loaded || !wave[d].bands) { drawIdle(ctx, w, h); return; }
@@ -710,6 +814,8 @@
 
     function drawOverview(d) {
       const [ctx, w, h] = ctx2d($(`${d}Ovr`));
+      // hidden, the plan showing instead
+      if (!w || !h) return;
       ctx.clearRect(0, 0, w, h);
       const k = S?.decks[d];
       const img = k?.loaded && k.duration_secs > 0 ? overview(d, w, h, k.duration_secs) : null;
@@ -726,6 +832,427 @@
       ctx.strokeStyle = '#ffffff10'; ctx.setLineDash([3, 5]);
       ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke(); ctx.setLineDash([]);
     }
+
+    // ═══ plan: the next transition ═════════════════════
+    // On the outgoing deck's bars: its lane, and the incoming deck's below it,
+    // moved so its entry bar sits on the bar the plan starts on; each drawn
+    // as the plan will move its controls (plan.zig's `level`).
+    const KINDS = [
+      { id: 'cut', icon: 'M4 12h5M15 12h5M12 4v16', lens: [], len: 0 },
+      { id: 'blend', icon: 'M3 17C9 17 15 7 21 7M3 7C9 7 15 17 21 17', lens: [8, 16, 32], len: 32 },
+      { id: 'echo', icon: 'M5 6v12M10 8v8M15 10v4M20 11v2', lens: [1, 2, 4], len: 2 },
+      { id: 'stems', icon: 'M4 6h16M4 10h11M4 14h14M4 18h8', lens: [8, 16, 32], len: 32 },
+    ];
+    const HAND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-6-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg>';
+    const VIEW_BARS = 96;
+    // at: the outgoing deck's bar it starts on, null for as late as the
+    // track lets it play out; entry: the incoming deck's bar landing there.
+    const PL = { view: 'live', kind: 'blend', len: 32, at: null, entry: 1, out: 'a', inTrack: null, sent: '', sentAt: 0, follow: false, drag: null, chips: { key: '', bars: [] }, cache: null, html: new Map() };
+    try { PL.view = localStorage.getItem('djinn-view') === 'plan' ? 'plan' : 'live'; } catch {}
+    const other = (d) => (d === 'a' ? 'b' : 'a');
+    const phraseOf = (bar) => Math.floor((bar - 1) / 8) * 8 + 1;
+    const ease3 = (b, lo, hi) => { if (hi <= lo) return b >= lo ? 1 : 0; const t = clamp((b - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t); };
+    const bars4 = (beats) => (beats >= 4 ? 4 * Math.round(beats / 4) : Math.max(beats, 1));
+    const gridOk = (d) => !!(S?.decks[d].loaded && wave[d].beats?.length > 1 && wave[d].downs?.length > 1);
+    const wide = () => window.matchMedia('(min-width: 940px)').matches;
+
+    // The grid beat bar `k` starts on (between bars, in proportion), past
+    // either end at the nearest bar's length; and back.
+    function barBeat(d, k) {
+      const dn = wave[d].downs, n = dn.length - 1;
+      const at = (j) => (j < 0 ? dn[0] + j * (dn[1] - dn[0]) : j > n ? dn[n] + (j - n) * (dn[n] - dn[n - 1]) : dn[j]);
+      const i = Math.floor(k) - 1, f = k - Math.floor(k);
+      return at(i) + f * (at(i + 1) - at(i)) + (S.decks[d].bar_shift || 0);
+    }
+    function barOf(d, beat) {
+      const dn = wave[d].downs, n = dn.length - 1;
+      const b = beat - (S.decks[d].bar_shift || 0);
+      const i = clamp(lastAtOrBelow(dn, b), 0, n - 1);
+      return i + 1 + (b - dn[i]) / (dn[i + 1] - dn[i]);
+    }
+    function secOf(d, beat) {
+      const bt = wave[d].beats, n = bt.length - 1;
+      const i = clamp(Math.floor(beat), 0, n - 1);
+      return bt[i] + (beat - i) * (bt[i + 1] - bt[i]);
+    }
+    const barNow = (d) => barOf(d, beatAt(d, pos(d)));
+    const barsIn = (d) => barOf(d, beatAt(d, S.decks[d].duration_secs));
+
+    function planLevel(kind, inc, b, n) {
+      const L = { gain: 1, low: 1, drums: 1, bass: 1, other: 1, vocals: 1 };
+      if (inc ? b < 0 : b >= n || ((kind === 'cut' || kind === 'echo') && b >= 0)) { L.gain = 0; return L; }
+      if (kind === 'blend') {
+        const half = bars4(n / 2);
+        L.gain = inc ? ease3(b, 0, half) : 1 - ease3(b, half, n);
+        L.low = inc ? ease3(b, half, half + 1) : 1 - ease3(b, half, half + 1);
+      } else if (kind === 'stems') {
+        const q = bars4(n / 4);
+        L.drums = inc ? ease3(b, 0, q) : 1 - ease3(b, 0, q);
+        L.bass = inc ? ease3(b, q, q + 1) : 1 - ease3(b, q, q + 1);
+        L.other = inc ? ease3(b, q, 3 * q) : 1 - ease3(b, q, 3 * q);
+        L.vocals = inc ? ease3(b, 3 * q, n) : 1 - ease3(b, q, 3 * q);
+      }
+      return L;
+    }
+
+    // A lane's layers, `lv(x)` scaling column x's controls; and the whole
+    // of it unscaled, for a ghost.
+    function planLayers(d, mode, t0, dt, w, dur, lv) {
+      const W = wave[d], ghost = new Float32Array(w);
+      if (mode === 'stems' && W.stems) {
+        const E = W.stems, v = new Float32Array(4);
+        // drums, bass, bass cut, the rest, vocals
+        const hs = [0, 1, 2, 3, 4].map(() => new Float32Array(w));
+        for (let x = 0; x < w; x++) {
+          const t = t0 + x * dt;
+          if (t < 0 || t >= dur) continue;
+          let sum = 0;
+          for (let i = 0; i < 4; i++) { v[i] = at(E[STEMS[i]], E.rate, t, dt, false) / E.norm; sum += v[i]; }
+          const g = gam(sum * 0.9), L = lv(x), f = sum > 0 ? g / sum * L.gain : 0;
+          ghost[x] = g;
+          const c1 = v[0] * L.drums * f, c2 = c1 + v[1] * L.bass * f, c3 = c2 + v[2] * L.other * f, c4 = c3 + v[3] * L.vocals * f;
+          const cut = L.low < 0.5;
+          hs[0][x] = c1; hs[1][x] = cut ? c1 : c2; hs[2][x] = cut ? c2 : c1; hs[3][x] = c3; hs[4][x] = c4;
+        }
+        return { ghost, hs: hs.reverse(), colors: [COL.vocals, COL.other, COL.muted, COL.bass, COL.drums], op: 'source-over' };
+      }
+      const B = W.bands;
+      if (!B) return null;
+      const hs = BANDS.map(() => new Float32Array(w));
+      for (let x = 0; x < w; x++) {
+        const t = t0 + x * dt;
+        if (t < 0 || t >= dur) continue;
+        const L = lv(x), sc = [L.gain * L.low * L.bass, L.gain * Math.max(L.other, L.vocals), L.gain * Math.max(L.drums, L.other)];
+        let m = 0;
+        for (let b = 0; b < 3; b++) {
+          const a = at(B[BANDS[b]], B.rate, t, dt, false) * WEIGHT[b] / B.norm;
+          m = Math.max(m, a);
+          hs[b][x] = gam(a * sc[b]);
+        }
+        ghost[x] = gam(m);
+      }
+      return { ghost, hs, colors: BANDS.map((n) => COL[n]), op: 'screen' };
+    }
+
+    // The plan shown: the engine's once armed, else the one being made.
+    function planShown() {
+      const out = PL.out, to = other(out);
+      if (!gridOk(out)) return null;
+      const p = S.plan, kind = PL.kind, len = kind === 'cut' ? 0 : PL.len;
+      let at;
+      // The engine's start once running, or when it picked the next bar.
+      if (p?.at != null && (p.state === 'running' || PL.follow)) at = Math.round(barOf(out, p.at));
+      else {
+        // Not before the phrase after the next bar; as set, else as late as fits.
+        const lo = phraseOf(barNow(out) + 1) + 8;
+        at = Math.max(PL.at ?? phraseOf(Math.floor(barsIn(out)) + 1 - Math.max(len, 1)), lo);
+      }
+      // The view: its first bar, still while the start is dragged.
+      const v0 = PL.drag?.what === 'at' ? PL.drag.v0 : at - 32;
+      return { out, to, state: p ? p.state : 'plan', kind, len, at, entry: PL.entry, inOk: gridOk(to), v0 };
+    }
+
+    // Where the incoming track's sound changes most, a phrase at a time:
+    // its first bar and up to four more, to come in on.
+    function entryChips(d) {
+      const W = wave[d], k = S.decks[d];
+      const key = `${W.track}|${W.gen}|${k.bar_shift}|${!!W.stems}`;
+      if (PL.chips.key === key) return PL.chips.bars;
+      const E = W.stems || W.bands, names = W.stems ? STEMS : BANDS;
+      let bars = [1];
+      if (E && gridOk(d)) {
+        const last = Math.floor(barsIn(d));
+        const prof = [];
+        for (let b = 1; b + 8 <= last + 1; b += 8) {
+          const t0 = secOf(d, barBeat(d, b)), t1 = secOf(d, barBeat(d, b + 8));
+          prof.push({ b, v: names.map((n) => Math.sqrt(at(E[n], E.rate, t0, t1 - t0, true) / E.norm)) });
+        }
+        bars = prof.map((x, i) => ({ b: x.b, s: i === 0 ? Infinity : x.v.reduce((s, v, j) => s + Math.abs(v - prof[i - 1].v[j]), 0) }))
+          .filter((x) => x.b === 1 || x.b + 16 <= last + 1)
+          .sort((x, y) => y.s - x.s).slice(0, 5).map((x) => x.b).sort((x, y) => x - y);
+      }
+      PL.chips = { key, bars };
+      return bars;
+    }
+
+    function lanesImage(P, w, h) {
+      const dpr = window.devicePixelRatio || 1;
+      const c = document.createElement('canvas');
+      c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+      const ctx = c.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const R = 16, M = 16, G = 8, lh = (h - R - M - G) / 2, ya = R, yb = R + lh + G;
+      const v0 = P.v0, ppb = w / VIEW_BARS, X = (bar) => (bar - v0) * ppb, W = Math.ceil(w);
+      const n = P.len * 4;
+      ctx.fillStyle = '#0b0c0f';
+      ctx.beginPath(); ctx.roundRect(0, ya, w, lh, 6); ctx.roundRect(0, yb, w, lh, 6); ctx.fill();
+      // bars, and phrases of eight
+      for (let bar = Math.ceil(v0); bar <= v0 + VIEW_BARS; bar++) {
+        const phrase = (bar - 1) % 8 === 0;
+        if (!phrase && ppb < 8) continue;
+        const x = Math.round(X(bar));
+        ctx.fillStyle = phrase ? '#ffffff1a' : '#ffffff0a';
+        ctx.fillRect(x, ya, 1, lh); ctx.fillRect(x, yb, 1, lh);
+        if (phrase) { ctx.fillStyle = '#ffffff40'; ctx.fillRect(x, R - 5, 1, 4); }
+      }
+      const lane = (d, inc, first, top) => {
+        const t0 = secOf(d, barBeat(d, first)), t1 = secOf(d, barBeat(d, first + VIEW_BARS));
+        const lv = (x) => planLevel(P.kind, inc, (v0 + (x + 0.5) / ppb - P.at) * 4, n);
+        const L = planLayers(d, shownMode(d), t0, (t1 - t0) / W, W, S.decks[d].duration_secs, lv);
+        if (!L) return;
+        ctx.save(); ctx.translate(0, top);
+        paint(ctx, { hs: [L.ghost], colors: ['#ffffff12'], op: 'source-over' }, W, lh / 2, lh / 2 - 2);
+        paint(ctx, L, W, lh / 2, lh / 2 - 2);
+        ctx.restore();
+      };
+      lane(P.out, false, v0, ya);
+      if (P.inOk) lane(P.to, true, P.entry + v0 - P.at, yb);
+      // the overlap
+      const pre = P.kind === 'echo' ? 0.25 : 0;
+      const ox = X(P.at - pre), ow = X(P.at + Math.max(P.len, 0.5)) - ox;
+      ctx.beginPath(); ctx.roundRect(ox, ya - 4, ow, yb + lh - ya + 8, 6);
+      ctx.fillStyle = P.state === 'plan' ? '#ffb02012' : P.state === 'armed' ? '#ffb0201a' : '#ffb02024';
+      ctx.fill();
+      ctx.strokeStyle = P.state === 'plan' ? '#ffb02099' : '#ffb020';
+      ctx.lineWidth = P.state === 'plan' ? 1 : 1.5;
+      ctx.setLineDash(P.state === 'plan' ? [4, 3] : []);
+      ctx.stroke(); ctx.setLineDash([]);
+      // what moves where
+      const marks = [];
+      if (P.kind === 'blend') marks.push([P.at + bars4(n / 2) / 4, 'low ⇄']);
+      if (P.kind === 'stems') { const q = bars4(n / 4) / 4; marks.push([P.at, 'drums'], [P.at + q, 'bass'], [P.at + 3 * q, 'vox']); }
+      if (P.kind === 'echo') marks.push([P.at - 0.25, 'echo']);
+      if (P.kind === 'cut') marks.push([P.at, 'cut']);
+      ctx.font = '600 11px -apple-system, system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      for (const [bar, text] of marks) {
+        const x = Math.round(X(bar)) + 0.5;
+        ctx.strokeStyle = '#ececf0b3'; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(x, ya); ctx.lineTo(x, yb + lh); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = '#ececf0'; ctx.fillText(text, clamp(x, 22, w - 22), h - 3);
+      }
+      // the outgoing deck's bar numbers, the start's lit
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.font = '11px -apple-system, system-ui, sans-serif';
+      const every = ppb * 8 >= 56 ? 8 : 16;
+      for (let bar = phraseOf(Math.ceil(v0)); bar < v0 + VIEW_BARS - 4; bar += 8) {
+        if ((bar - 1) % every !== 0 || Math.abs(X(bar) - X(P.at)) < 34 || X(bar) < 2) continue;
+        ctx.fillStyle = '#9b9ca6'; ctx.fillText(String(bar), X(bar) + 3, 1);
+      }
+      ctx.font = '700 11px -apple-system, system-ui, sans-serif';
+      ctx.fillStyle = '#ffc65c'; ctx.fillText(String(P.at), X(P.at) + 3, 1);
+      // whose lane, and the incoming deck's bar on the start
+      ctx.font = '800 11px -apple-system, system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (const [d, y] of [[P.out, ya], [P.to, yb]]) {
+        ctx.fillStyle = '#202127'; ctx.beginPath(); ctx.roundRect(4, y + 4, 18, 18, 5); ctx.fill();
+        ctx.fillStyle = '#ececf0'; ctx.fillText(d.toUpperCase(), 13, y + 13.5);
+      }
+      if (P.inOk) {
+        const text = (wide() && P.state !== 'running' ? '⇆ ' : '') + 'bar ' + P.entry;
+        ctx.font = '700 11px -apple-system, system-ui, sans-serif'; ctx.textAlign = 'left';
+        const tw = ctx.measureText(text).width, px = clamp(X(P.at) + 4, 26, w - tw - 16);
+        ctx.fillStyle = '#0e0f12d9'; ctx.beginPath(); ctx.roundRect(px, yb + 4, tw + 12, 18, 6); ctx.fill();
+        ctx.fillStyle = '#ffc65c'; ctx.fillText(text, px + 6, yb + 13.5);
+      }
+      return c;
+    }
+
+    function drawLanes() {
+      const cv = $('lanes');
+      const [ctx, w, h] = ctx2d(cv);
+      ctx.clearRect(0, 0, w, h);
+      const P = S && planShown();
+      cv.classList.toggle('fixed', !P || P.state === 'running');
+      const R = 16, M = 16, G = 8, lh = (h - R - M - G) / 2, ya = R, yb = R + lh + G;
+      if (!P) {
+        ctx.fillStyle = '#0b0c0f';
+        ctx.beginPath(); ctx.roundRect(0, ya, w, lh, 6); ctx.roundRect(0, yb, w, lh, 6); ctx.fill();
+        return;
+      }
+      const key = JSON.stringify([w, h, window.devicePixelRatio, P, wave[P.out].gen, wave[P.to].gen, wave[P.out].track, wave[P.to].track, shownMode(P.out), shownMode(P.to), S.decks[P.out].bar_shift, S.decks[P.to].bar_shift]);
+      if (PL.cache?.key !== key) PL.cache = { key, img: lanesImage(P, w, h) };
+      ctx.drawImage(PL.cache.img, 0, 0, w, h);
+      const x = (barNow(P.out) - P.v0) * w / VIEW_BARS;
+      if (x > 0) { ctx.fillStyle = '#0e0f128c'; ctx.fillRect(0, ya, Math.min(x, w), yb + lh - ya); }
+      if (x >= 0 && x <= w) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x - 1, ya - 2, 2, yb + lh - ya + 4);
+        ctx.beginPath(); ctx.moveTo(x - 5, ya - 4); ctx.lineTo(x + 5, ya - 4); ctx.lineTo(x, ya + 2); ctx.fill();
+      }
+    }
+
+    function drawChip(cv, d, bar) {
+      const [ctx, w, h] = ctx2d(cv);
+      ctx.clearRect(0, 0, w, h);
+      const t0 = secOf(d, barBeat(d, bar)), t1 = secOf(d, barBeat(d, bar + 8));
+      const L = layers(d, shownMode(d), t0, (t1 - t0) / w, Math.ceil(w), S.decks[d].duration_secs, false);
+      if (L) paint(ctx, L, Math.ceil(w), h / 2, h / 2 - 1);
+    }
+
+    const setHtml = (id, html) => { if (PL.html.get(id) === html) return false; PL.html.set(id, html); $(id).innerHTML = html; return true; };
+    const planKey = (kind, to, entry, beats) => `${kind}|${to}|${Math.round(entry * 4)}|${Math.round(beats)}`;
+
+    // What the engine has, taken in unless it is what this page just sent.
+    function planState() {
+      const p = S.plan;
+      if (p) {
+        const to = p.to, out = other(to);
+        const key = planKey(p.kind, to, p.entry, p.beats);
+        if (key !== PL.sent && performance.now() - PL.sentAt > 400 && gridOk(out) && gridOk(to)) {
+          PL.out = out; PL.kind = p.kind; PL.len = p.kind === 'cut' ? 0 : p.beats / 4;
+          PL.entry = Math.round(barOf(to, p.entry));
+          PL.follow = p.at == null;
+          if (p.at != null) PL.at = Math.round(barOf(out, p.at));
+          PL.inTrack = S.decks[to].track;
+          PL.sent = key;
+        }
+      } else {
+        PL.sent = ''; PL.follow = false;
+        const pa = S.decks.a.playing, pb = S.decks.b.playing;
+        if (pa !== pb && (pa ? 'a' : 'b') !== PL.out) { PL.out = pa ? 'a' : 'b'; PL.at = null; PL.entry = 1; }
+        const t = S.decks[other(PL.out)].track;
+        if (t !== PL.inTrack) { PL.inTrack = t; PL.entry = 1; }
+      }
+      planBar();
+    }
+
+    function planSend(at) {
+      const P = planShown();
+      if (!P?.inOk) return;
+      const beats = P.kind === 'cut' ? 0 : P.len * 4, entry = barBeat(P.to, P.entry);
+      send({ type: 'plan', kind: P.kind, deck: P.to, at: at === null ? undefined : barBeat(P.out, at), entry, beats });
+      PL.sent = planKey(P.kind, P.to, entry, beats);
+      PL.sentAt = performance.now();
+      PL.follow = at === null;
+      if (at !== null) PL.at = at;
+    }
+    // A change to a plan armed goes to the engine at once.
+    function planChanged() {
+      if (S?.plan?.state === 'armed') planSend(planShown().at);
+      planBar();
+      dirty = true;
+    }
+
+    function planBar() {
+      if (PL.view !== 'plan' || !S) return;
+      const P = planShown();
+      const running = P?.state === 'running', armed = P?.state === 'armed';
+      const out = P?.out ?? PL.out, to = other(out);
+      // the two tracks, for a phone that shows nothing else
+      const row = (d, right) => {
+        const k = S.decks[d];
+        return `<div class="pt"><span class="deck-tag">${d.toUpperCase()}</span><span class="pn${k.loaded ? '' : ' empty'}">${k.loaded ? esc(bare(k.name)) : 'load a track'}</span>`
+          + (k.loaded ? `<span class="pm"><b>${right}</b>${k.bpm ? (k.bpm * (1 + k.pitch)).toFixed(0) : '–'} · ${k.camelot || '–'}</span>` : '') + '</div>';
+      };
+      const ko = S.decks[out], ki = S.decks[to];
+      setHtml('planTracks', row(out, mmss(-(ko.duration_secs - pos(out)))) + row(to, mmss(ki.duration_secs)));
+      setHtml('pKinds', KINDS.map((k) => `<button class="pbtn pk${k.id === PL.kind ? ' on' : ''}" data-k="${k.id}" aria-pressed="${k.id === PL.kind}"${running ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${k.icon}"/></svg>${k.id}</button>`).join(''));
+      setHtml('pLens', KINDS.find((k) => k.id === PL.kind).lens.map((v) => `<button class="pbtn pl${v === PL.len ? ' on' : ''}" data-l="${v}" aria-pressed="${v === PL.len}"${running ? ' disabled' : ''}>${v === 1 ? '1 bar' : v + ' bars'}</button>`).join(''));
+      $('pEntry').hidden = running; $('pFaders').hidden = !running;
+      $('pInTag').textContent = to.toUpperCase();
+      if (!running) {
+        const bars = P?.inOk ? entryChips(to) : [];
+        const mode = shownMode(to);
+        const fresh = setHtml('pChips', bars.map((b) => `<button class="pbtn pc${b === PL.entry ? ' on' : ''}" data-e="${b}" aria-pressed="${b === PL.entry}" aria-label="${to.toUpperCase()} comes in on bar ${b}"><canvas></canvas>${b}</button>`).join('') + `<!--${mode}${wave[to].gen}-->`);
+        if (fresh) for (const c of $('pChips').querySelectorAll('canvas')) drawChip(c, to, +c.parentElement.dataset.e);
+      } else {
+        const ctl = (inc) => (P.kind === 'blend' ? ['gain', 'low'] : P.kind === 'stems' ? ['drums', 'bass', 'other', 'vocals'] : P.kind === 'echo' && !inc ? ['gain', 'echo'] : ['gain']);
+        const val = (d, c) => { const k = S.decks[d]; return c === 'gain' ? k.gain : c === 'low' ? k.eq[0] : c === 'echo' ? +k.fx.echo.on : k.stem_levels[c]; };
+        const name = { other: 'rest', vocals: 'vox' };
+        setHtml('pFaders', [out, to].map((d) => `<div class="pfg"><span class="deck-tag">${d.toUpperCase()}</span>` + ctl(d === to).map((c) => {
+          const t = S.plan.taken[d].includes(c);
+          return `<div class="pf${t ? ' taken' : ''}">${t ? HAND : '<s></s>'}<i><b style="height:${Math.round(clamp(val(d, c), 0, 1) * 100)}%"></b></i>${name[c] || c}</div>`;
+        }).join('') + '</div>').join(''));
+      }
+      // arm, armed, running
+      const arm = $('pArm');
+      arm.className = 'parm' + (armed ? ' armed' : running ? ' running' : '');
+      arm.disabled = !P?.inOk && !armed && !running;
+      let big = 'ARM', small = '';
+      if (P) {
+        const left = P.at - barNow(out);
+        const secs = (secOf(out, barBeat(out, P.at)) - pos(out)) / (1 + ko.pitch);
+        small = `in ${Math.max(0, Math.ceil(left))} bars · ${mmss(Math.max(0, secs))}`;
+        big = armed ? `bar ${P.at}` : `ARM · bar ${P.at}`;
+        if (running) {
+          const len = P.kind === 'cut' ? 1 : P.len, b = S.plan.beat / 4;
+          big = `bar ${clamp(Math.floor(b) + 1, 1, len)} / ${len}`; small = '';
+          $('pFill').style.width = `${clamp(b / len, 0, 1) * 100}%`;
+        }
+      }
+      if (!running) $('pFill').style.width = '0';
+      $('pArmB').textContent = big; $('pArmS').textContent = small;
+      $('pNow').disabled = running || !P?.inOk;
+      $('pX').disabled = !S.plan;
+    }
+
+    $('pKinds').onclick = (e) => {
+      const id = e.target.closest('button')?.dataset.k;
+      if (!id || id === PL.kind) return;
+      PL.kind = id; PL.len = KINDS.find((k) => k.id === id).len;
+      planChanged();
+    };
+    $('pLens').onclick = (e) => {
+      const v = +e.target.closest('button')?.dataset.l;
+      if (!v || v === PL.len) return;
+      PL.len = v;
+      planChanged();
+    };
+    $('pChips').onclick = (e) => {
+      const v = +e.target.closest('button')?.dataset.e;
+      if (!v || v === PL.entry) return;
+      PL.entry = v;
+      planChanged();
+    };
+    $('pArm').onclick = () => { const P = planShown(); if (P && P.state === 'plan') planSend(P.at); };
+    $('pNow').onclick = () => planSend(null);
+    $('pX').onclick = () => send({ type: 'plan_cancel' });
+
+    // Dragging the lanes moves the start a phrase at a time; on a Mac, the
+    // incoming deck's lane moves its entry.
+    const lanes = $('lanes');
+    lanes.addEventListener('pointerdown', (e) => {
+      const P = S && planShown();
+      if (!P || P.state === 'running') return;
+      const r = lanes.getBoundingClientRect(), y = e.clientY - r.top;
+      const yb = 16 + (r.height - 40) / 2 + 8;
+      const what = wide() && P.inOk && y >= yb - 4 ? 'entry' : 'at';
+      PL.drag = { what, x: e.clientX, from: what === 'entry' ? P.entry : P.at, ppb: r.width / VIEW_BARS, v0: P.v0 };
+      lanes.setPointerCapture(e.pointerId);
+    });
+    lanes.addEventListener('pointermove', (e) => {
+      const g = PL.drag;
+      if (!g) return;
+      const d = (e.clientX - g.x) / g.ppb;
+      if (g.what === 'at') {
+        const out = PL.out, lo = phraseOf(barNow(out) + 1) + 8;
+        const v = clamp(phraseOf(g.from + d + 4), lo, Math.max(lo, phraseOf(Math.floor(barsIn(out)))));
+        if (v !== planShown().at) { PL.at = v; PL.follow = false; planChanged(); }
+      } else {
+        const to = other(PL.out);
+        const v = clamp(phraseOf(g.from - d + 4), 1, Math.max(1, phraseOf(Math.floor(barsIn(to)) - 8)));
+        if (v !== PL.entry) { PL.entry = v; planChanged(); }
+      }
+    });
+    const lanesUp = () => { PL.drag = null; dirty = true; };
+    lanes.addEventListener('pointerup', lanesUp); lanes.addEventListener('pointercancel', lanesUp);
+
+    const viewShow = () => {
+      for (const b of $('viewSeg').children) b.classList.toggle('on', b.dataset.v === PL.view);
+      document.querySelector('.board').classList.toggle('planning', PL.view === 'plan');
+    };
+    $('viewSeg').onclick = (e) => {
+      const v = e.target.closest('button')?.dataset.v;
+      if (!v) return;
+      PL.view = v;
+      try { localStorage.setItem('djinn-view', v); } catch {}
+      viewShow();
+      PL.html.clear();
+      if (S) planBar();
+      dirty = true;
+      libRender();
+    };
+    viewShow();
 
     // ═══ vertical faders ═══════════════════════════════
     // Generic: value is 0..1 of physical travel; callers map + format.
@@ -781,6 +1308,7 @@
           $(`${d}Pos`).textContent = mmss(pos(d));
           drawBars(d);
         }
+        if (PL.view === 'plan') { drawLanes(); if (anyMotion) planBar(); }
         dirty = false;
       }
     }
