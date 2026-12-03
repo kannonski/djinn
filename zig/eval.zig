@@ -1,6 +1,6 @@
 //! djinn-eval FILE...: the engine's analysis of each file as TSV
 //! (file, seconds, bpm, beat offset, tonic, mode, camelot, key confidence,
-//! analysis ms, steady),
+//! analysis ms, steady, track id as the host keeps it),
 //! for scoring against reference annotations. DJ_NET=DIR takes the beats
 //! djinn-beats kept in DIR/<name>.beats (--out-dir) instead, where there.
 //! DJ_BEATS=DIR writes the beats to DIR/<name>.f64 and the bars' first beats
@@ -38,7 +38,8 @@ pub fn main(init: std.process.Init) !void {
             }
         }
         const ms = @as(f64, @floatFromInt(Io.Timestamp.now(io, .awake).toNanoseconds() - t0.toNanoseconds())) / 1e6;
-        try w.print("{s}\t{d:.3}\t{d:.4}\t{d:.4}\t{s}\t{s}\t{s}\t{d:.3}\t{d:.0}\t{d}\n", .{ path, a.duration_secs, a.bpm, a.beat_offset_secs, a.key.tonic, a.key.mode, a.key.camelot, a.key.confidence, ms, @intFromBool(a.steady) });
+        const id = djinn.marks.trackId(d.samples, d.channels, d.sample_rate);
+        try w.print("{s}\t{d:.3}\t{d:.4}\t{d:.4}\t{s}\t{s}\t{s}\t{d:.3}\t{d:.0}\t{d}\t{x:0>16}\n", .{ path, a.duration_secs, a.bpm, a.beat_offset_secs, a.key.tonic, a.key.mode, a.key.camelot, a.key.confidence, ms, @intFromBool(a.steady), id });
         try w.flush();
         if (init.environ_map.get("DJ_BEATS")) |dir| {
             const name = try std.fmt.allocPrint(gpa, "{s}/{s}.f64", .{ dir, std.fs.path.basename(path) });

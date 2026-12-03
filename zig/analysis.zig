@@ -123,8 +123,9 @@ pub const Analysis = struct {
     /// grid over the whole track, fitted with each beat numbered by whole
     /// periods so that one missed in a break does not bend it, and the bars
     /// every 3 or 4 beats from where most downbeats fall. Otherwise the beats
-    /// are kept, gaps of whole periods filled, each downbeat on its nearest
-    /// beat. Fewer than 16 beats: nothing changes.
+    /// are kept, less any squeezed in between two a beat apart, and gaps of
+    /// whole periods filled; each downbeat on its nearest beat, one of two a
+    /// beat apart dropped. Fewer than 16 beats: nothing changes.
     pub fn useBeats(a: *Analysis, gpa: Allocator, net: netbeats.NetBeats) !void {
         const b = net.beats;
         if (b.len < 16) return;
@@ -177,12 +178,14 @@ pub const Analysis = struct {
             var k: f64 = 0;
             while (offset + k * period <= a.duration_secs) : (k += 1) try beats.append(gpa, @floatCast(offset + k * period));
         } else {
-            for (b, 0..) |t, i| {
+            const kept = try dropExtras(gpa, b, period);
+            defer gpa.free(kept);
+            for (kept, 0..) |t, i| {
                 if (i > 0) {
-                    const gap = t - b[i - 1];
+                    const gap = t - kept[i - 1];
                     const fill = @round(gap / period) - 1;
                     var j: f64 = 1;
-                    while (j <= fill and gap / (fill + 1) > 0.5 * period) : (j += 1) try beats.append(gpa, @floatCast(b[i - 1] + gap * j / (fill + 1)));
+                    while (j <= fill and gap / (fill + 1) > 0.5 * period) : (j += 1) try beats.append(gpa, @floatCast(kept[i - 1] + gap * j / (fill + 1)));
                 }
                 try beats.append(gpa, @floatCast(t));
             }
@@ -213,9 +216,68 @@ fn medianStep(gpa: Allocator, t: []const f64) !f64 {
     return d[d.len / 2];
 }
 
-/// The index of the beat nearest each downbeat; with a steady grid, instead
-/// every 3rd or 4th beat (whichever spacing the downbeats mostly have) from
-/// the index most of them fall on.
+/// `b` less each beat squeezed between two others a beat apart.
+fn dropExtras(gpa: Allocator, b: []const f64, period: f64) ![]f64 {
+    var out: std.ArrayList(f64) = .empty;
+    errdefer out.deinit(gpa);
+    try out.appendSlice(gpa, b);
+    var i: usize = 1;
+    while (i + 1 < out.items.len) {
+        const x = out.items[i] - out.items[i - 1];
+        const y = out.items[i + 1] - out.items[i];
+        if (x < 0.7 * period and y < 0.7 * period and @abs(x + y - period) < 0.25 * period) {
+            _ = out.orderedRemove(i);
+        } else i += 1;
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// `near` (beat indices) less one of each two a beat apart: the one further
+/// from the usual spacing after the last kept.
+fn undouble(gpa: Allocator, near: []const u32) ![]u32 {
+    var counts: [17]usize = @splat(0);
+    for (near[1..], near[0 .. near.len - 1]) |x, y| {
+        if (x - y > 1 and x - y < counts.len) counts[x - y] += 1;
+    }
+    var usual: usize = 4;
+    for (counts, 0..) |c, k| {
+        if (c > counts[usual]) usual = k;
+    }
+    var out: std.ArrayList(u32) = .empty;
+    errdefer out.deinit(gpa);
+    try out.append(gpa, near[0]);
+    var i: usize = 1;
+    while (i < near.len) {
+        const k = near[i];
+        if (i + 1 < near.len and near[i + 1] - k == 1) {
+            const last: i64 = out.items[out.items.len - 1];
+            const off = @abs(@as(i64, k) - last - @as(i64, @intCast(usual)));
+            try out.append(gpa, if (off <= @abs(@as(i64, k) + 1 - last - @as(i64, @intCast(usual)))) k else k + 1);
+            i += 2;
+        } else {
+            try out.append(gpa, k);
+            i += 1;
+        }
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// Beats a bar: 3 or 4, whichever the downbeats' spacing mostly says; 2 or
+/// 8 apart (half bars, two bars) count for 4, 6 for 3.
+fn meter(near: []const u32) u32 {
+    var three: usize = 0;
+    var four: usize = 0;
+    for (near[1..], near[0 .. near.len - 1]) |x, y| switch (x - y) {
+        3, 6 => three += 1,
+        2, 4, 8 => four += 1,
+        else => {},
+    };
+    return if (three > four) 3 else 4;
+}
+
+/// The beat nearest each downbeat, one of two a beat apart dropped; with a
+/// steady grid, instead every 3rd or 4th beat from the index most of them
+/// fall on.
 fn downbeatIndices(gpa: Allocator, beats: []const f32, downbeats: []const f64, steady: bool) ![]u32 {
     var near: std.ArrayList(u32) = .empty;
     errdefer near.deinit(gpa);
@@ -230,13 +292,10 @@ fn downbeatIndices(gpa: Allocator, beats: []const f32, downbeats: []const f64, s
         if (k > 0 and @abs(beats[k - 1] - t) < @abs(beats[k] - t)) k -= 1;
         if (near.items.len == 0 or near.items[near.items.len - 1] != k) try near.append(gpa, @intCast(k));
     }
-    if (!steady or near.items.len < 2) return near.toOwnedSlice(gpa);
+    if (near.items.len < 2) return near.toOwnedSlice(gpa);
     defer near.deinit(gpa);
-    var spacing: [5]usize = @splat(0);
-    for (near.items[1..], near.items[0 .. near.items.len - 1]) |x, y| {
-        if (x - y == 3 or x - y == 4) spacing[x - y] += 1;
-    }
-    const bar: u32 = if (spacing[3] > spacing[4]) 3 else 4;
+    if (!steady) return undouble(gpa, near.items);
+    const bar = meter(near.items);
     var phase: [4]usize = @splat(0);
     for (near.items) |x| phase[x % bar] += 1;
     var first: u32 = 0;
@@ -1016,6 +1075,30 @@ test "beats that follow a drifting tempo" {
         }
     }
     try testing.expect(near >= 190);
+}
+
+test "drifting beats with downbeats doubled in places and a beat squeezed in: bars of 4" {
+    const gpa = testing.allocator;
+    var beats: std.ArrayList(f64) = .empty;
+    defer beats.deinit(gpa);
+    var downs: std.ArrayList(f64) = .empty;
+    defer downs.deinit(gpa);
+    var t: f64 = 0.1;
+    for (0..400) |k| {
+        // 120 to 126 bpm and back, too far from a constant grid to be one
+        const p = 60.0 / (123.0 + 3.0 * @sin(@as(f64, @floatFromInt(k)) / 40));
+        try beats.append(gpa, t);
+        if (k % 4 == 0 or (k >= 200 and k < 220 and k % 4 == 1) or (k >= 300 and k < 320 and k % 4 == 3)) try downs.append(gpa, t);
+        if (k == 300) try beats.append(gpa, t + 0.21);
+        t += p;
+    }
+    var a: Analysis = .{ .sample_rate = 44100, .duration_secs = @floatCast(t), .bpm = 0, .beat_offset_secs = 0, .steady = false, .beats = &.{}, .key = undefined, .loudness_dbfs = 0, .peak_dbfs = 0, .waveform = &.{} };
+    defer a.deinit(gpa);
+    try a.useBeats(gpa, .{ .beats = beats.items, .downbeats = downs.items });
+    try testing.expect(!a.steady);
+    try testing.expectEqual(400, a.beats.len);
+    try testing.expectEqual(100, a.downbeats.len);
+    for (a.downbeats, 0..) |k, i| try testing.expectEqual(4 * i, k);
 }
 
 test "network beats on 20 ms frames, one missed and one stray: the 122 bpm grid and its bars" {
