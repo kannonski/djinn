@@ -349,7 +349,7 @@
     .pt .pn.empty { color: var(--dim); font-weight: 450; }
     .pt .pm { text-align: right; color: var(--dim); font-size: .72rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .pt .pm b { display: block; color: var(--ink); font-size: .9rem; font-weight: 650; }
-    #lanes { display: block; width: 100%; height: 214px; touch-action: none; cursor: grab; }
+    #lanes { display: block; width: 100%; height: 244px; touch-action: none; cursor: grab; }
     #lanes.fixed { cursor: default; }
     .plan-bar { display: flex; flex-direction: column; gap: .6rem; }
     .plan-bar > * { order: 2; }
@@ -422,7 +422,7 @@
       .jy { min-height: 0; overflow-y: auto; }
       .zoom { height: clamp(80px, 11vh, 240px); }
       .plan-tracks { display: none; }
-      #lanes { height: clamp(190px, 25vh, 300px); }
+      #lanes { height: clamp(220px, 28vh, 330px); }
       .plan-bar { flex-direction: row; align-items: center; gap: .75rem; }
       .plan-bar > * { order: 0; }
       .pkinds, .plens { display: flex; gap: .4rem; }
@@ -878,6 +878,8 @@
     const bars4 = (beats) => (beats >= 4 ? 4 * Math.round(beats / 4) : Math.max(beats, 1));
     const gridOk = (d) => !!(S?.decks[d].loaded && wave[d].beats?.length > 1 && wave[d].downs?.length > 1);
     const wide = () => window.matchMedia('(min-width: 940px)').matches;
+    // The ruler, then each lane with its sections' names under it, then what moves.
+    const laneBox = (h) => { const R = 16, N = 18, G = 4, M = 16, lh = (h - R - M - 2 * N - G) / 2; return { lh, ya: R, yb: R + lh + N + G }; };
 
     // The grid beat bar `k` starts on (between bars, in proportion), past
     // either end at the nearest bar's length; and back.
@@ -1004,7 +1006,7 @@
       c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
       const ctx = c.getContext('2d');
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const R = 16, M = 16, G = 8, lh = (h - R - M - G) / 2, ya = R, yb = R + lh + G;
+      const { lh, ya, yb } = laneBox(h);
       const v0 = P.v0, ppb = w / VIEW_BARS, X = (bar) => (bar - v0) * ppb, W = Math.ceil(w);
       const n = P.len * 4;
       ctx.fillStyle = '#0b0c0f';
@@ -1016,7 +1018,7 @@
         const x = Math.round(X(bar));
         ctx.fillStyle = phrase ? '#ffffff1a' : '#ffffff0a';
         ctx.fillRect(x, ya, 1, lh); ctx.fillRect(x, yb, 1, lh);
-        if (phrase) { ctx.fillStyle = '#ffffff40'; ctx.fillRect(x, R - 5, 1, 4); }
+        if (phrase) { ctx.fillStyle = '#ffffff40'; ctx.fillRect(x, ya - 5, 1, 4); }
       }
       const lane = (d, inc, first, top) => {
         const t0 = secOf(d, barBeat(d, first)), t1 = secOf(d, barBeat(d, first + VIEW_BARS));
@@ -1030,6 +1032,34 @@
       };
       lane(P.out, false, v0, ya);
       if (P.inOk) lane(P.to, true, P.entry + v0 - P.at, yb);
+      // each lane's sections under it, bright where the plan plays them
+      ctx.font = '600 11px -apple-system, system-ui, sans-serif'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+      const names = (d, shift, top, live0, live1) => {
+        const secs = sectionsOf(d);
+        if (!secs) return;
+        const end = barsIn(d) + 1;
+        secs.forEach((s, i) => {
+          const from = Math.max(v0, s.bar + shift), to = Math.min(v0 + VIEW_BARS, (secs[i + 1]?.bar ?? end) + shift);
+          const x = X(from) + 1, sw = X(to) - x - 3;
+          if (sw < 14) return;
+          const live = to > live0 && from < live1;
+          ctx.fillStyle = live ? '#ffffff40' : '#ffffff14';
+          ctx.fillRect(x, top, sw, 1);
+          const num = String(s.bar), nw = ctx.measureText(num).width;
+          let tx = x;
+          if (s.name && ctx.measureText(s.name).width + nw + 5 <= sw) {
+            ctx.fillStyle = live ? LABEL_INK[s.name] : '#8b8c96';
+            ctx.fillText(s.name, tx, top + 1);
+            tx += ctx.measureText(s.name).width + 5;
+          }
+          if (tx - x + nw > sw) return;
+          ctx.fillStyle = live ? '#9b9ca6' : '#5c5d66';
+          ctx.fillText(num, tx, top + 1);
+        });
+      };
+      const aStop = P.kind === 'cut' || P.kind === 'echo' ? P.at : P.at + P.len;
+      names(P.out, 0, ya + lh + 6, -Infinity, aStop);
+      if (P.inOk) names(P.to, P.at - P.entry, yb + lh + 6, P.at, Infinity);
       // the overlap
       const pre = P.kind === 'echo' ? 0.25 : 0;
       const ox = X(P.at - pre), ow = X(P.at + Math.max(P.len, 0.5)) - ox;
@@ -1086,13 +1116,13 @@
       ctx.clearRect(0, 0, w, h);
       const P = S && planShown();
       cv.classList.toggle('fixed', !P || P.state === 'running');
-      const R = 16, M = 16, G = 8, lh = (h - R - M - G) / 2, ya = R, yb = R + lh + G;
+      const { lh, ya, yb } = laneBox(h);
       if (!P) {
         ctx.fillStyle = '#0b0c0f';
         ctx.beginPath(); ctx.roundRect(0, ya, w, lh, 6); ctx.roundRect(0, yb, w, lh, 6); ctx.fill();
         return;
       }
-      const key = JSON.stringify([w, h, window.devicePixelRatio, P, wave[P.out].gen, wave[P.to].gen, wave[P.out].track, wave[P.to].track, shownMode(P.out), shownMode(P.to), S.decks[P.out].bar_shift, S.decks[P.to].bar_shift]);
+      const key = JSON.stringify([w, h, window.devicePixelRatio, P, wave[P.out].gen, wave[P.to].gen, wave[P.out].track, wave[P.to].track, shownMode(P.out), shownMode(P.to), S.decks[P.out].bar_shift, S.decks[P.to].bar_shift, wave[P.out].sectionsFor, wave[P.to].sectionsFor, !!wave[P.out].sections, !!wave[P.to].sections]);
       if (PL.cache?.key !== key) PL.cache = { key, img: lanesImage(P, w, h) };
       ctx.drawImage(PL.cache.img, 0, 0, w, h);
       const x = (barNow(P.out) - P.v0) * w / VIEW_BARS;
@@ -1291,7 +1321,7 @@
       const P = S && planShown();
       if (!P || P.state === 'running') return;
       const r = lanes.getBoundingClientRect(), y = e.clientY - r.top;
-      const yb = 16 + (r.height - 40) / 2 + 8;
+      const { yb } = laneBox(r.height);
       const what = wide() && P.inOk && y >= yb - 4 ? 'entry' : 'at';
       PL.drag = { what, x: e.clientX, from: what === 'entry' ? P.entry : P.at, ppb: r.width / VIEW_BARS, v0: P.v0 };
       lanes.setPointerCapture(e.pointerId);
