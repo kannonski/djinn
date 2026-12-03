@@ -15,7 +15,7 @@
       --acc: #ffb020; --on-acc: #1a1200;
       --a: var(--acc); --a-soft: #ffb02055;
       --b: var(--acc); --b-soft: #ffb02055;
-      --cue: #34d399;
+      --cue: #34d399; --doubt: #ff6b5c;
       --bg: #0e0f12; --panel: #16171b; --raised: #202127; --well: #0b0c0f;
       --ink: #ececf0; --dim: #9b9ca6; --line: #ffffff12;
       --radius: 14px;
@@ -113,6 +113,13 @@
       border: 1.5px solid var(--dim); box-sizing: border-box;
     }
     .bars button.on::after { background: var(--acc); border-color: var(--acc); }
+    .bars.odd button::after { border-color: var(--doubt); }
+    .bars.odd button.on::after { background: var(--doubt); }
+    .ovw { position: relative; }
+    .pins button {
+      position: absolute; top: -9px; width: 16px; height: 16px; margin-left: -8px; padding: 0; border: 0; border-radius: 5px;
+      background: var(--acc); color: var(--on-acc); font: inherit; font-size: .62rem; font-weight: 800; line-height: 16px; cursor: pointer;
+    }
 
     canvas { display: block; width: 100%; touch-action: none; }
     .zoom { height: 84px; border-radius: 8px; background: var(--well); }
@@ -501,6 +508,8 @@
     const mmss = (s) => { if (s < 0) return '-' + mmss(Math.ceil(-s)); s |= 0; return `${(s / 60) | 0}:${String(s % 60).padStart(2, '0')}`; };
     const DECKS = ['a', 'b'];
     const ACCENT = { a: '#ffb020', b: '#ffb020' };
+    // bars djinn is unsure of, and the DJ's bar 1s
+    const DOUBT = '#ff6b5c', ONE = '#ffb020';
     const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>';
     const ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>';
 
@@ -525,8 +534,9 @@
         </div>
         <div class="deck-body">
           <div class="deck-main">
-            <div>
+            <div class="ovw">
               <canvas class="ovr" id="${d}Ovr"></canvas>
+              <div class="pins" id="${d}Pins"></div>
               <div class="times"><span id="${d}Pos">0:00</span><span id="${d}Dur">0:00</span></div>
             </div>
             <div class="prow">
@@ -565,16 +575,47 @@
       return k.position_secs > k.duration_secs ? p : Math.min(p, k.duration_secs);
     };
 
-    // Bars as the engine counts them (Track.inBar): `downs` are indices into
-    // `beats`, and bar 1 is moved `bar_shift` beats later.
+    // Bars as the engine counts them (Track.inBar), as the grid beats they
+    // start on: of the track's meter from each bar 1 the DJ set to the next
+    // (the first back to the start too), else as analysed with bar 1 moved
+    // `bar_shift` beats later.
     const lastAtOrBelow = (xs, v) => { let lo = 0, hi = xs.length; while (lo < hi) { const m = (lo + hi) >> 1; if (xs[m] <= v) lo = m + 1; else hi = m; } return lo - 1; };
+    const meterOf = (d) => S?.decks[d].meter || 4;
+    const onesOf = (d) => (S?.decks[d].bar_one || []).filter((x) => x !== null).sort((x, y) => x - y);
+    const barKey = (d) => `${S?.decks[d].bar_shift || 0}|${onesOf(d).join(',')}`;
+    const DOWNS = { a: { key: '' }, b: { key: '' } };
+    function downsOf(d) {
+      const W = wave[d], key = `${W.track}|${W.gen}|${barKey(d)}`;
+      if (DOWNS[d].key === key) return DOWNS[d].list;
+      const ones = onesOf(d), m = meterOf(d), n = W.beats?.length || 0;
+      let list = [];
+      if (!ones.length) list = (W.downs || []).map((k) => k + (S.decks[d].bar_shift || 0));
+      else ones.forEach((f, i) => {
+        const hi = i + 1 < ones.length ? ones[i + 1] : n;
+        for (let k = i ? f : ((f % m) + m) % m; k < hi; k += m) list.push(k);
+      });
+      DOWNS[d] = { key, list };
+      return list;
+    }
     const inBar = (d, beat) => {
-      const dn = wave[d].downs;
-      if (!dn || dn.length < 2 || !S) return null;
-      const b = beat - (S.decks[d].bar_shift || 0);
-      const i = clamp(lastAtOrBelow(dn, b), 0, dn.length - 2);
+      const dn = S ? downsOf(d) : null;
+      if (!dn || dn.length < 2) return null;
+      const i = clamp(lastAtOrBelow(dn, beat), 0, dn.length - 2);
       const len = dn[i + 1] - dn[i];
-      return { at: ((b - dn[i]) % len + len) % len, len };
+      return { at: ((beat - dn[i]) % len + len) % len, len };
+    };
+    // Where a beat is in bars of the meter: in its bar, or in an odd one
+    // (not of the meter) counted on from the last bar that was, so the
+    // counter keeps time where djinn's bars don't.
+    const inMeter = (d, beat) => {
+      const dn = S ? downsOf(d) : null;
+      if (!dn || dn.length < 2) return null;
+      const m = meterOf(d), i = clamp(lastAtOrBelow(dn, beat), 0, dn.length - 2);
+      if (dn[i + 1] - dn[i] === m) return { at: beat - dn[i], odd: false };
+      let j = i;
+      while (j > 0 && dn[j + 1] - dn[j] !== m) j--;
+      if (dn[j + 1] - dn[j] !== m) { j = i; while (j + 2 < dn.length && dn[j + 1] - dn[j] !== m) j++; }
+      return { at: ((beat - dn[j]) % m + m) % m, odd: true };
     };
     const beatAt = (d, sec) => {
       const bt = wave[d].beats;
@@ -586,15 +627,16 @@
       return i + (sec - bt[i]) / (bt[i + 1] - bt[i]);
     };
 
-    // The beat counter: a dot per beat of the bar, the one playing lit; a tap
-    // makes that beat bar 1.
+    // The beat counter: a dot per beat of the meter, the one playing lit, in
+    // red through djinn's odd bars; a tap makes that beat bar 1 from there.
     function drawBars(d) {
       const el = $(`${d}Bars`);
       const b = S?.decks[d].loaded ? beatAt(d, pos(d)) : null;
-      const x = b === null ? null : inBar(d, b);
-      const len = x ? Math.min(x.len, 8) : 0;
-      if (el.childElementCount !== len) el.innerHTML = Array.from({ length: len }, (_, j) => `<button data-j="${j}" aria-label="beat ${j + 1}"></button>`).join('');
-      const on = x ? Math.floor(x.at + 0.02) % x.len : -1;
+      const x = b === null ? null : inMeter(d, b);
+      const n = x ? meterOf(d) : 0;
+      if (el.childElementCount !== n) el.innerHTML = Array.from({ length: n }, (_, j) => `<button data-j="${j}" aria-label="beat ${j + 1}: make it bar 1"></button>`).join('');
+      el.classList.toggle('odd', !!x?.odd);
+      const on = x ? Math.floor(x.at + 0.02) % n : -1;
       for (const c of el.children) c.classList.toggle('on', +c.dataset.j === on);
     }
 
@@ -795,14 +837,29 @@
       // what has played, dimmed
       ctx.fillStyle = '#0b0c0f8c';
       ctx.fillRect(0, 0, w / 2, h);
-      // beat grid over the waveform
-      if (wave[d].beats) {
-        wave[d].beats.forEach((bt, i) => {
-          if (bt < t0 || bt > t0 + ZOOM_SPAN) return;
-          const bar = inBar(d, i)?.at === 0;
-          ctx.fillStyle = bar ? '#ffffff59' : '#ffffff1f';
-          ctx.fillRect(Math.round((bt - t0) * pps), 0, 1, h);
-        });
+      // beat grid over the waveform: bars red where not of the meter, the
+      // DJ's bar 1s flagged
+      const bt = wave[d].beats;
+      if (bt?.length > 1) {
+        const dn = downsOf(d), m = meterOf(d);
+        const X = (s) => Math.round((s - t0) * pps);
+        for (let i = Math.max(0, Math.floor(beatAt(d, t0))); i < bt.length && bt[i] <= t0 + ZOOM_SPAN; i++) {
+          const j = lastAtOrBelow(dn, i), down = j >= 0 && dn[j] === i;
+          const odd = down && j + 1 < dn.length && dn[j + 1] - i !== m;
+          if (odd) {
+            ctx.fillStyle = '#ff6b5c1f';
+            ctx.fillRect(X(bt[i]), 0, X(bt[Math.min(dn[j + 1], bt.length - 1)]) - X(bt[i]), h);
+          }
+          ctx.fillStyle = odd ? DOUBT : down ? '#ffffff59' : '#ffffff1f';
+          ctx.fillRect(X(bt[i]), 0, 1, h);
+        }
+        ctx.fillStyle = ONE;
+        for (const k of onesOf(d)) {
+          const x = X(secOf(d, k));
+          if (x < -12 || x > w + 2) continue;
+          ctx.fillRect(x - 1, 0, 2, h);
+          ctx.beginPath(); ctx.moveTo(x + 1, 0); ctx.lineTo(x + 10, 0); ctx.lineTo(x + 7, 4.5); ctx.lineTo(x + 10, 9); ctx.lineTo(x + 1, 9); ctx.fill();
+        }
       }
       // center playhead
       ctx.fillStyle = '#ffffff';
@@ -835,18 +892,45 @@
       ctx.clearRect(0, 0, w, h);
       const k = S?.decks[d];
       const img = k?.loaded && k.duration_secs > 0 ? overview(d, w, h, k.duration_secs) : null;
-      if (!img) { drawIdle(ctx, w, h); return; }
+      if (!img) { drawIdle(ctx, w, h); if (S) pinsShow(d); return; }
       ctx.drawImage(img, 0, 0, w, h);
       const secs = sectionsOf(d);
       if (secs) {
         ctx.fillStyle = '#ffffffb3';
         for (const s of secs.slice(1)) ctx.fillRect(Math.round(secOf(d, barBeat(d, s.bar)) / k.duration_secs * w), h - 7, 1, 7);
       }
+      ctx.fillStyle = DOUBT;
+      for (const [s0, s1] of oddBars(d)) {
+        const x0 = s0 / k.duration_secs * w;
+        ctx.fillRect(x0, h - 3, Math.max(1.5, s1 / k.duration_secs * w - x0), 3);
+      }
+      pinsShow(d);
       const x = pos(d) / k.duration_secs * w;
       ctx.fillStyle = '#0b0c0fa6';
       ctx.fillRect(0, 0, x, h);
       ctx.fillStyle = '#fff';
       ctx.fillRect(x - 1, 0, 2, h);
+    }
+
+    // djinn's bars not of the meter, in seconds.
+    const ODD = { a: { key: '' }, b: { key: '' } };
+    function oddBars(d) {
+      const W = wave[d], dn = downsOf(d), key = DOWNS[d].key;
+      if (ODD[d].key === key) return ODD[d].list;
+      const m = meterOf(d), n = (W.beats?.length || 0) - 1, list = [];
+      for (let j = 0; j + 1 < dn.length; j++) if (dn[j + 1] - dn[j] !== m && dn[j] >= 0 && dn[j + 1] <= n) list.push([secOf(d, dn[j]), secOf(d, dn[j + 1])]);
+      ODD[d] = { key, list };
+      return list;
+    }
+
+    // The DJ's bar 1s on the overview: a tap takes one back.
+    const pinsKey = { a: '', b: '' };
+    function pinsShow(d) {
+      const k = S.decks[d], ones = k.loaded && k.duration_secs > 0 && wave[d].beats ? onesOf(d) : [];
+      const key = `${wave[d].track}|${ones.join(',')}|${k.duration_secs}`;
+      if (pinsKey[d] === key) return;
+      pinsKey[d] = key;
+      $(`${d}Pins`).innerHTML = ones.map((b) => `<button data-beat="${b}" style="left:${(secOf(d, b) / k.duration_secs * 100).toFixed(2)}%" aria-label="take back bar 1 at ${mmss(secOf(d, b))}">1</button>`).join('');
     }
 
     function drawIdle(ctx, w, h) {
@@ -874,7 +958,7 @@
     const phraseOf = (bar) => Math.floor((bar - 1) / 8) * 8 + 1;
     const ease3 = (b, lo, hi) => { if (hi <= lo) return b >= lo ? 1 : 0; const t = clamp((b - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t); };
     const bars4 = (beats) => (beats >= 4 ? 4 * Math.round(beats / 4) : Math.max(beats, 1));
-    const gridOk = (d) => !!(S?.decks[d].loaded && wave[d].beats?.length > 1 && wave[d].downs?.length > 1);
+    const gridOk = (d) => !!(S?.decks[d].loaded && wave[d].beats?.length > 1 && downsOf(d).length > 1);
     const wide = () => window.matchMedia('(min-width: 940px)').matches;
     // The ruler, then each lane with its sections' names under it, then what moves.
     const laneBox = (h) => { const R = 16, N = 18, G = 4, M = 16, lh = (h - R - M - 2 * N - G) / 2; return { lh, ya: R, yb: R + lh + N + G }; };
@@ -882,16 +966,15 @@
     // The grid beat bar `k` starts on (between bars, in proportion), past
     // either end at the nearest bar's length; and back.
     function barBeat(d, k) {
-      const dn = wave[d].downs, n = dn.length - 1;
+      const dn = downsOf(d), n = dn.length - 1;
       const at = (j) => (j < 0 ? dn[0] + j * (dn[1] - dn[0]) : j > n ? dn[n] + (j - n) * (dn[n] - dn[n - 1]) : dn[j]);
       const i = Math.floor(k) - 1, f = k - Math.floor(k);
-      return at(i) + f * (at(i + 1) - at(i)) + (S.decks[d].bar_shift || 0);
+      return at(i) + f * (at(i + 1) - at(i));
     }
     function barOf(d, beat) {
-      const dn = wave[d].downs, n = dn.length - 1;
-      const b = beat - (S.decks[d].bar_shift || 0);
-      const i = clamp(lastAtOrBelow(dn, b), 0, n - 1);
-      return i + 1 + (b - dn[i]) / (dn[i + 1] - dn[i]);
+      const dn = downsOf(d), n = dn.length - 1;
+      const i = clamp(lastAtOrBelow(dn, beat), 0, n - 1);
+      return i + 1 + (beat - dn[i]) / (dn[i + 1] - dn[i]);
     }
     function secOf(d, beat) {
       const bt = wave[d].beats, n = bt.length - 1;
@@ -979,7 +1062,7 @@
     // its first bar and up to four more, to come in on.
     function entryChips(d) {
       const W = wave[d], k = S.decks[d];
-      const key = `${W.track}|${W.gen}|${k.bar_shift}|${!!W.stems}`;
+      const key = `${W.track}|${W.gen}|${barKey(d)}|${!!W.stems}`;
       if (PL.chips.key === key) return PL.chips.bars;
       const E = W.stems || W.bands, names = W.stems ? STEMS : BANDS;
       let bars = [1];
@@ -1120,7 +1203,7 @@
         ctx.beginPath(); ctx.roundRect(0, ya, w, lh, 6); ctx.roundRect(0, yb, w, lh, 6); ctx.fill();
         return;
       }
-      const key = JSON.stringify([w, h, window.devicePixelRatio, P, wave[P.out].gen, wave[P.to].gen, wave[P.out].track, wave[P.to].track, shownMode(P.out), shownMode(P.to), S.decks[P.out].bar_shift, S.decks[P.to].bar_shift, wave[P.out].sectionsFor, wave[P.to].sectionsFor, !!wave[P.out].sections, !!wave[P.to].sections]);
+      const key = JSON.stringify([w, h, window.devicePixelRatio, P, wave[P.out].gen, wave[P.to].gen, wave[P.out].track, wave[P.to].track, shownMode(P.out), shownMode(P.to), barKey(P.out), barKey(P.to), wave[P.out].sectionsFor, wave[P.to].sectionsFor, !!wave[P.out].sections, !!wave[P.to].sections]);
       if (PL.cache?.key !== key) PL.cache = { key, img: lanesImage(P, w, h) };
       ctx.drawImage(PL.cache.img, 0, 0, w, h);
       const x = (barNow(P.out) - P.v0) * w / VIEW_BARS;
@@ -1141,7 +1224,7 @@
     function sectionsOf(d) {
       const W = wave[d];
       if (!W.sections || !gridOk(d)) return null;
-      const key = `${W.track}|${W.gen}|${S.decks[d].bar_shift}`;
+      const key = `${W.track}|${W.gen}|${barKey(d)}`;
       if (secCache[d].key === key) return secCache[d].list;
       const last = Math.floor(barsIn(d)), list = [{ bar: 1, name: '' }];
       for (const s of W.sections) {
@@ -1394,9 +1477,14 @@
       pitchFaders[d].set(0.5);
       $(`${d}KeyBtn`).onclick = () => send({ type: 'keylock', deck: d, on: !S?.decks[d].keylock });
       $(`${d}Bars`).onclick = (e) => {
-        const j = +e.target.closest('button')?.dataset.j;
-        const n = $(`${d}Bars`).childElementCount;
-        if (j > 0) send({ type: 'bar', deck: d, value: j <= n / 2 ? j : j - n });
+        const j = e.target.closest('button')?.dataset.j;
+        const b = S?.decks[d].loaded ? beatAt(d, pos(d)) : null, x = b === null ? null : inMeter(d, b);
+        if (j === undefined || !x) return;
+        send({ type: 'bar_one', deck: d, at: Math.round(b - x.at) + +j });
+      };
+      $(`${d}Pins`).onclick = (e) => {
+        const p = e.target.closest('button');
+        if (p) send({ type: 'bar_one', deck: d, at: +p.dataset.beat, on: false });
       };
     }
 

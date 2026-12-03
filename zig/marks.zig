@@ -18,6 +18,8 @@ pub const Saved = struct {
     loop_out: ?f64 = null,
     /// Marks.bar_shift.
     bar_shift: u8 = 0,
+    /// Marks.bar_one.
+    bar_one: [engine.bar_ones]?f64 = @splat(null),
 
     /// Off a loaded track: the caller holds `Engine.lock`.
     pub fn of(t: *const Track) Saved {
@@ -29,6 +31,7 @@ pub const Saved = struct {
             .bar_shift = m.bar_shift.load(.monotonic),
         };
         for (&s.hot, &m.hot) |*h, *x| h.* = secs(t, x.load(.monotonic));
+        for (&s.bar_one, &m.bar_one) |*h, *x| h.* = secs(t, x.load(.monotonic));
         return s;
     }
 
@@ -42,6 +45,7 @@ pub const Saved = struct {
         m.loop_in.store(in orelse engine.unset, .monotonic);
         m.loop_out.store(if (in != null and out != null and out.? > in.?) out.? else engine.unset, .monotonic);
         m.bar_shift.store(s.bar_shift % 12, .monotonic);
+        for (&m.bar_one, s.bar_one) |*h, v| h.store(if (v) |x| mark(t, x) orelse engine.unset else engine.unset, .monotonic);
     }
 
     pub fn eql(a: Saved, b: Saved) bool {
@@ -51,8 +55,8 @@ pub const Saved = struct {
     /// Equal but for the rounding of a rate switch.
     pub fn near(a: Saved, b: Saved) bool {
         if (a.bar_shift != b.bar_shift) return false;
-        const xs = [_]?f64{ a.cue, a.loop_in, a.loop_out } ++ a.hot;
-        const ys = [_]?f64{ b.cue, b.loop_in, b.loop_out } ++ b.hot;
+        const xs = [_]?f64{ a.cue, a.loop_in, a.loop_out } ++ a.hot ++ a.bar_one;
+        const ys = [_]?f64{ b.cue, b.loop_in, b.loop_out } ++ b.hot ++ b.bar_one;
         for (xs, ys) |x, y| if (!nearMark(x, y)) return false;
         return true;
     }
@@ -118,6 +122,8 @@ test "marks survive a save and a load, without the ones past the track's end" {
     var s: Saved = .{ .cue = 1.25, .loop_in = 2, .loop_out = 4, .bar_shift = 2 };
     s.hot[0] = 0.5;
     s.hot[7] = 11;
+    s.bar_one[3] = 6.5;
+    s.bar_one[4] = 12;
     try save(io, tmp.dir, 42, s);
     const back = load(gpa, io, tmp.dir, 42).?;
     try std.testing.expect(back.eql(s));
@@ -130,6 +136,8 @@ test "marks survive a save and a load, without the ones past the track's end" {
     try std.testing.expect(again.hot[7] == null);
     try std.testing.expectApproxEqAbs(@as(f64, 4), again.loop_out.?, 1e-9);
     try std.testing.expectEqual(2, again.bar_shift);
+    try std.testing.expectApproxEqAbs(@as(f64, 6.5), again.bar_one[3].?, 1e-9);
+    try std.testing.expect(again.bar_one[4] == null);
 }
 
 test "near: equal but for a rate switch's rounding" {

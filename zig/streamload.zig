@@ -552,6 +552,7 @@ fn merge(saved: Saved, now: Saved, mine: Saved) Saved {
         m.loop_out = now.loop_out;
     }
     if (now.bar_shift != mine.bar_shift) m.bar_shift = now.bar_shift;
+    if (!std.meta.eql(now.bar_one, mine.bar_one)) m.bar_one = now.bar_one;
     return m;
 }
 

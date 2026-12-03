@@ -104,6 +104,8 @@ pub const Analysis = struct {
     /// Indices into `beats` of the bars' first beats, when djinn-beats found
     /// them (`useBeats`); empty otherwise.
     downbeats: []u32 = &.{},
+    /// Beats a bar, 3 or 4, as `downbeats` mostly have it.
+    meter: u8 = 4,
     key: KeyResult,
     loudness_dbfs: f32,
     peak_dbfs: f32,
@@ -201,6 +203,7 @@ pub const Analysis = struct {
         gpa.free(a.downbeats);
         a.beats = grid;
         a.downbeats = downs;
+        a.meter = if (downs.len >= 2) @intCast(meter(downs)) else 4;
         a.steady = steady;
         a.bpm = @floatCast(60 / period);
         a.beat_offset_secs = grid[0];

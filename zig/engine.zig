@@ -95,10 +95,15 @@ pub const Track = struct {
         len: f64,
     };
 
-    /// Where grid beat `beat` is in its bar, bar 1 moved by `Marks.bar_shift`;
-    /// null without bars.
+    /// Where grid beat `beat` is in its bar: counted from the DJ's bar 1s
+    /// when there are any, else as analysed with bar 1 moved by
+    /// `Marks.bar_shift`; null without bars.
     pub fn inBar(t: *const Track, beat: f64) ?Bar {
         if (!t.analysed.load(.acquire)) return null;
+        if (t.barOne(beat)) |one| {
+            const m: f64 = @floatFromInt(t.analysis.meter);
+            return .{ .at = @mod(beat - one, m), .len = m };
+        }
         const d = t.analysis.downbeats;
         if (d.len < 2) return null;
         const b = beat - @as(f64, @floatFromInt(t.marks.bar_shift.load(.monotonic)));
@@ -112,6 +117,59 @@ pub const Track = struct {
         const i = std.math.clamp(lo, 1, d.len - 1) - 1;
         const len: f64 = @floatFromInt(d[i + 1] - d[i]);
         return .{ .at = @mod(b - @as(f64, @floatFromInt(d[i])), len), .len = len };
+    }
+
+    /// The DJ's bar 1 that counts the bar of grid beat `beat`, as a grid
+    /// beat: the last at or before it, else the first.
+    pub fn barOne(t: *const Track, beat: f64) ?f64 {
+        const slot = t.barOneSlot(beat) orelse return null;
+        return t.barOneBeat(slot);
+    }
+
+    fn barOneSlot(t: *const Track, beat: f64) ?usize {
+        var last: ?usize = null;
+        var first: ?usize = null;
+        var bs: [bar_ones]f64 = undefined;
+        for (0..bar_ones) |i| {
+            const b = t.barOneBeat(i) orelse continue;
+            bs[i] = b;
+            if (b <= beat + 1e-6 and (last == null or b > bs[last.?])) last = i;
+            if (first == null or b < bs[first.?]) first = i;
+        }
+        return last orelse first;
+    }
+
+    pub fn barOneBeat(t: *const Track, slot: usize) ?f64 {
+        const v = t.marks.bar_one[slot].load(.monotonic);
+        const g = t.beatGrid();
+        if (v == unset or !g.ok()) return null;
+        return @round(g.at(frameOf(v)));
+    }
+
+    /// Makes grid beat `beat` a bar 1, in place of any less than a bar from
+    /// it (the nearest when all are taken); or, `on` false, drops the one
+    /// there.
+    pub fn setBarOne(t: *Track, beat: f64, on: bool) void {
+        if (!t.beatGrid().ok()) return;
+        const b = @round(beat);
+        const near: f64 = if (on) @floatFromInt(t.analysis.meter) else 0.5;
+        var free: ?usize = null;
+        var nearest: usize = 0;
+        var dist = std.math.inf(f64);
+        for (0..bar_ones) |i| {
+            const x = t.barOneBeat(i) orelse {
+                free = free orelse i;
+                continue;
+            };
+            if (@abs(x - b) < near) {
+                t.marks.bar_one[i].store(unset, .monotonic);
+                free = free orelse i;
+            } else if (@abs(x - b) < dist) {
+                dist = @abs(x - b);
+                nearest = i;
+            }
+        }
+        if (on) t.marks.bar_one[free orelse nearest].store(fixed(t.grid.frameAt(b)), .monotonic);
     }
 };
 
@@ -249,6 +307,7 @@ pub fn resampleStem(gpa: Allocator, io: std.Io, x: Pcm16, from: u32, to: u32, le
 pub const Stem = enum { drums, bass, vocals, other };
 
 pub const hot_cues = 8;
+pub const bar_ones = 8;
 /// A mark that is not set.
 pub const unset = std.math.maxInt(u64);
 
@@ -265,10 +324,15 @@ pub const Marks = struct {
     /// tracks it got wrong (mostly half a bar). Kept modulo 12, so a shift of
     /// -1 is a beat earlier in bars of 2, 3, 4 or 6.
     bar_shift: std.atomic.Value(u8) = .init(0),
+    /// Where the DJ heard bar 1, for tracks whose bars are wrong in places:
+    /// from each, bars of the track's meter up to the next, the first also
+    /// back to the start (`Track.inBar`).
+    bar_one: [bar_ones]std.atomic.Value(u64) = @splat(.init(unset)),
 
     fn rescale(m: *Marks, ratio: f64) void {
         for ([_]*std.atomic.Value(u64){ &m.cue, &m.loop_in, &m.loop_out }) |x| rescaleMark(x, ratio);
         for (&m.hot) |*x| rescaleMark(x, ratio);
+        for (&m.bar_one) |*x| rescaleMark(x, ratio);
     }
 
     fn rescaleMark(x: *std.atomic.Value(u64), ratio: f64) void {
@@ -430,6 +494,7 @@ pub const Cmd = union(enum) {
     loop_out: u1,
     reloop: u1,
     bar_shift: struct { deck: u1, by: i8 },
+    bar_one: struct { deck: u1, beat: f64, on: bool },
     bar_jump: struct { deck: u1, to: ?f64 },
     plan: plan.Plan,
     plan_cancel,
@@ -600,6 +665,12 @@ pub const Engine = struct {
     /// synced deck lines up with the other's bars anew.
     pub fn shiftBar(e: *Engine, deck: u1, by: i8) void {
         e.send(.{ .bar_shift = .{ .deck = deck, .by = by } });
+    }
+
+    /// Makes grid beat `beat` of the deck's track a bar 1 (`Track.setBarOne`),
+    /// or drops it; a synced deck lines up anew.
+    pub fn barOne(e: *Engine, deck: u1, beat: f64, on: bool) void {
+        e.send(.{ .bar_one = .{ .deck = deck, .beat = beat, .on = on } });
     }
 
     pub fn loopIn(e: *Engine, deck: u1) void {
@@ -894,8 +965,20 @@ pub const Proc = struct {
             .loop_out => |d| p.loopOut(d, q),
             .reloop => |d| p.reloop(d, q),
             .bar_shift => |c| if (p.tracks[c.deck]) |t| {
-                const x = &t.marks.bar_shift;
-                x.store(@intCast(@mod(@as(i32, x.load(.monotonic)) + c.by, 12)), .monotonic);
+                // With bar 1s set, the one counting the bar playing moves.
+                const g = t.beatGrid();
+                const pos = if (g.ok()) g.at(p.place(c.deck)) else 0;
+                if (t.barOneSlot(pos)) |i| {
+                    const b = t.barOneBeat(i).? + @as(f64, @floatFromInt(c.by));
+                    t.marks.bar_one[i].store(fixed(t.grid.frameAt(b)), .monotonic);
+                } else {
+                    const x = &t.marks.bar_shift;
+                    x.store(@intCast(@mod(@as(i32, x.load(.monotonic)) + c.by, 12)), .monotonic);
+                }
+                p.realign = true;
+            },
+            .bar_one => |c| if (p.tracks[c.deck]) |t| {
+                t.setBarOne(c.beat, c.on);
                 p.realign = true;
             },
             .plan => |x| if (p.plan_run == null or p.plan_run.?.start == null) {
@@ -2375,6 +2458,42 @@ test "where a beat is in its bar, bar 1 moved" {
     try std.testing.expectEqual(@as(f64, 2), t.inBar(1).?.at);
 }
 
+test "the DJ's bar 1s: bars of the meter from each to the next, the first back to the start" {
+    const gpa = std.testing.allocator;
+    var bt: [128]f32 = undefined;
+    const t = try clickTrack(gpa, steadyBeats(&bt, 0.1, 120), 0, 70);
+    defer t.destroy(gpa);
+    // Counted in 2s, as Beat This does on some drifting tracks.
+    var downs: [64]u32 = undefined;
+    for (&downs, 0..) |*x, i| x.* = @intCast(2 * i);
+    t.analysis.downbeats = try gpa.dupe(u32, &downs);
+    try std.testing.expectEqual(Track.Bar{ .at = 1, .len = 2 }, t.inBar(3).?);
+
+    t.setBarOne(5, true);
+    try std.testing.expectEqual(Track.Bar{ .at = 0, .len = 4 }, t.inBar(5).?);
+    try std.testing.expectEqual(@as(f64, 0), t.inBar(1).?.at);
+    try std.testing.expectEqual(@as(f64, 3), t.inBar(0).?.at);
+    try std.testing.expectEqual(@as(f64, 3), t.inBar(40).?.at);
+    t.setBarOne(22, true);
+    try std.testing.expectEqual(@as(f64, 0), t.inBar(21).?.at);
+    try std.testing.expectEqual(@as(f64, 0), t.inBar(22).?.at);
+    try std.testing.expectEqual(@as(f64, 3), t.inBar(25).?.at);
+    // Less than a bar from one: in its place.
+    t.setBarOne(23.2, true);
+    try std.testing.expectEqual(@as(f64, 1), t.inBar(22).?.at);
+    try std.testing.expectEqual(@as(f64, 0), t.inBar(23).?.at);
+    t.setBarOne(23, false);
+    try std.testing.expectEqual(@as(f64, 2), t.inBar(23).?.at);
+    t.setBarOne(5, false);
+    try std.testing.expectEqual(Track.Bar{ .at = 1, .len = 2 }, t.inBar(3).?);
+    // All taken: the nearest goes.
+    for (0..bar_ones) |i| t.setBarOne(@floatFromInt(10 * i), true);
+    t.setBarOne(44, true);
+    try std.testing.expectEqual(@as(f64, 0), t.inBar(44).?.at);
+    // 40 went: 41 is counted from 30.
+    try std.testing.expectEqual(@as(f64, 3), t.inBar(41).?.at);
+}
+
 /// Where deck `d` is in its bar.
 fn barAt(proc: *Proc, d: u1) f64 {
     const t = proc.tracks[d].?;
@@ -2419,6 +2538,23 @@ test "sync lines up bars, and again when a bar 1 moves, by moving the follower" 
     e.shiftBar(0, -2);
     const w = try renderSecs(gpa, &e, proc, 0.5);
     defer gpa.free(w);
+    try std.testing.expectEqual(@as(u8, 11), a.marks.bar_shift.load(.monotonic));
+    try std.testing.expectApproxEqAbs(barAt(proc, 0), barAt(proc, 1), 0.01);
+
+    // A bar 1 the DJ set two beats on counts instead: B moves, A plays on.
+    const a_at = proc.place(0);
+    e.barOne(0, @round(a.grid.at(a_at)) + 2, true);
+    const v = try renderSecs(gpa, &e, proc, 2);
+    defer gpa.free(v);
+    try std.testing.expect(a.barOne(0) != null);
+    try std.testing.expectApproxEqAbs(a_at + 2 * 44100 * 1.0, proc.place(0), 2);
+    try std.testing.expectApproxEqAbs(barAt(proc, 0), barAt(proc, 1), 0.01);
+    // SHIFT + PARAM moves that bar 1 now.
+    const one = a.barOne(0).?;
+    e.shiftBar(0, 1);
+    const u = try renderSecs(gpa, &e, proc, 1);
+    defer gpa.free(u);
+    try std.testing.expectEqual(one + 1, a.barOne(0).?);
     try std.testing.expectEqual(@as(u8, 11), a.marks.bar_shift.load(.monotonic));
     try std.testing.expectApproxEqAbs(barAt(proc, 0), barAt(proc, 1), 0.01);
 }

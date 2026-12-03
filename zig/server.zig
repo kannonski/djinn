@@ -247,7 +247,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, jump, load, plan, plan_cancel },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, plan, plan_cancel },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -308,6 +308,8 @@ pub const Server = struct {
             .reloop => e.reloop(d),
             // value: beats bar 1 moves later, -1 or 1
             .bar => e.shiftBar(d, std.math.lossyCast(i8, c.value orelse return error.MissingValue)),
+            // at: the grid beat that is bar 1 from there on; on false drops it
+            .bar_one => e.barOne(d, c.at orelse return error.MissingValue, c.on orelse true),
             // at: the grid beat to go on from, at the deck's next bar (cued
             // there if stopped); none drops the jump waiting
             .jump => e.barJump(d, c.at),
@@ -670,6 +672,10 @@ pub const Server = struct {
         looping: bool,
         /// Beats bar 1 is moved later than the analysis' (modulo 12).
         bar_shift: u8,
+        /// The grid beats the DJ made bar 1 (Marks.bar_one), null where unset.
+        bar_one: [djinn.engine.bar_ones]?f64,
+        /// Beats a bar.
+        meter: u8,
         /// The grid beat a jump waits for the next bar to go on from.
         jump_to: ?f32,
     };
@@ -728,9 +734,12 @@ pub const Server = struct {
                 .loop_out_secs = markSecs(t, if (t) |x| &x.marks.loop_out else null),
                 .looping = if (t) |x| x.marks.looping.load(.monotonic) else false,
                 .bar_shift = if (t) |x| x.marks.bar_shift.load(.monotonic) else 0,
+                .bar_one = undefined,
+                .meter = if (t) |x| x.analysis.meter else 4,
                 .jump_to = if (std.math.isNan(k.jump_to.load(.monotonic))) null else k.jump_to.load(.monotonic),
             };
             for (&m.hotcues_secs, 0..) |*h, j| h.* = markSecs(t, if (t) |x| &x.marks.hot[j] else null);
+            for (&m.bar_one, 0..) |*h, j| h.* = if (t) |x| x.barOneBeat(j) else null;
         }
         try writeJson(w, .{
             .version = @as([]const u8, version),
