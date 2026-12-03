@@ -649,8 +649,8 @@ pub const Engine = struct {
     }
 
     /// Playing, the deck goes on from grid beat `to` once it reaches its next
-    /// bar, as far into the bar as it is; stopped, it is cued there. Null
-    /// drops the jump waiting.
+    /// beat, as far past `to` as that beat is into its bar; stopped, it is
+    /// cued there. Null drops the jump waiting.
     pub fn barJump(e: *Engine, deck: u1, to: ?f64) void {
         e.send(.{ .bar_jump = .{ .deck = deck, .to = to } });
     }
@@ -1210,20 +1210,21 @@ pub const Proc = struct {
         p.seek(d, t, f);
     }
 
-    /// Makes deck `d`'s jump in the chunk of `m` frames that reaches its bar,
-    /// landing as far before `to` as the deck is before the bar.
+    /// Makes deck `d`'s jump in the chunk of `m` frames that reaches its next
+    /// beat, landing as far into `to`'s bar as that beat is into its own.
     fn leapStep(p: *Proc, e: *Engine, d: u1, m: usize) void {
         const l = if (p.leaps[d]) |*x| x else return;
         const t = p.tracks[d] orelse return p.setLeap(e, d, null);
         if (!p.playing[d] or p.over[d] != 0) return p.setLeap(e, d, null);
         const g = t.beatGrid();
         const pos = g.at(p.place(d));
-        if (l.at == null or pos - l.at.? > 0.5) l.at = nextBar(t, pos, 0);
+        if (l.at == null or pos - l.at.? > 0.5) l.at = @floor(pos) + 1;
         const at = l.at.?;
         const b = pos - at;
         const ahead = @as(f64, @floatFromInt(m)) * @abs(p.rate_now[d]) / g.period(pos);
         if (b + ahead < 0) return;
-        const to = l.to + b;
+        const into = if (t.inBar(at)) |bar| @round(bar.at) else 0;
+        const to = l.to + into + b;
         const f = g.frameAt(to);
         p.setLeap(e, d, null);
         if (f < 0 or f >= @as(f64, @floatFromInt(t.frames))) return;
@@ -3186,7 +3187,7 @@ fn gridBeat(proc: *Proc, d: u1) f64 {
     return proc.tracks[d].?.grid.at(proc.place(d));
 }
 
-test "a jump waits for the bar and lands as far into its bar; stopped, the deck is cued there" {
+test "a jump waits for the next beat and lands as far into the target's bar; stopped, the deck is cued there" {
     const gpa = std.testing.allocator;
     var e: Engine = .init(gpa, std.testing.io);
     const proc = try Proc.create(gpa, 44100);
@@ -3201,12 +3202,13 @@ test "a jump waits for the bar and lands as far into its bar; stopped, the deck 
     var last: f64 = 0;
     while (!std.math.isNan(e.decks[0].jump_to.load(.monotonic))) {
         last = gridBeat(proc, 0);
-        try std.testing.expect(last < 8);
+        try std.testing.expect(last < 6);
         proc.render(&e, &y, 2);
     }
-    try std.testing.expect(last > 7.9);
+    try std.testing.expect(last > 5.9);
+    // Beat 6 is the bar's third: the third of bar 32's.
     const now = gridBeat(proc, 0);
-    try std.testing.expect(now >= 32 - 0.02 and now < 32.05);
+    try std.testing.expect(now >= 34 - 0.02 and now < 34.05);
     try std.testing.expect(proc.playing[0]);
 
     e.barJump(1, 16);
