@@ -1620,6 +1620,7 @@
       const n = L.total, c = LIB.win?.count ?? n;
       $('libProg').textContent = (L.scanning ? `scanning · ` : '') +
         (L.analysed < n ? `analysing ${L.analysed}/${n}` : L.styled < n ? `styles ${L.styled}/${n}` :
+          L.beats != null && L.beats < n ? `beats ${L.beats}/${n}` : L.sections != null && L.sections < n ? `sections ${L.sections}/${n}` :
           LIB.list != null || c === n ? `${c} track${c === 1 ? '' : 's'}` : `${c} of ${n}`) +
         (L.missing ? ` · ${L.missing} missing` : '');
       jyState();

@@ -760,6 +760,8 @@ pub const Server = struct {
                 .analysed = l.analysed.load(.monotonic),
                 .styled = l.styled.load(.monotonic),
                 .embedded = l.embedded.load(.monotonic),
+                .beats = if (l.prep & Library.Flag.beaten != 0) l.beaten.load(.monotonic) else null,
+                .sections = if (l.prep & Library.Flag.sectioned != 0) l.sectioned.load(.monotonic) else null,
                 .missing = l.missing.load(.monotonic),
                 .scanning = l.scanning.load(.monotonic),
                 .gen = l.gen.load(.monotonic),
@@ -822,6 +824,9 @@ pub const Server = struct {
         analysed: u32,
         styled: u32,
         embedded: u32,
+        /// Found ahead, if they are.
+        beats: ?u32,
+        sections: ?u32,
         missing: u32,
         scanning: bool,
         gen: u64,

@@ -34,7 +34,10 @@ const usage =
     \\                   defaults to it, 128-frame periods
     \\  --library DIR    the audio files to pick from (default ~/Music); what
     \\                   djinn learns of them is kept in DIR/.djinn, and goes
-    \\                   where the folder goes
+    \\                   where the folder goes. While no deck plays, each track's
+    \\                   beats and sections are found ahead, as a deck would
+    \\  --keep-stems     ahead, also keep each track's stems in the stems folder
+    \\                   (about 150 MB a track; the oldest go past 20 GB)
     \\
 ;
 
@@ -82,12 +85,15 @@ pub fn run(init: std.process.Init, bundled: bool) !void {
     var marks_set = false;
     var beats_set = false;
     var rane = false;
+    var keep_stems = false;
     var library_path: ?[]const u8 = if (init.environ_map.get("HOME")) |h| try std.fs.path.join(init.arena.allocator(), &.{ h, "Music" }) else null;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
         if (eql(a, "--rane")) {
             rane = true;
+        } else if (eql(a, "--keep-stems")) {
+            keep_stems = true;
         } else if (eql(a, "--library")) {
             library_path = try value(args, &i);
         } else if (eql(a, "--list-devices")) {
@@ -181,7 +187,13 @@ pub fn run(init: std.process.Init, bundled: bool) !void {
                 break :blk null;
             };
             server.lists = lists;
-            l.start(.{ .styles = try tool(init, bundled, "styles"), .moods = try tool(init, bundled, "moods") });
+            l.start(.{
+                .styles = try tool(init, bundled, "styles"),
+                .moods = try tool(init, bundled, "moods"),
+                .beats = if (beats) |b| .{ .tool = b.tool, .dir = b.path } else null,
+                .sections = if (sections) |c| .{ .tool = c.tool, .dir = c.path } else null,
+                .stems = if (keep_stems) stems_path else null,
+            });
         }
     };
     if (rane) {

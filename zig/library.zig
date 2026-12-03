@@ -49,6 +49,9 @@ pub const Library = struct {
     analysed: std.atomic.Value(u32) = .init(0),
     styled: std.atomic.Value(u32) = .init(0),
     embedded: std.atomic.Value(u32) = .init(0),
+    /// Of those, how many have the beats and the sections found ahead.
+    beaten: std.atomic.Value(u32) = .init(0),
+    sectioned: std.atomic.Value(u32) = .init(0),
     missing: std.atomic.Value(u32) = .init(0),
     scanning: std.atomic.Value(bool) = .init(true),
 
@@ -95,6 +98,12 @@ pub const Library = struct {
     next_analysis: std.atomic.Value(u32) = .init(0),
     next_styles: std.atomic.Value(u32) = .init(0),
     next_moods: std.atomic.Value(u32) = .init(0),
+    next_prep: std.atomic.Value(u32) = .init(0),
+    /// What the analysis ahead does for each track (`Flag`s): none until it
+    /// starts.
+    prep: u16 = 0,
+    /// Analysis workers still at work.
+    analysing: std.atomic.Value(u32) = .init(0),
     /// Whether a deck plays: then only two analyses run at a time.
     busy: ?Busy = null,
     tasks: Io.Group = .init,
@@ -126,7 +135,17 @@ pub const Library = struct {
     const no_feel: u8 = 255;
 
     /// What runs the models: djinn-styles and djinn-moods.
-    pub const Tools = struct { styles: ?[]const []const u8 = null, moods: ?[]const []const u8 = null };
+    pub const Tools = struct {
+        styles: ?[]const []const u8 = null,
+        moods: ?[]const []const u8 = null,
+        /// djinn-beats and djinn-sections, and where their files go, named by
+        /// the hash of the audio as the decks find them.
+        beats: ?Prep = null,
+        sections: ?Prep = null,
+        /// Where djinn-sections also keeps each track's stems; none: not kept.
+        stems: ?[]const u8 = null,
+    };
+    pub const Prep = struct { tool: []const []const u8, dir: []const u8 };
 
     const tag_sep = 0x1f;
 
@@ -147,6 +166,13 @@ pub const Library = struct {
         pub const mooded: u16 = 512;
         const claimed_moods: u16 = 1024;
         pub const hashed: u16 = 2048;
+        /// djinn-beats' beats kept, the bpm theirs.
+        pub const beaten: u16 = 4096;
+        /// djinn-sections' sections kept.
+        pub const sectioned: u16 = 8192;
+        /// Its stems kept too (--keep-stems).
+        pub const stemmed: u16 = 16384;
+        const claimed_prep: u16 = 32768;
         const hidden = missing | outside;
     };
 
@@ -490,6 +516,23 @@ pub const Library = struct {
         l.mark(id, Flag.analysed, &l.analysed);
     }
 
+    /// Beats found ahead for track `id`, and their bpm (0: the analysis' kept).
+    fn setBeaten(l: *Library, id: u32, bpm: f32) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return;
+        if (bpm > 0) l.tracks.items(.bpm)[id] = bpm;
+        l.mark(id, Flag.beaten, &l.beaten);
+    }
+
+    fn setSectioned(l: *Library, id: u32, stems: bool) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return;
+        if (stems) l.mark(id, Flag.stemmed, null);
+        l.mark(id, Flag.sectioned, &l.sectioned);
+    }
+
     fn setEnergy(l: *Library, id: u32, e: Energy) void {
         l.lock.lockSharedUncancelable(l.io);
         defer l.lock.unlockShared(l.io);
@@ -613,7 +656,7 @@ pub const Library = struct {
 
     /// Counts the shown tracks again; the caller holds `lock` (or is alone).
     fn recount(l: *Library) void {
-        var c: [5]u32 = @splat(0);
+        var c: [7]u32 = @splat(0);
         for (l.tracks.items(.flags)) |f| {
             if (f & Flag.outside != 0) continue;
             if (f & Flag.missing != 0) {
@@ -624,12 +667,16 @@ pub const Library = struct {
             if (f & Flag.analysed != 0) c[1] += 1;
             if (f & Flag.styled != 0) c[2] += 1;
             if (f & Flag.embedded != 0) c[3] += 1;
+            if (f & Flag.beaten != 0) c[5] += 1;
+            if (f & Flag.sectioned != 0) c[6] += 1;
         }
         l.total.store(c[0], .monotonic);
         l.analysed.store(c[1], .monotonic);
         l.styled.store(c[2], .monotonic);
         l.embedded.store(c[3], .monotonic);
         l.missing.store(c[4], .monotonic);
+        l.beaten.store(c[5], .monotonic);
+        l.sectioned.store(c[6], .monotonic);
         _ = l.shape.fetchAdd(1, .release);
         _ = l.gen.fetchAdd(1, .release);
     }
@@ -647,6 +694,10 @@ pub const Library = struct {
     //   G id year title artist album label  its tags (year 0: unknown)
     //   M id voice bright dance happy sad aggressive relaxed party
     //                          djinn-moods' probabilities (none: could not be)
+    //   B id bpm               djinn-beats' beats kept, and their bpm (0:
+    //                          the analysis' stands)
+    //   C id [+|-]             djinn-sections' sections kept (+: and its
+    //                          stems; -: could not be)
 
     fn replay(l: *Library, data: []const u8) !void {
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -698,6 +749,16 @@ pub const Library = struct {
                     const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len;
                     const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
                     l.setFeels(id, parseFeels(if (tab < rest.len) rest[tab + 1 ..] else ""));
+                },
+                'B' => {
+                    var f = std.mem.splitScalar(u8, rest, '\t');
+                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
+                    l.setBeaten(id, std.fmt.parseFloat(f32, f.next() orelse "0") catch 0);
+                },
+                'C' => {
+                    var f = std.mem.splitScalar(u8, rest, '\t');
+                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
+                    l.setSectioned(id, std.mem.eql(u8, f.next() orelse "", "+"));
                 },
                 'E' => {
                     var f = std.mem.splitScalar(u8, rest, '\t');
@@ -809,8 +870,18 @@ pub const Library = struct {
         l.query("", .i, false) catch {};
         const cpus = std.Thread.getCpuCount() catch 4;
         const n = std.math.clamp(cpus / 2, 2, 6);
-        for (0..n) |k| l.tasks.concurrent(l.io, analysisWorker, .{ l, k }) catch break;
+        for (0..n) |k| {
+            _ = l.analysing.fetchAdd(1, .acq_rel);
+            l.tasks.concurrent(l.io, analysisWorker, .{ l, k }) catch {
+                _ = l.analysing.fetchSub(1, .acq_rel);
+                break;
+            };
+        }
         if (tools.styles != null or tools.moods != null) l.tasks.concurrent(l.io, modelWorker, .{ l, tools }) catch |err| log.warn("styles: {t}", .{err});
+        if (tools.beats != null or tools.sections != null) {
+            l.prep = (if (tools.beats != null) Flag.beaten else 0) | (if (tools.sections != null) Flag.sectioned else 0) | (if (tools.stems != null) Flag.stemmed else 0);
+            l.tasks.concurrent(l.io, prepareWorker, .{ l, tools }) catch |err| log.warn("analysis ahead: {t}", .{err});
+        }
     }
 
     /// Adds what is new under the root, and flags what is not there any more.
@@ -964,7 +1035,7 @@ pub const Library = struct {
         for (ids) |id| {
             if (l.wanted_len == l.wanted.len) break;
             const f = l.flagsOf(id);
-            if (f & Flag.analysed == 0 or f & Flag.energized == 0 or f & Flag.tagged == 0 or f & Flag.hashed == 0 or f & Flag.styled == 0 or f & Flag.mooded == 0) {
+            if (f & Flag.analysed == 0 or f & Flag.energized == 0 or f & Flag.tagged == 0 or f & Flag.hashed == 0 or f & Flag.styled == 0 or f & Flag.mooded == 0 or f & l.prep != l.prep) {
                 l.wanted[l.wanted_len] = id;
                 l.wanted_len += 1;
             }
@@ -974,27 +1045,33 @@ pub const Library = struct {
     /// The next track to analyse or classify, taken: a wanted one, else in
     /// order; done when all of `done` is set.
     fn claim(l: *Library, comptime done: u16, comptime taken: u16, next: *std.atomic.Value(u32)) ?u32 {
+        return l.claimAfter(0, done, taken, next);
+    }
+
+    /// As `claim`, of the tracks with all of `need` set.
+    fn claimAfter(l: *Library, need: u16, done: u16, taken: u16, next: *std.atomic.Value(u32)) ?u32 {
         l.lock.lockSharedUncancelable(l.io);
         defer l.lock.unlockShared(l.io);
         {
             l.want_lock.lockUncancelable(l.io);
             defer l.want_lock.unlock(l.io);
-            for (l.wanted[0..l.wanted_len]) |id| if (l.take(id, done, taken)) return id;
+            for (l.wanted[0..l.wanted_len]) |id| if (l.take(id, need, done, taken)) return id;
         }
         while (true) {
             const id = next.fetchAdd(1, .monotonic);
             if (id >= l.paths.items.len) return null;
-            if (l.take(id, done, taken)) return id;
+            if (l.take(id, need, done, taken)) return id;
         }
     }
 
-    fn take(l: *Library, id: u32, done: u16, taken: u16) bool {
+    fn take(l: *Library, id: u32, need: u16, done: u16, taken: u16) bool {
         const f = l.flagsOf(id);
-        if (f & (Flag.hidden | taken) != 0 or f & done == done) return false;
+        if (f & (Flag.hidden | taken) != 0 or f & done == done or f & need != need) return false;
         return @atomicRmw(u16, l.flagsPtr(id), .Or, taken, .acq_rel) & taken == 0;
     }
 
     fn analysisWorker(l: *Library, k: usize) Io.Cancelable!void {
+        defer _ = l.analysing.fetchSub(1, .acq_rel);
         var n: usize = 0;
         const t0 = Io.Timestamp.now(l.io, .awake);
         while (true) {
@@ -1138,6 +1215,119 @@ pub const Library = struct {
             l.setFeels(id, @splat(no_feel));
             l.appendFmt("M\t{d}\n", .{id});
         };
+    }
+
+    // ── the analysis ahead ──────────────────────────────
+
+    /// Beats (djinn-beats), then sections (djinn-sections, from stems split
+    /// for them), of each analysed track not done yet, a track at a time and
+    /// only while no deck plays: what a deck would otherwise find as the track
+    /// loads, kept where it looks.
+    fn prepareWorker(l: *Library, tools: Tools) Io.Cancelable!void {
+        if (tools.beats) |p| try l.prepare(.beats, p, null);
+        l.unclaim(Flag.claimed_prep);
+        if (tools.sections) |p| try l.prepare(.sections, p, tools.stems);
+    }
+
+    fn unclaim(l: *Library, bit: u16) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        for (l.tracks.items(.flags)) |*f| _ = @atomicRmw(u16, f, .And, ~bit, .acq_rel);
+    }
+
+    const Ahead = enum { beats, sections };
+
+    fn prepare(l: *Library, comptime which: Ahead, p: Prep, stems: ?[]const u8) Io.Cancelable!void {
+        const io = l.io;
+        const gpa = l.gpa;
+        const done: u16 = if (which == .beats) Flag.beaten else Flag.sectioned | if (stems != null) Flag.stemmed else 0;
+        var dir = Io.Dir.cwd().createDirPathOpen(io, p.dir, .{}) catch |err| return log.warn("{t} ahead: {s}: {t}", .{ which, p.dir, err });
+        defer dir.close(io);
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(gpa);
+        argv.appendSlice(gpa, p.tool) catch return;
+        argv.appendSlice(gpa, if (which == .beats) &.{ "--ids", p.dir } else &.{ "--split", "--out-dir", p.dir }) catch return;
+        if (stems) |s| argv.appendSlice(gpa, &.{ "--keep-stems", s }) catch return;
+        argv.append(gpa, "-") catch return;
+
+        var tool: Asker = undefined;
+        var running = false;
+        defer if (running) tool.end(io);
+        var n: usize = 0;
+        // Answers missed in a row.
+        var missed: usize = 0;
+        const t0 = Io.Timestamp.now(io, .awake);
+        defer l.next_prep.store(0, .monotonic);
+        while (true) {
+            if (l.busy) |b| if (b.f(b.ctx)) {
+                if (running) tool.end(io);
+                running = false;
+                try io.sleep(.fromSeconds(1), .awake);
+                continue;
+            };
+            const id = l.claimAfter(Flag.analysed, done, Flag.claimed_prep, &l.next_prep) orelse {
+                if (l.analysing.load(.acquire) == 0) break;
+                // The tracks still being analysed come next.
+                try io.sleep(.fromSeconds(2), .awake);
+                l.next_prep.store(0, .monotonic);
+                continue;
+            };
+            const file = l.path(id);
+            if (std.mem.indexOfScalar(u8, file, '\n') != null) {
+                l.prepared(which, dir, id, null, false);
+                continue;
+            }
+            if (!running) {
+                tool.start(io, argv.items) catch |err| return log.warn("no {t} ahead: {s}: {t}", .{ which, p.tool[0], err });
+                running = true;
+            }
+            const answer = tool.ask(file) catch |err| {
+                if (err == error.Canceled) return error.Canceled;
+                tool.end(io);
+                running = false;
+                missed += 1;
+                log.warn("{t} ahead: {s}: {t}", .{ which, file, err });
+                if (missed == 3) return log.warn("{t} ahead stopped: {s} failed 3 times in a row", .{ which, p.tool[0] });
+                continue;
+            };
+            missed = 0;
+            const tab = std.mem.lastIndexOfScalar(u8, answer, '\t') orelse answer.len;
+            const hex = if (tab < answer.len) answer[tab + 1 ..] else "-";
+            l.prepared(which, dir, id, if (std.mem.eql(u8, hex, "-")) null else hex, stems != null);
+            n += 1;
+            if (n % 50 == 0) log.info("{t} ahead: {d} tracks", .{ which, n });
+        }
+        if (n > 0) log.info("{t} of {d} tracks found ahead in {d:.0} s", .{ which, n, @as(f64, @floatFromInt(t0.untilNow(io, .awake).toNanoseconds())) / 1e9 });
+    }
+
+    /// Track `id` done ahead: its files named `hex` in `dir`, or none if it
+    /// could not be.
+    fn prepared(l: *Library, which: Ahead, dir: Io.Dir, id: u32, hex: ?[]const u8, stems: bool) void {
+        switch (which) {
+            .beats => {
+                const bpm = if (hex) |h| l.beatsBpm(dir, h) else 0;
+                l.setBeaten(id, bpm);
+                l.appendFmt("B\t{d}\t{d:.2}\n", .{ id, bpm });
+            },
+            .sections => {
+                l.setSectioned(id, hex == null or stems);
+                l.appendFmt("C\t{d}{s}\n", .{ id, if (hex == null) "\t-" else if (stems) "\t+" else "" });
+            },
+        }
+    }
+
+    /// The bpm a deck takes from djinn-beats' beats in `dir`/`hex`.beats (0:
+    /// none).
+    fn beatsBpm(l: *Library, dir: Io.Dir, hex: []const u8) f32 {
+        var buf: [64]u8 = undefined;
+        const file = std.fmt.bufPrint(&buf, "{s}.beats", .{hex}) catch return 0;
+        const n = (djinn.netbeats.read(l.gpa, l.io, dir, file) catch return 0) orelse return 0;
+        defer n.deinit(l.gpa);
+        if (n.beats.len == 0) return 0;
+        var a = djinn.track.unanalysed(44100, @floatCast(n.beats[n.beats.len - 1] + 1));
+        defer a.deinit(l.gpa);
+        a.useBeats(l.gpa, n) catch return 0;
+        return a.bpm;
     }
 
     fn styleRun(l: *Library, argv: []const []const u8, batch: []const u32) !void {
@@ -2235,6 +2425,41 @@ pub fn camelotCode(s: []const u8) u8 {
     return (n - 1) * 2 + @intFromBool(letter == 'B');
 }
 
+/// A tool answering a line on stdout for each path on its stdin.
+const Asker = struct {
+    child: std.process.Child,
+    in: Io.File.Writer,
+    out: Io.File.Reader,
+    in_buf: [std.fs.max_path_bytes + 1]u8,
+    out_buf: [std.fs.max_path_bytes + 64]u8,
+
+    /// `a` stays where it is until `end`.
+    fn start(a: *Asker, io: Io, argv: []const []const u8) !void {
+        a.child = try std.process.spawn(io, .{ .argv = argv, .stdin = .pipe, .stdout = .pipe, .stderr = .inherit });
+        a.in = a.child.stdin.?.writerStreaming(io, &a.in_buf);
+        a.out = a.child.stdout.?.readerStreaming(io, &a.out_buf);
+    }
+
+    /// Its answer for `path`, good until the next.
+    fn ask(a: *Asker, path: []const u8) ![]const u8 {
+        send(&a.in.interface, path) catch return a.in.err orelse error.WriteFailed;
+        return (a.out.interface.takeDelimiter('\n') catch |err| switch (err) {
+            error.ReadFailed => return a.out.err orelse error.ReadFailed,
+            else => return err,
+        }) orelse error.EndOfStream;
+    }
+
+    fn send(w: *Io.Writer, path: []const u8) Io.Writer.Error!void {
+        try w.writeAll(path);
+        try w.writeByte('\n');
+        try w.flush();
+    }
+
+    fn end(a: *Asker, io: Io) void {
+        a.child.kill(io);
+    }
+};
+
 const camelot_names = blk: {
     var names: [24][]const u8 = undefined;
     for (0..24) |c| names[c] = std.fmt.comptimePrint("{d}{c}", .{ c / 2 + 1, @as(u8, if (c % 2 == 1) 'B' else 'A') });
@@ -2511,12 +2736,25 @@ test "what is learnt survives a restart" {
         l.setAnalysis(1, 128.5, camelotCode("11B"));
         l.appendFmt("A\t{d}\t{d:.2}\t{s}\n", .{ 1, 128.5, "11B" });
         l.classified(1, "Electronic---Techno:0.7", &b64);
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var beats: [64]f64 = undefined;
+        for (&beats, 0..) |*x, k| x.* = 0.5 + @as(f64, @floatFromInt(k)) * 0.5;
+        try djinn.netbeats.write(testing.io, tmp.dir, "00ab.beats", &beats, &.{ 0.5, 2.5, 4.5 });
+        l.prepared(.beats, tmp.dir, 1, "00ab", false);
+        l.prepared(.beats, tmp.dir, 0, null, false);
+        l.prepared(.sections, tmp.dir, 1, "00ab", true);
+        l.prepared(.sections, tmp.dir, 0, null, false);
     }
     const l = try t.open();
     defer l.deinit();
+    // Found ahead: the bpm djinn-beats' beats give, not the analysis'.
+    try testing.expectEqual(@as(f32, 120), l.tracks.items(.bpm)[1]);
+    try testing.expectEqual(@as(u32, 2), l.beaten.load(.monotonic));
+    try testing.expectEqual(@as(u32, 2), l.sectioned.load(.monotonic));
+    try testing.expect(l.flagsOf(1) & Library.Flag.stemmed != 0);
     try testing.expectEqual(@as(u32, 1), l.analysed.load(.monotonic));
     try testing.expectEqual(@as(u32, 1), l.embedded.load(.monotonic));
-    try testing.expectEqual(@as(f32, 128.5), l.tracks.items(.bpm)[1]);
     try testing.expectEqualStrings("11B", camelotName(l.tracks.items(.key)[1]));
     try testing.expectEqualStrings("Electronic---Techno", l.labels.items[l.tracks.items(.styles)[1][0]]);
     try l.sumEmbeddings();
