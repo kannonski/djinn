@@ -69,11 +69,16 @@ onState((s) => {
       const stale = key !== lk.key || (L.embedded !== lk.embedded && performance.now() - lk.at > 5000);
       if (!stale || lk.busy) return;
       Object.assign(lk, { key, embedded: L.embedded, at: performance.now() });
-      if (id == null || !tempo) return void (lk.picks = []);
+      if (id == null || !tempo) {
+        lk.picks = [];
+        return;
+      }
       lk.busy = true;
       fetch(`/api/library/alike?i=${id}&bpm=${tempo.toFixed(2)}&key=${k.camelot}${o != null ? '&not=' + o : ''}`)
         .then((r) => (r.ok ? (r.json() as Promise<AlikeRow[]>) : []))
-        .then((p) => (lk.picks = p))
+        .then((p) => {
+          lk.picks = p;
+        })
         .catch(() => {})
         .finally(() => (lk.busy = false));
     });

@@ -2,7 +2,7 @@
   // Plan: the two tracks, their lanes, and the transition to arm.
   import { other } from '../lib/protocol';
   import { S, pos, send } from '../lib/live.svelte';
-  import { KINDS, PL, VIEW_BARS, entryChips, planChanged, planSend, planShown, setEntry, setKind, setLen } from '../lib/plan.svelte';
+  import { KINDS, PL, VIEW_BARS, aSections, entryChips, planChanged, planSend, planShown, setAt, setEntry, setKind, setLen } from '../lib/plan.svelte';
   import { nextGo, nextOf, pickList, stepPick } from '../lib/next.svelte';
   import { barBeat, barNow, LABEL_INK, phraseOf, secOf, type Track } from '../lib/track.svelte';
   import { laneBox, lanesImage } from '../lib/lanes';
@@ -40,6 +40,12 @@
     const secs = B.pads?.filter((s) => s.bar === 1 || s.bar + 16 <= last + 1);
     const list: { bar: number; name?: string }[] = secs ?? entryChips(B).map((bar) => ({ bar }));
     return { list, secs: !!secs };
+  });
+
+  // A's sections to go out on, and how long until each.
+  const aList = $derived.by(() => {
+    if (running || !P || !ko) return [];
+    return aSections(P).map((s) => ({ ...s, when: mmss(Math.max(0, (secOf(P.A, barBeat(P.A, s.bar)) - pos(out)) / (1 + ko.pitch))) }));
   });
 
   // Running: each control the plan moves, a hand where the DJ took it.
@@ -151,6 +157,22 @@
   const up = () => (PL.drag = null);
 </script>
 
+{#snippet aPick()}
+  {#if P && aList.length}
+    {@const A = P.A}
+    <div class="pe pa">
+      <span class="deck-tag">{out.toUpperCase()}</span>
+      <div class="pchips" class:many={aList.length > 5}>
+        {#each aList as s (s.bar)}
+          <button class="pbtn pc" class:on={s.bar === P.at} aria-pressed={s.bar === P.at} aria-label="{out.toUpperCase()} goes out on {s.name ? s.name + ', ' : ''}bar {s.bar}, in {s.when}" onclick={() => setAt(s.bar)}
+            ><canvas use:chip={{ t: A, bar: s.bar }}></canvas><i style:color={s.name ? LABEL_INK[s.name] : null}>{s.name || 'bar'}</i><span>{s.bar}<small>{s.when}</small></span></button
+          >
+        {/each}
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
 <section class="panel plan" style="grid-area:w">
   <div class="plan-tracks">
     {#if S() && ko && ki && inRow}
@@ -158,6 +180,7 @@
         <span class="deck-tag">{out.toUpperCase()}</span><span class="pn" class:empty={!ko.loaded}>{ko.loaded ? bare(ko.name) : 'load a track'}</span>
         {#if ko.loaded}<span class="pm"><b>{(void tick.n, mmss(-(ko.duration_secs - pos(out))))}</b>{ko.bpm ? (ko.bpm * (1 + ko.pitch)).toFixed(0) : '–'} · {ko.camelot || '–'}</span>{/if}
       </div>
+      {#if !ui.wide}{@render aPick()}{/if}
       <div class="pt" class:peek={!inRow.own}>
         <span class="deck-tag">{to.toUpperCase()}</span><span class="pn" class:empty={!inRow.name}>{inRow.name || 'load a track'}</span>
         {#if inRow.name}<span class="pm">{#if !inRow.steps}<b>{inRow.dur}</b>{/if}{inRow.bpm ? Number(inRow.bpm).toFixed(0) : '–'} · {inRow.camelot}</span>{/if}
@@ -184,6 +207,7 @@
       {/each}
     </div>
     <span class="psep"></span>
+    {#if ui.wide}{@render aPick()}{/if}
     <div class="pe" hidden={running}>
       <span class="deck-tag">{to.toUpperCase()}</span>
       <div class="pchips" class:many={chips.secs && chips.list.length > 5}>

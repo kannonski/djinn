@@ -69,6 +69,8 @@ export function planShown(): Shown | null {
   let at: number;
   // The engine's start once running, or when it picked the next bar.
   if (p?.at != null && (p.state === 'running' || PL.follow)) at = Math.round(barOf(A, p.at));
+  // A bar chosen: while it is still ahead.
+  else if (PL.at != null && PL.at >= nearest(out)) at = PL.at;
   else {
     // Not before the phrase after the next bar; as set, else as late as fits.
     const lo = phraseOf(barNow(out) + 1) + 8;
@@ -77,6 +79,17 @@ export function planShown(): Shown | null {
   const v0 = PL.drag?.what === 'at' ? PL.drag.v0 : at - 32;
   const B = PL.pick != null ? (peeks.get(PL.pick)?.track ?? null) : decks[to];
   return { out, to, A, B, peek: PL.pick != null, state: p ? p.state : 'plan', kind, len, at, entry: PL.entry, inOk: !!B?.gridOk, v0 };
+}
+
+/** The first bar of deck `d` a plan can still start on. */
+const nearest = (d: DeckId) => Math.floor(barNow(d)) + 2;
+
+/** A's sections still ahead that the transition fits in before A ends. */
+export function aSections(P: Shown): { bar: number; name: string }[] {
+  const A = P.A, end = Math.floor(A.barsIn) + 1, near = nearest(P.out);
+  // A cut or an echo stops A where it starts.
+  const need = P.kind === 'blend' || P.kind === 'stems' ? P.len : 0;
+  return (A.pads ?? []).filter((s) => s.bar >= near && s.bar + need <= end);
 }
 
 const planKey = (kind: string, to: DeckId, entry: number, beats: number) => `${kind}|${to}|${Math.round(entry * 4)}|${Math.round(beats)}`;
@@ -146,6 +159,12 @@ export function setKind(id: PlanKind) {
 export function setLen(v: number) {
   if (v === PL.len) return;
   PL.len = v;
+  planChanged();
+}
+export function setAt(v: number) {
+  if (v === PL.at && !PL.follow) return;
+  PL.at = v;
+  PL.follow = false;
   planChanged();
 }
 export function setEntry(v: number) {
