@@ -774,6 +774,8 @@ pub const Proc = struct {
     /// A handover not started yet: the deck it ends on, and its length.
     pending_glide: ?struct { to: u1, beats: f32 } = null,
     plan_run: ?PlanRun = null,
+    /// What plans stopped midway left on each deck.
+    left: [2]Left = .{ .{}, .{} },
     sr: f64,
     /// The render's clock (ns), when a test sets it.
     test_now: ?i64 = null,
@@ -843,7 +845,8 @@ pub const Proc = struct {
         const q = e.quantize.load(.monotonic);
         while (e.cmds.pop()) |cmd| switch (cmd) {
             .load => |c| {
-                if (p.plan_run != null) p.cancelPlan(e);
+                if (p.plan_run != null) p.cancelPlan(e, null);
+                p.putBack(e, null, c.deck);
                 if (p.tracks[c.deck]) |old| {
                     // Cannot fail: each load in `cmds` retires at most one track
                     // and both rings have the same capacity.
@@ -884,17 +887,36 @@ pub const Proc = struct {
                 e.plan_taken.store(0, .monotonic);
                 e.plan_state.store(.armed, .monotonic);
             },
-            .plan_cancel => if (p.plan_run != null) p.cancelPlan(e),
+            .plan_cancel => if (p.plan_run != null) p.cancelPlan(e, null),
         };
     }
 
-    fn cancelPlan(p: *Proc, e: *Engine) void {
-        if (p.plan_run.?.start != null) {
+    /// Controls stay where the plan had them on a deck still playing, so
+    /// nothing jumps; they go back on its next load, or now if it is stopped.
+    fn cancelPlan(p: *Proc, e: *Engine, par: ?*Params) void {
+        const r = &p.plan_run.?;
+        if (r.start != null) {
             p.glide = null;
             p.pending_glide = null;
         }
+        for (0..2) |i| if (r.seen[i]) {
+            const d: u1 = @intCast(i);
+            r.leave(e, d, &p.left[d]);
+            if (!p.playing[d]) p.putBack(e, par, d);
+        };
         p.plan_run = null;
         e.plan_state.store(.idle, .monotonic);
+    }
+
+    fn putBack(p: *Proc, e: *Engine, par: ?*Params, d: u1) void {
+        const l = &p.left[d];
+        for (0..plan.controls) |i| {
+            if (l.mask >> @intCast(i) & 1 == 0) continue;
+            const c: plan.Control = @enumFromInt(i);
+            // Moved by the DJ since: theirs.
+            if (control(&e.decks[d], c) == l.wrote[i]) setControl(&e.decks[d], par, d, c, l.back[i]);
+        }
+        l.mask = 0;
     }
 
     /// Runs the plan over the next `m` frames, `par` with it: armed until
@@ -907,19 +929,20 @@ pub const Proc = struct {
         if (r.stopping) {
             // Its stop has faded out: its controls back for its next track.
             r.restore(e, par, out);
+            for (0..2) |i| p.left[i].mask &= ~r.set[i];
             p.plan_run = null;
             e.plan_state.store(.idle, .monotonic);
             return;
         }
-        const ot = p.tracks[out] orelse return p.cancelPlan(e);
-        const it = p.tracks[in] orelse return p.cancelPlan(e);
+        const ot = p.tracks[out] orelse return p.cancelPlan(e, par);
+        const it = p.tracks[in] orelse return p.cancelPlan(e, par);
         const og = ot.beatGrid();
         if (r.start == null) {
             // Waits for both decks' beats, and for the outgoing deck to play.
             if (!og.ok() or !it.beatGrid().ok() or !p.playing[out]) return;
         } else if (!p.playing[out] or !p.playing[in]) {
             // Stopped by hand.
-            return p.cancelPlan(e);
+            return p.cancelPlan(e, par);
         }
         const pos = og.at(p.place(out));
         var b: f64 = undefined;
@@ -952,8 +975,8 @@ pub const Proc = struct {
                 return;
             }
         }
-        r.move(e, par, out, b);
-        if (r.start != null) r.move(e, par, in, b);
+        r.move(e, par, out, b, &p.left[out]);
+        if (r.start != null) r.move(e, par, in, b, &p.left[in]);
         e.plan_beat.store(@floatCast(b), .monotonic);
         e.plan_taken.store(@as(u32, r.taken[0]) | @as(u32, r.taken[1]) << 16, .monotonic);
         if (r.start == null) return;
@@ -1739,6 +1762,8 @@ const PlanRun = struct {
     start: ?f64 = null,
     /// Each deck's controls when the plan first moved one of them.
     had: [2][plan.controls]f32 = undefined,
+    /// What they go back to: `had`, or before an earlier plan stopped midway.
+    back: [2][plan.controls]f32 = undefined,
     seen: [2]bool = .{ false, false },
     /// What it last set each control to; which it set, and which the DJ
     /// took back since.
@@ -1750,10 +1775,13 @@ const PlanRun = struct {
 
     /// Deck `d`'s controls `b` beats into the plan, in `par` too: those the
     /// DJ moved since the plan had or set them are theirs from then on.
-    fn move(r: *PlanRun, e: *Engine, par: *Params, d: u1, b: f64) void {
+    fn move(r: *PlanRun, e: *Engine, par: *Params, d: u1, b: f64, left: *const Left) void {
         const k = &e.decks[d];
         if (!r.seen[d]) {
-            for (&r.had[d], 0..) |*v, c| v.* = control(k, @enumFromInt(c));
+            for (&r.had[d], &r.back[d], 0..) |*v, *w, c| {
+                v.* = control(k, @enumFromInt(c));
+                w.* = if (left.mask >> @intCast(c) & 1 != 0 and v.* == left.wrote[c]) left.back[c] else v.*;
+            }
             r.seen[d] = true;
         }
         const in = d == r.p.to;
@@ -1767,13 +1795,7 @@ const PlanRun = struct {
                 r.taken[d] |= bit;
                 continue;
             }
-            // The incoming deck at the outgoing one's level, flat, all stems.
-            const full: f32 = switch (c) {
-                .echo, .echo_amount => 1,
-                .gain => r.had[1 - r.p.to][i],
-                else => if (in) 1 else r.had[d][i],
-            };
-            const v = full * x;
+            const v = r.full(d, c) * x;
             setControl(k, par, d, c, v);
             r.wrote[d][i] = control(k, c);
             r.set[d] |= bit;
@@ -1786,9 +1808,43 @@ const PlanRun = struct {
             const bit = @as(u16, 1) << @intCast(i);
             if (r.set[d] & bit == 0 or r.taken[d] & bit != 0) continue;
             if (control(&e.decks[d], @enumFromInt(i)) != r.wrote[d][i]) continue;
-            setControl(&e.decks[d], par, d, @enumFromInt(i), r.had[d][i]);
+            setControl(&e.decks[d], par, d, @enumFromInt(i), r.back[d][i]);
         }
     }
+
+    /// The incoming deck at the outgoing one's level, flat, all stems.
+    fn full(r: *const PlanRun, d: u1, c: plan.Control) f32 {
+        return switch (c) {
+            .echo, .echo_amount => 1,
+            .gain => r.had[1 - r.p.to][@intFromEnum(c)],
+            else => if (d == r.p.to) 1 else r.had[d][@intFromEnum(c)],
+        };
+    }
+
+    /// Stopped midway: deck `d`'s controls it set and left short of where
+    /// it ends them, as `l` to put back later.
+    fn leave(r: *const PlanRun, e: *Engine, d: u1, l: *Left) void {
+        for (0..plan.controls) |i| {
+            const bit = @as(u16, 1) << @intCast(i);
+            if (r.set[d] & bit == 0) continue;
+            l.mask &= ~bit;
+            if (r.taken[d] & bit != 0 or control(&e.decks[d], @enumFromInt(i)) != r.wrote[d][i]) continue;
+            const c: plan.Control = @enumFromInt(i);
+            const end = if (d == r.p.to) r.full(d, c) * (plan.level(r.p, true, c, r.p.len()) orelse 1) else r.back[d][i];
+            if (r.wrote[d][i] == end) continue;
+            l.mask |= bit;
+            l.back[i] = r.back[d][i];
+            l.wrote[i] = r.wrote[d][i];
+        }
+    }
+};
+
+/// A deck's controls a plan stopped midway left moved: what each was, and
+/// what the plan set it to.
+const Left = struct {
+    mask: u16 = 0,
+    back: [plan.controls]f32 = undefined,
+    wrote: [plan.controls]f32 = undefined,
 };
 
 const echo_fx = @intFromEnum(effects.Kind.echo);
@@ -1803,30 +1859,26 @@ fn control(k: *const Deck, c: plan.Control) f32 {
     };
 }
 
-fn setControl(k: *Deck, par: *Params, d: u1, c: plan.Control, v: f32) void {
+/// Sets `par` too, when the render already read the controls.
+fn setControl(k: *Deck, par: ?*Params, d: u1, c: plan.Control, v: f32) void {
     switch (c) {
-        .gain => {
-            k.gain.store(v, .monotonic);
-            par.gain[d] = v;
-        },
-        .low => {
-            k.eq[eq_low].store(v, .monotonic);
-            par.eq[d][eq_low] = v;
-        },
+        .gain => k.gain.store(v, .monotonic),
+        .low => k.eq[eq_low].store(v, .monotonic),
+        .drums, .bass, .vocals, .other => k.stems[stemOf(c)].store(v, .monotonic),
+        .echo => k.fx[echo_fx].on.store(v >= 0.5, .monotonic),
+        .echo_amount => k.fx[echo_fx].amount.store(v, .monotonic),
+    }
+    const q = par orelse return;
+    switch (c) {
+        .gain => q.gain[d] = v,
+        .low => q.eq[d][eq_low] = v,
         .drums, .bass, .vocals, .other => {
-            k.stems[stemOf(c)].store(v, .monotonic);
-            var x: [4]f32 = par.stems[d];
+            var x: [4]f32 = q.stems[d];
             x[stemOf(c)] = v;
-            par.stems[d] = x;
+            q.stems[d] = x;
         },
-        .echo => {
-            k.fx[echo_fx].on.store(v >= 0.5, .monotonic);
-            par.fx[d][echo_fx].on = v >= 0.5;
-        },
-        .echo_amount => {
-            k.fx[echo_fx].amount.store(v, .monotonic);
-            par.fx[d][echo_fx].amount = v;
-        },
+        .echo => q.fx[d][echo_fx].on = v >= 0.5,
+        .echo_amount => q.fx[d][echo_fx].amount = v,
     }
 }
 
@@ -3018,6 +3070,43 @@ test "a plan cancelled armed never starts; cancelled running, everything stays" 
     try std.testing.expect(proc.playing[0] and proc.playing[1]);
     try std.testing.expectEqual(gain, e.decks[0].gain.load(.monotonic));
     try std.testing.expectEqual(@as(f32, 0), e.decks[0].eq[eq_low].load(.monotonic));
+}
+
+test "what a plan stopped midway left goes back on the next load, or at once on a deck stopped" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    const gain = e.decks[0].gain.load(.monotonic);
+    e.startPlan(.{ .kind = .blend, .to = 1, .at = 8, .entry = 0, .beats = 16 });
+    renderTo(&e, proc, 0, 21);
+    e.cancelPlan();
+    renderTo(&e, proc, 0, 22);
+    try std.testing.expect(e.decks[0].gain.load(.monotonic) < gain);
+    try std.testing.expectEqual(@as(f32, 0), e.decks[0].eq[eq_low].load(.monotonic));
+
+    var beats: [128]f32 = undefined;
+    try e.load(0, try clickTrack(gpa, steadyBeats(&beats, 0.1, 120), 0, 60));
+    renderTo(&e, proc, 1, 24);
+    try std.testing.expectEqual(gain, e.decks[0].gain.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 1), e.decks[0].eq[eq_low].load(.monotonic));
+
+    // B now leads into A; B stopped by hand midway gets its controls back.
+    var downs: [32]u32 = undefined;
+    for (&downs, 0..) |*x, i| x.* = @intCast(4 * i);
+    proc.tracks[0].?.analysis.downbeats = try gpa.dupe(u32, &downs);
+    const b_gain = e.decks[1].gain.load(.monotonic);
+    const b0 = @round(gridBeat(proc, 1) / 4) * 4 + 8;
+    e.startPlan(.{ .kind = .blend, .to = 0, .at = b0, .entry = 0, .beats = 16 });
+    renderTo(&e, proc, 1, b0 + 13);
+    try std.testing.expect(e.decks[1].gain.load(.monotonic) < b_gain);
+    e.play(1, false);
+    renderTo(&e, proc, 0, gridBeat(proc, 0) + 1);
+    try std.testing.expectEqual(PlanState.idle, e.plan_state.load(.monotonic));
+    try std.testing.expectEqual(b_gain, e.decks[1].gain.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 1), e.decks[1].eq[eq_low].load(.monotonic));
 }
 
 test "a plan now starts on A's next bar; a cut stops A there" {
