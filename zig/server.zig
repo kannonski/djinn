@@ -4,6 +4,7 @@
 //!   GET  /ws            WebSocket: commands in, state out at 30 Hz
 //!   POST /upload/:deck  multipart file → decode, analyse, load
 //!   GET  /track/:deck   the loaded track's analysis, waveform included
+//!   GET  /stems/:deck   each stem's waveform, once the stems are all in
 //!   GET  /api/status    one state message
 //!   GET  /api/devices   output devices and the open one
 //!   POST /api/device    {"device": name} → switch output
@@ -184,6 +185,7 @@ pub const Server = struct {
         if (get and eql(path, "/api/lists")) return s.listsGet(req);
         if (post and eql(path, "/api/lists")) return s.listsChange(req);
         if (get and std.mem.startsWith(u8, path, "/track/")) return s.track(req, deckOf(path["/track/".len..]) orelse return badDeck(req));
+        if (get and std.mem.startsWith(u8, path, "/stems/")) return s.stemWave(req, deckOf(path["/stems/".len..]) orelse return badDeck(req));
         if (post and std.mem.startsWith(u8, path, "/upload/")) return s.upload(req, deckOf(path["/upload/".len..]) orelse return badDeck(req));
         if (get or req.head.method == .HEAD) return s.file(req, if (path.len <= 1) "index.html" else path[1..]);
         return text(req, .method_not_allowed, "method not allowed");
@@ -206,7 +208,7 @@ pub const Server = struct {
     }
 
     fn pushState(s: *Server, ws: *http.Server.WebSocket) Io.Cancelable!void {
-        var buf: [4096]u8 = undefined;
+        var buf: [8192]u8 = undefined;
         while (true) {
             var w: Io.Writer = .fixed(&buf);
             s.writeState(&w) catch |err| {
@@ -219,7 +221,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, load },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, load, plan, plan_cancel },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -228,6 +230,10 @@ pub const Server = struct {
         fx: ?djinn.fx.Kind = null,
         beats: ?f32 = null,
         stem: ?djinn.engine.Stem = null,
+        kind: ?djinn.plan.Kind = null,
+        /// Beats of a deck's grid.
+        at: ?f64 = null,
+        entry: ?f64 = null,
         /// A file on the host, for testing without uploads.
         path: ?[]const u8 = null,
     };
@@ -248,6 +254,7 @@ pub const Server = struct {
             .xfade => return e.setXfade(c.value orelse return error.MissingValue),
             .master => return e.setMaster(c.value orelse return error.MissingValue),
             .quantize => return e.quantize.store(c.on orelse return error.MissingValue, .monotonic),
+            .plan_cancel => return e.cancelPlan(),
             else => {},
         }
         const d: u1 = @intFromEnum(c.deck orelse return error.MissingDeck);
@@ -291,7 +298,20 @@ pub const Server = struct {
                     return error.NoThread;
                 };
             },
-            .xfade, .master, .quantize => unreachable,
+            // deck: the one coming in; at: the outgoing deck's bar, none
+            // for its next; entry: the incoming deck's bar landing there;
+            // beats: how long both play
+            .plan => {
+                const kind = c.kind orelse return error.MissingKind;
+                e.startPlan(.{
+                    .kind = kind,
+                    .to = d,
+                    .at = c.at,
+                    .entry = c.entry orelse return error.MissingValue,
+                    .beats = c.beats orelse if (kind == .cut) 0 else return error.MissingValue,
+                });
+            },
+            .xfade, .master, .quantize, .plan_cancel => unreachable,
         }
     }
 
@@ -554,6 +574,7 @@ pub const Server = struct {
         var device_buf: [256]u8 = undefined;
         const device = s.out.deviceName(&device_buf);
         var key_bufs: [2][32]u8 = undefined;
+        var taken_bufs: [2][djinn.plan.controls][]const u8 = undefined;
         e.lock.lockUncancelable(s.io);
         defer e.lock.unlock(s.io);
         var decks: [2]DeckMsg = undefined;
@@ -603,6 +624,7 @@ pub const Server = struct {
             .quantize = e.quantize.load(.monotonic),
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
             .decks = .{ .a = decks[0], .b = decks[1] },
+            .plan = planMsg(e, &taken_bufs),
             .library = if (s.library) |l| @as(?LibraryMsg, .{
                 .cursor = opt(l.cursor.load(.monotonic)),
                 .row = opt(l.cursor_row.load(.monotonic)),
@@ -618,6 +640,48 @@ pub const Server = struct {
                 .lists = if (s.lists) |ls| ls.gen.load(.monotonic) else 0,
             }) else null,
         });
+    }
+
+    /// The plan armed or running: `at` and `beat` in the outgoing deck's
+    /// beats, `beat` < 0 until it starts; `taken`, the controls the DJ took.
+    const PlanMsg = struct {
+        state: djinn.engine.PlanState,
+        kind: djinn.plan.Kind,
+        to: enum { a, b },
+        at: ?f32,
+        entry: f64,
+        beats: f64,
+        beat: f32,
+        taken: struct { a: []const []const u8, b: []const []const u8 },
+    };
+
+    /// Under `e.lock`.
+    fn planMsg(e: *djinn.engine.Engine, bufs: *[2][djinn.plan.controls][]const u8) ?PlanMsg {
+        const state = e.plan_state.load(.monotonic);
+        const p = e.plan_sent orelse return null;
+        if (state == .idle) return null;
+        const at = e.plan_at.load(.monotonic);
+        const bits = e.plan_taken.load(.monotonic);
+        var taken: [2][]const []const u8 = undefined;
+        for (bufs, &taken, 0..) |*buf, *t, d| {
+            var n: usize = 0;
+            for (std.meta.fieldNames(djinn.plan.Control), 0..) |name, c| {
+                if (bits >> @intCast(16 * d + c) & 1 == 0) continue;
+                buf[n] = name;
+                n += 1;
+            }
+            t.* = buf[0..n];
+        }
+        return .{
+            .state = state,
+            .kind = e.plan_kind.load(.monotonic),
+            .to = @enumFromInt(p.to),
+            .at = if (std.math.isNan(at)) null else at,
+            .entry = p.entry,
+            .beats = p.beats,
+            .beat = e.plan_beat.load(.monotonic),
+            .taken = .{ .a = taken[0], .b = taken[1] },
+        };
     }
 
     /// The cursor's track and its row in the view the knobs walk; `count`
@@ -649,7 +713,7 @@ pub const Server = struct {
     }
 
     fn status(s: *Server, req: *Request) !void {
-        var buf: [4096]u8 = undefined;
+        var buf: [8192]u8 = undefined;
         var w: Io.Writer = .fixed(&buf);
         try s.writeState(&w);
         try respondJson(req, w.buffered());
@@ -820,6 +884,21 @@ pub const Server = struct {
         try respondJson(req, body.written());
     }
 
+    /// How loud each stem of the deck's track is over time, once all in.
+    fn stemWave(s: *Server, req: *Request, d: u1) !void {
+        var body: Io.Writer.Allocating = .init(s.gpa);
+        defer body.deinit();
+        {
+            s.engine.lock.lockUncancelable(s.io);
+            defer s.engine.lock.unlock(s.io);
+            const t = s.engine.loaded[d] orelse return text(req, .not_found, "no track loaded");
+            const st = t.stems.load(.acquire) orelse return text(req, .not_found, "no stems");
+            if (!st.complete.load(.acquire) or st.wave.points == 0) return text(req, .not_found, "stems still coming");
+            try writeJson(&body.writer, st.wave);
+        }
+        try respondJson(req, body.written());
+    }
+
     fn upload(s: *Server, req: *Request, d: u1) !void {
         const gen = s.ask(d);
         var boundary_buf: [80]u8 = undefined;
@@ -969,6 +1048,7 @@ fn jsonValue(js: *std.json.Stringify, v: anytype) std.json.Stringify.Error!void 
     switch (@typeInfo(@TypeOf(v))) {
         .float => if (std.math.isFinite(v)) try js.print("{}", .{v}) else try js.write(null),
         .@"struct" => |info| {
+            if (@hasDecl(@TypeOf(v), "jsonStringify")) return v.jsonStringify(js);
             try js.beginObject();
             inline for (info.field_names) |name| {
                 try js.objectField(name);
@@ -1061,4 +1141,5 @@ test writeJson {
 test {
     _ = stemcache;
     _ = streamload;
+    _ = @import("stemstream.zig");
 }

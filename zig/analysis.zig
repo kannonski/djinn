@@ -23,6 +23,63 @@ pub const KeyResult = struct {
 
 pub const WavePoint = struct { min: f32, max: f32, rms: f32 };
 
+/// How loud some parts of a track are over time (frequency bands, stems),
+/// `rate` points a second, each part's points one after another. A point
+/// keeps amplitude a (1: a full-scale sine) as `level(a)`.
+pub fn Envelopes(comptime parts: []const [:0]const u8) type {
+    return struct {
+        const Self = @This();
+        pub const names = parts;
+
+        rate: f32 = 0,
+        points: usize = 0,
+        data: []u8 = &.{},
+
+        pub fn init(gpa: Allocator, rate: f32, points: usize) !Self {
+            const data = try gpa.alloc(u8, parts.len * points);
+            @memset(data, 0);
+            return .{ .rate = rate, .points = points, .data = data };
+        }
+
+        pub fn deinit(e: *Self, gpa: Allocator) void {
+            gpa.free(e.data);
+            e.* = .{};
+        }
+
+        pub fn part(e: Self, i: usize) []u8 {
+            return e.data[i * e.points ..][0..e.points];
+        }
+
+        /// Each part as base64, for the browser.
+        pub fn jsonStringify(e: Self, js: *std.json.Stringify) std.json.Stringify.Error!void {
+            try js.beginObject();
+            try js.objectField("rate");
+            try js.print("{d}", .{e.rate});
+            inline for (parts, 0..) |name, i| {
+                try js.objectField(name);
+                try js.beginWriteRaw();
+                try js.writer.writeByte('"');
+                try std.base64.standard.Encoder.encodeWriter(js.writer, e.part(i));
+                try js.writer.writeByte('"');
+                js.endWriteRaw();
+            }
+            try js.endObject();
+        }
+    };
+}
+
+/// Lows below 200 Hz, mids to 2 kHz, highs above: a waveform's colours.
+pub const BandWave = Envelopes(&.{ "low", "mid", "high" });
+pub const StemWave = Envelopes(&.{ "drums", "bass", "vocals", "other" });
+
+/// Amplitude `a` in a byte: its square root, so that quiet parts keep detail.
+pub fn level(a: f32) u8 {
+    return @intFromFloat(@round(255 * @sqrt(std.math.clamp(a, 0, 1))));
+}
+
+/// Samples an envelope point spans: 11.6 ms at 44.1 kHz.
+pub const envelope_hop = 512;
+
 /// What energy is made of, over the whole track, loudness aside (DJs match
 /// gains): the recipe of the DJ-mix study (zig/README.md, Journey).
 pub const Energy = struct {
@@ -51,12 +108,14 @@ pub const Analysis = struct {
     loudness_dbfs: f32,
     peak_dbfs: f32,
     waveform: []WavePoint,
+    bands: BandWave = .{},
     energy: Energy = .{},
 
     pub fn deinit(a: *Analysis, gpa: Allocator) void {
         gpa.free(a.beats);
         gpa.free(a.downbeats);
         gpa.free(a.waveform);
+        a.bands.deinit(gpa);
     }
 
     /// Takes djinn-beats' beats and downbeats (Beat This!) instead of its
@@ -246,6 +305,9 @@ pub fn analyzeMono(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32, 
     const on = try onsetEnvelope(gpa, io, mono, sr);
     defer gpa.free(on.env);
     defer gpa.free(on.body);
+    defer gpa.free(on.tri);
+    var bands = try bandWave(gpa, on.tri, mono.len, sr);
+    errdefer bands.deinit(gpa);
     const grid = try beatGrid(gpa, on, try estimateTempo(gpa, on.env, on.rate, opts.bpm_min, opts.bpm_max), duration_secs);
     errdefer gpa.free(grid.beats);
 
@@ -257,6 +319,7 @@ pub fn analyzeMono(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32, 
     errdefer gpa.free(waveform);
 
     return .{
+        .bands = bands,
         .energy = on.energy,
         .sample_rate = sample_rate,
         .duration_secs = duration_secs,
@@ -276,6 +339,7 @@ pub fn energyOf(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32) !En
     const on = try onsetEnvelope(gpa, io, mono, @floatFromInt(sample_rate));
     gpa.free(on.env);
     gpa.free(on.body);
+    gpa.free(on.tri);
     return on.energy;
 }
 
@@ -294,6 +358,9 @@ const Onsets = struct {
     /// The same below 2.5 kHz: kicks, snares and claps without the hi-hats,
     /// which often sit between the beats.
     body: []f32,
+    /// Each frame's power below 200 Hz, to 2 kHz and above, as `bandLog`
+    /// sums it.
+    tri: [][3]f32,
     /// Frames per second.
     rate: f64,
     /// Time of frame 0, s.
@@ -318,10 +385,13 @@ const Bands = struct {
     first: [max_bands + 1]u16 = undefined,
     n: usize = 0,
     /// The first `body` bands lie below 2.5 kHz, the first `low` below
-    /// 150 Hz; from `high` on, above 4 kHz.
+    /// 150 Hz; from `high` on, above 4 kHz. The first `bass` start below
+    /// 200 Hz and the first `treble` below 2 kHz: a waveform's colours.
     body: usize = 0,
     low: usize = 0,
     high: usize = max_bands,
+    bass: usize = 0,
+    treble: usize = 0,
 
     fn init(sr: f32) Bands {
         var bs: Bands = .{};
@@ -336,6 +406,8 @@ const Bands = struct {
                 bs.n += 1;
                 if (f < 2500) bs.body = bs.n;
                 if (f < 150) bs.low = bs.n;
+                if (f < 200) bs.bass = bs.n;
+                if (f < 2000) bs.treble = bs.n;
                 if (f > 4000 and bs.high == max_bands) bs.high = bs.n - 1;
                 last = b;
             }
@@ -356,7 +428,9 @@ fn onsetEnvelope(gpa: Allocator, io: Io, mono: []const f32, sr: f32) !Onsets {
     errdefer gpa.free(env);
     const body = try gpa.alloc(f32, frames);
     errdefer gpa.free(body);
-    if (frames == 0) return .{ .env = env, .body = body, .rate = rate, .t0 = t0 };
+    const tri = try gpa.alloc([3]f32, frames);
+    errdefer gpa.free(tri);
+    if (frames == 0) return .{ .env = env, .body = body, .tri = tri, .rate = rate, .t0 = t0 };
 
     const bands: Bands = .init(sr);
     const window = try hann(gpa, onset_fft);
@@ -370,7 +444,7 @@ fn onsetEnvelope(gpa: Allocator, io: Io, mono: []const f32, sr: f32) !Onsets {
     {
         var g: Io.Group = .init;
         defer g.cancel(io);
-        for (plans[0..parts], sums[0..parts], 0..) |*p, *e, i| g.async(io, onsetPart, .{ p, window, mono, &bands, env, body, e, frames * i / parts, frames * (i + 1) / parts });
+        for (plans[0..parts], sums[0..parts], 0..) |*p, *e, i| g.async(io, onsetPart, .{ p, window, mono, &bands, env, body, tri, e, frames * i / parts, frames * (i + 1) / parts });
         try g.await(io);
     }
     env[0] = 0;
@@ -398,11 +472,11 @@ fn onsetEnvelope(gpa: Allocator, io: Io, mono: []const f32, sr: f32) !Onsets {
     };
     removeMean(env);
     removeMean(body);
-    return .{ .env = env, .body = body, .rate = rate, .t0 = t0, .energy = energy };
+    return .{ .env = env, .body = body, .tri = tri, .rate = rate, .t0 = t0, .energy = energy };
 }
 
 /// Frames lo..hi of the onset envelopes.
-fn onsetPart(plan: *fft.Real, window: []const f32, mono: []const f32, bands: *const Bands, env: []f32, body: []f32, sums: *EnergySums, lo: usize, hi: usize) void {
+fn onsetPart(plan: *fft.Real, window: []const f32, mono: []const f32, bands: *const Bands, env: []f32, body: []f32, tri: [][3]f32, sums: *EnergySums, lo: usize, hi: usize) void {
     const V = @Vector(max_bands, f32);
     var pw: [onset_fft / 2 + 1]f32 = undefined;
     var lin: V = undefined;
@@ -410,6 +484,8 @@ fn onsetPart(plan: *fft.Real, window: []const f32, mono: []const f32, bands: *co
     const iota = std.simd.iota(u32, max_bands);
     const below_body = iota < @as(@Vector(max_bands, u32), @splat(@intCast(bands.body)));
     const below_low = iota < @as(@Vector(max_bands, u32), @splat(@intCast(bands.low)));
+    const below_bass = iota < @as(@Vector(max_bands, u32), @splat(@intCast(bands.bass)));
+    const below_treble = iota < @as(@Vector(max_bands, u32), @splat(@intCast(bands.treble)));
     var power: V = @splat(0);
     var flux: f64 = 0;
     var kick: f64 = 0;
@@ -422,12 +498,37 @@ fn onsetPart(plan: *fft.Real, window: []const f32, mono: []const f32, bands: *co
             flux += env[i];
             kick += @reduce(.Add, @select(f32, below_low, rise, @as(V, @splat(0))));
         }
+        const bass = @reduce(.Add, @select(f32, below_bass, lin, @as(V, @splat(0))));
+        const under = @reduce(.Add, @select(f32, below_treble, lin, @as(V, @splat(0))));
+        tri[i] = .{ bass, under - bass, @reduce(.Add, lin) - under };
         power += lin;
         prev = cur;
     }
     for (&sums.power, @as([max_bands]f32, power)) |*a, b| a.* += b;
     sums.flux += flux;
     sums.kick += kick;
+}
+
+/// The bands' envelopes from the onset frames' powers: point j holds the
+/// frames centred in samples [512j, 512j + 512).
+fn bandWave(gpa: Allocator, tri: []const [3]f32, samples: usize, sr: f32) !BandWave {
+    const per = envelope_hop / onset_hop;
+    var w: BandWave = try .init(gpa, sr / envelope_hop, (samples + envelope_hop - 1) / envelope_hop);
+    if (tri.len == 0) return w;
+    // A Hann window's power sums to n²·3/16 of the mean square; then the
+    // amplitude of a sine with that mean square.
+    const to_ms: f32 = 16.0 / (3.0 * onset_fft * onset_fft);
+    for (0..w.points) |j| {
+        const lo = if (j == 0) 0 else (j - 1) * per;
+        const hi = @min(if (j == 0) 1 else j * per, tri.len);
+        if (lo >= hi) break;
+        var acc: [3]f32 = @splat(0);
+        for (tri[lo..hi]) |t| for (&acc, t) |*a, v| {
+            a.* += v;
+        };
+        for (acc, 0..) |a, b| w.part(b)[j] = level(@sqrt(2 * to_ms * a / @as(f32, @floatFromInt(hi - lo))));
+    }
+    return w;
 }
 
 /// log2(1 + g·E) of each band's energy E; unused bands are 0. The knee g
@@ -810,6 +911,30 @@ test "tempo and key of a 120 bpm click track over a C-major triad" {
         if (std.mem.eql(u8, a.key.camelot, c)) break true;
     } else false);
     try testing.expect(a.peak_dbfs <= 0);
+}
+
+test "a bass sine lights the lows, a treble one the highs, each as loud as it is" {
+    const gpa = testing.allocator;
+    const sr = 44100;
+    const x = try gpa.alloc(f32, sr * 4);
+    defer gpa.free(x);
+    // Two seconds at 80 Hz, then two at 5 kHz, both at half scale.
+    for (x, 0..) |*o, i| {
+        const t = @as(f32, @floatFromInt(i)) / sr;
+        o.* = 0.5 * @sin(2 * std.math.pi * @as(f32, if (i < 2 * sr) 80 else 5000) * t);
+    }
+    var a = try analyzeMono(gpa, testing.io, x, sr, .{});
+    defer a.deinit(gpa);
+    const w = a.bands;
+    try testing.expectEqual((x.len + 511) / 512, w.points);
+    const one = @as(usize, @intFromFloat(w.rate));
+    const half = level(0.5);
+    for ([_]struct { at: usize, lit: usize }{ .{ .at = one, .lit = 0 }, .{ .at = 3 * one, .lit = 2 } }) |c| {
+        for (0..3) |b| {
+            const v = w.part(b)[c.at];
+            if (b == c.lit) try testing.expect(@abs(@as(i32, v) - half) <= 4) else try testing.expect(v < half / 4);
+        }
+    }
 }
 
 test "camelot tables" {

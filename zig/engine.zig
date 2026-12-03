@@ -17,7 +17,9 @@ const interp = @import("interp.zig");
 const stretch = @import("stretch.zig");
 const sync = @import("sync.zig");
 const effects = @import("fx.zig");
-const Analysis = @import("analysis.zig").Analysis;
+const plan = @import("plan.zig");
+const analysis = @import("analysis.zig");
+const Analysis = analysis.Analysis;
 const Allocator = std.mem.Allocator;
 const F32 = std.atomic.Value(f32);
 const V4 = mixer.V4;
@@ -121,11 +123,15 @@ pub const Stems = struct {
     /// A bit per `block` frames, set once they are in; empty when complete.
     ready: []std.atomic.Value(u64) = &.{},
     complete: std.atomic.Value(bool) = .init(true),
+    /// How loud each stem is, the rest included, as blocks come in
+    /// (`measure`); empty for stems made whole.
+    wave: analysis.StemWave = .{},
 
     pub const block = 4096;
 
-    /// Stems `frames` long with none of their blocks in (nor zeroed).
-    pub fn incomplete(gpa: Allocator, n: usize, unit: f32) !*Stems {
+    /// Stems `frames` long with none of their blocks in (nor zeroed), at
+    /// `rate` frames a second.
+    pub fn incomplete(gpa: Allocator, n: usize, unit: f32, rate: u32) !*Stems {
         const st = try gpa.create(Stems);
         errdefer gpa.destroy(st);
         st.* = .{ .parts = undefined, .complete = .init(false) };
@@ -136,14 +142,41 @@ pub const Stems = struct {
             made += 1;
         }
         st.ready = try gpa.alloc(std.atomic.Value(u64), (blocks(n) + 63) / 64);
+        errdefer gpa.free(st.ready);
         @memset(st.ready, .init(0));
+        st.wave = try .init(gpa, @as(f32, @floatFromInt(rate)) / analysis.envelope_hop, (n + analysis.envelope_hop - 1) / analysis.envelope_hop);
         return st;
     }
 
     pub fn destroy(st: *Stems, gpa: Allocator) void {
         for (st.parts) |x| gpa.free(x.samples);
         gpa.free(st.ready);
+        st.wave.deinit(gpa);
         gpa.destroy(st);
+    }
+
+    /// Block `k`'s points of `wave`, its stems in, the rest being what they
+    /// leave of `track` (interleaved stereo, as long).
+    pub fn measure(st: *Stems, track: []const f32, k: usize) void {
+        const hop = analysis.envelope_hop;
+        const n = st.len();
+        var j = k * block / hop;
+        while (j * hop < @min((k + 1) * block, n)) : (j += 1) {
+            const a = j * hop;
+            const b = @min(a + hop, n);
+            var sq: [4]f32 = @splat(0);
+            for (a..b) |f| {
+                var rest = 0.5 * (track[2 * f] + track[2 * f + 1]);
+                for (st.parts, 0..) |p, s| {
+                    const v = 0.5 * p.unit * @as(f32, @floatFromInt(@as(i32, p.samples[2 * f]) + p.samples[2 * f + 1]));
+                    sq[s] += v * v;
+                    rest -= v;
+                }
+                sq[3] += rest * rest;
+            }
+            // RMS as the amplitude of a sine, as the analysis' bands.
+            for (sq, 0..) |q, s| st.wave.part(s)[j] = analysis.level(@sqrt(2 * q / @as(f32, @floatFromInt(b - a))));
+        }
     }
 
     pub fn len(st: *const Stems) usize {
@@ -395,6 +428,8 @@ pub const Cmd = union(enum) {
     loop_out: u1,
     reloop: u1,
     bar_shift: struct { deck: u1, by: i8 },
+    plan: plan.Plan,
+    plan_cancel,
     /// The cue point of a track streaming in moved from `from` to `to`: the
     /// deck goes along if it holds the track, stopped at `from`.
     recue: struct { deck: u1, track: *Track, from: u64, to: u64 },
@@ -425,6 +460,19 @@ pub const Engine = struct {
     loaded: [2]?*Track = .{ null, null },
     cmds: Ring(Cmd, 256) = .{},
     retired: Ring(*Track, 256) = .{},
+    /// The plan last sent, under `lock`; what became of it is published
+    /// below.
+    plan_sent: ?plan.Plan = null,
+    /// Published by audio: the plan's state, how far into it the outgoing
+    /// deck is (beats; < 0 while armed), and the controls taken back from
+    /// it (bit 16 × deck + control).
+    plan_state: std.atomic.Value(PlanState) = .init(.idle),
+    plan_beat: F32 = .init(0),
+    plan_taken: std.atomic.Value(u32) = .init(0),
+    /// The outgoing deck's beat it starts on (NaN until known), and its
+    /// kind as it runs (a stems plan may blend).
+    plan_at: F32 = .init(std.math.nan(f32)),
+    plan_kind: std.atomic.Value(plan.Kind) = .init(.cut),
 
     pub fn init(gpa: Allocator, io: std.Io) Engine {
         return .{ .gpa = gpa, .io = io };
@@ -503,6 +551,21 @@ pub const Engine = struct {
         e.lock.lockUncancelable(e.io);
         defer e.lock.unlock(e.io);
         e.sendLocked(.{ .handover = .{ .to = to, .beats = @max(beats, 1) } });
+    }
+
+    /// Arms `p`: the incoming deck, cued at its entry, starts on the bar and
+    /// the plan runs (plan.zig). Replaces a plan armed, not one running.
+    pub fn startPlan(e: *Engine, p: plan.Plan) void {
+        e.lock.lockUncancelable(e.io);
+        defer e.lock.unlock(e.io);
+        e.plan_sent = p;
+        e.sendLocked(.{ .plan = p });
+    }
+
+    /// Drops the plan armed, or stops the one running: every control stays
+    /// where it is, and is the DJ's.
+    pub fn cancelPlan(e: *Engine) void {
+        e.send(.plan_cancel);
     }
 
     /// The cue button pressed (`down`) or released. Playing, it goes back to
@@ -607,6 +670,8 @@ pub const Engine = struct {
     }
 };
 
+pub const PlanState = enum(u8) { idle, armed, running };
+
 const Params = struct {
     playing: [2]bool,
     gain: [2]f32,
@@ -708,6 +773,7 @@ pub const Proc = struct {
     glide: ?Glide = null,
     /// A handover not started yet: the deck it ends on, and its length.
     pending_glide: ?struct { to: u1, beats: f32 } = null,
+    plan_run: ?PlanRun = null,
     sr: f64,
     /// The render's clock (ns), when a test sets it.
     test_now: ?i64 = null,
@@ -777,6 +843,7 @@ pub const Proc = struct {
         const q = e.quantize.load(.monotonic);
         while (e.cmds.pop()) |cmd| switch (cmd) {
             .load => |c| {
+                if (p.plan_run != null) p.cancelPlan(e);
                 if (p.tracks[c.deck]) |old| {
                     // Cannot fail: each load in `cmds` retires at most one track
                     // and both rings have the same capacity.
@@ -810,7 +877,95 @@ pub const Proc = struct {
                 x.store(@intCast(@mod(@as(i32, x.load(.monotonic)) + c.by, 12)), .monotonic);
                 p.realign = true;
             },
+            .plan => |x| if (p.plan_run == null or p.plan_run.?.start == null) {
+                p.plan_run = .{ .p = x, .at = x.at };
+                e.plan_at.store(if (x.at) |a| @floatCast(a) else std.math.nan(f32), .monotonic);
+                e.plan_kind.store(x.kind, .monotonic);
+                e.plan_taken.store(0, .monotonic);
+                e.plan_state.store(.armed, .monotonic);
+            },
+            .plan_cancel => if (p.plan_run != null) p.cancelPlan(e),
         };
+    }
+
+    fn cancelPlan(p: *Proc, e: *Engine) void {
+        if (p.plan_run.?.start != null) {
+            p.glide = null;
+            p.pending_glide = null;
+        }
+        p.plan_run = null;
+        e.plan_state.store(.idle, .monotonic);
+    }
+
+    /// Runs the plan over the next `m` frames, `par` with it: armed until
+    /// the outgoing deck nears its bar, then the incoming deck starts and
+    /// the controls move, until the outgoing deck stops.
+    fn planStep(p: *Proc, e: *Engine, par: *Params, m: usize) void {
+        const r = if (p.plan_run) |*x| x else return;
+        const in = r.p.to;
+        const out = 1 - in;
+        if (r.stopping) {
+            // Its stop has faded out: its controls back for its next track.
+            r.restore(e, par, out);
+            p.plan_run = null;
+            e.plan_state.store(.idle, .monotonic);
+            return;
+        }
+        const ot = p.tracks[out] orelse return p.cancelPlan(e);
+        const it = p.tracks[in] orelse return p.cancelPlan(e);
+        const og = ot.beatGrid();
+        if (r.start == null) {
+            // Waits for both decks' beats, and for the outgoing deck to play.
+            if (!og.ok() or !it.beatGrid().ok() or !p.playing[out]) return;
+        } else if (!p.playing[out] or !p.playing[in]) {
+            // Stopped by hand.
+            return p.cancelPlan(e);
+        }
+        const pos = og.at(p.place(out));
+        var b: f64 = undefined;
+        if (r.start) |s| {
+            b = pos + p.unrolled[out] - s;
+        } else {
+            // Its bar passed, or none asked for: the next one.
+            if (r.at == null or pos - r.at.? > 0.5) r.at = nextBar(ot, pos, r.p.pre());
+            const at = r.at.?;
+            e.plan_at.store(@floatCast(at), .monotonic);
+            b = pos - at;
+            const ahead = @as(f64, @floatFromInt(m)) * @abs(p.rate_now[out]) / og.period(pos);
+            if (b + ahead >= 0) {
+                // Started here: sync lines its bar up with the outgoing one's.
+                b = @max(b, 0);
+                r.start = at + p.unrolled[out];
+                const ig = it.beatGrid();
+                const entry = std.math.clamp(ig.frameAt(r.p.entry), 0, @as(f64, @floatFromInt(it.frames)));
+                // Stems not split where both decks play: a blend instead.
+                if (r.p.kind == .stems and !(stemsIn(ot, p.place(out), og.frameAt(at + r.p.len())) and stemsIn(it, entry, ig.frameAt(r.p.entry + r.p.len())))) r.p.kind = .blend;
+                e.plan_kind.store(r.p.kind, .monotonic);
+                p.seek(in, it, fixed(entry));
+                p.setPlaying(in, true);
+                par.playing[in] = true;
+                e.decks[in].sync.store(true, .monotonic);
+                e.decks[out].sync.store(false, .monotonic);
+                if (r.p.glides()) p.pending_glide = .{ .to = in, .beats = @floatCast(r.p.len()) };
+            } else if (b + ahead < -r.p.pre()) {
+                e.plan_beat.store(@floatCast(b), .monotonic);
+                return;
+            }
+        }
+        r.move(e, par, out, b);
+        if (r.start != null) r.move(e, par, in, b);
+        e.plan_beat.store(@floatCast(b), .monotonic);
+        e.plan_taken.store(@as(u32, r.taken[0]) | @as(u32, r.taken[1]) << 16, .monotonic);
+        if (r.start == null) return;
+        e.plan_state.store(.running, .monotonic);
+        // Done once the tempo has glided over too; the outgoing deck's
+        // controls go back once its stop has faded out.
+        if (b < r.p.len() or p.glide != null or p.pending_glide != null) return;
+        p.setPlaying(out, false);
+        par.playing[out] = false;
+        e.decks[out].sync.store(true, .monotonic);
+        e.decks[in].sync.store(false, .monotonic);
+        r.stopping = true;
     }
 
     fn setPlaying(p: *Proc, d: u1, on: bool) void {
@@ -1072,10 +1227,7 @@ pub const Proc = struct {
             k.* = false;
         };
         const split = e.split.load(.monotonic);
-        const gain = mixer.perDeck(par.gain[0], par.gain[1]);
         const trim = mixer.perDeck(par.trim[0], par.trim[1]);
-        var eq: [3]V4 = undefined;
-        for (&eq, 0..) |*v, band| v.* = mixer.perDeck(par.eq[0][band], par.eq[1][band]);
         const key = mixer.perDeck(@floatFromInt(@intFromBool(par.keylock[0])), @floatFromInt(@intFromBool(par.keylock[1])));
         var deck_peak: V4 = @splat(0);
         var master_peak: f32 = 0;
@@ -1088,6 +1240,10 @@ pub const Proc = struct {
             const km = &p.s_keymix.current;
             km.* = @select(f32, @abs(km.* - key) < @as(V4, @splat(1e-4)), key, km.*);
             const mix_now: [4]f32 = km.*;
+            p.planStep(e, &par, m);
+            const gain = mixer.perDeck(par.gain[0], par.gain[1]);
+            var eq: [3]V4 = undefined;
+            for (&eq, 0..) |*v, band| v.* = mixer.perDeck(par.eq[0][band], par.eq[1][band]);
             const rates = p.follow(e, &par, m);
             const t = now + @as(i64, @intFromFloat(@as(f64, @floatFromInt(at)) / p.sr * 1e9));
             var turns: [2]?Ramp = undefined;
@@ -1573,6 +1729,125 @@ const Fade = struct {
     /// Frames of the fade done.
     done: usize = 0,
 };
+
+/// A plan armed or running, and what it did to the decks' controls.
+const PlanRun = struct {
+    p: plan.Plan,
+    /// The outgoing deck's grid beat it starts on, once known.
+    at: ?f64,
+    /// The outgoing deck's beats, counted on across loops, when it started.
+    start: ?f64 = null,
+    /// Each deck's controls when the plan first moved one of them.
+    had: [2][plan.controls]f32 = undefined,
+    seen: [2]bool = .{ false, false },
+    /// What it last set each control to; which it set, and which the DJ
+    /// took back since.
+    wrote: [2][plan.controls]f32 = undefined,
+    set: [2]u16 = .{ 0, 0 },
+    taken: [2]u16 = .{ 0, 0 },
+    /// Done, the outgoing deck stopping.
+    stopping: bool = false,
+
+    /// Deck `d`'s controls `b` beats into the plan, in `par` too: those the
+    /// DJ moved since the plan had or set them are theirs from then on.
+    fn move(r: *PlanRun, e: *Engine, par: *Params, d: u1, b: f64) void {
+        const k = &e.decks[d];
+        if (!r.seen[d]) {
+            for (&r.had[d], 0..) |*v, c| v.* = control(k, @enumFromInt(c));
+            r.seen[d] = true;
+        }
+        const in = d == r.p.to;
+        for (0..plan.controls) |i| {
+            const c: plan.Control = @enumFromInt(i);
+            const bit = @as(u16, 1) << @intCast(i);
+            if (r.taken[d] & bit != 0) continue;
+            const x = plan.level(r.p, in, c, b) orelse continue;
+            const now = control(k, c);
+            if (now != if (r.set[d] & bit != 0) r.wrote[d][i] else r.had[d][i]) {
+                r.taken[d] |= bit;
+                continue;
+            }
+            // The incoming deck at the outgoing one's level, flat, all stems.
+            const full: f32 = switch (c) {
+                .echo, .echo_amount => 1,
+                .gain => r.had[1 - r.p.to][i],
+                else => if (in) 1 else r.had[d][i],
+            };
+            const v = full * x;
+            setControl(k, par, d, c, v);
+            r.wrote[d][i] = control(k, c);
+            r.set[d] |= bit;
+        }
+    }
+
+    /// Deck `d`'s controls the plan set and the DJ left back as they were.
+    fn restore(r: *PlanRun, e: *Engine, par: *Params, d: u1) void {
+        for (0..plan.controls) |i| {
+            const bit = @as(u16, 1) << @intCast(i);
+            if (r.set[d] & bit == 0 or r.taken[d] & bit != 0) continue;
+            if (control(&e.decks[d], @enumFromInt(i)) != r.wrote[d][i]) continue;
+            setControl(&e.decks[d], par, d, @enumFromInt(i), r.had[d][i]);
+        }
+    }
+};
+
+const echo_fx = @intFromEnum(effects.Kind.echo);
+
+fn control(k: *const Deck, c: plan.Control) f32 {
+    return switch (c) {
+        .gain => k.gain.load(.monotonic),
+        .low => k.eq[eq_low].load(.monotonic),
+        .drums, .bass, .vocals, .other => k.stems[stemOf(c)].load(.monotonic),
+        .echo => @floatFromInt(@intFromBool(k.fx[echo_fx].on.load(.monotonic))),
+        .echo_amount => k.fx[echo_fx].amount.load(.monotonic),
+    };
+}
+
+fn setControl(k: *Deck, par: *Params, d: u1, c: plan.Control, v: f32) void {
+    switch (c) {
+        .gain => {
+            k.gain.store(v, .monotonic);
+            par.gain[d] = v;
+        },
+        .low => {
+            k.eq[eq_low].store(v, .monotonic);
+            par.eq[d][eq_low] = v;
+        },
+        .drums, .bass, .vocals, .other => {
+            k.stems[stemOf(c)].store(v, .monotonic);
+            var x: [4]f32 = par.stems[d];
+            x[stemOf(c)] = v;
+            par.stems[d] = x;
+        },
+        .echo => {
+            k.fx[echo_fx].on.store(v >= 0.5, .monotonic);
+            par.fx[d][echo_fx].on = v >= 0.5;
+        },
+        .echo_amount => {
+            k.fx[echo_fx].amount.store(v, .monotonic);
+            par.fx[d][echo_fx].amount = v;
+        },
+    }
+}
+
+fn stemOf(c: plan.Control) usize {
+    return @intFromEnum(c) - @intFromEnum(plan.Control.drums);
+}
+
+/// Whether `t`'s stems are in over frames [from, to).
+fn stemsIn(t: *const Track, from: f64, to: f64) bool {
+    const st = t.stems.load(.acquire) orelse return false;
+    return st.covers(@intFromFloat(@max(from, 0)), @intFromFloat(@max(to, 0)));
+}
+
+/// The first bar of `t` to start at least `pre` beats after grid beat
+/// `pos`; the next beat for a track without bars.
+fn nextBar(t: *const Track, pos: f64, pre: f64) f64 {
+    const bar = t.inBar(pos) orelse Track.Bar{ .at = pos - @floor(pos), .len = 1 };
+    var at = pos - bar.at + bar.len;
+    while (at - pos < pre) at += bar.len;
+    return at;
+}
 
 const Glide = struct {
     /// The leader's beat where it starts.
@@ -2548,6 +2823,24 @@ test "stems at full play the track as it is; one turned down leaves the rest" {
     }
 }
 
+test "each stem's waveform is as loud as it, the rest's as what the stems leave" {
+    const gpa = std.testing.allocator;
+    const t = try toneTrack(gpa, 1, null, true);
+    defer t.destroy(gpa);
+    const whole = t.stems.load(.monotonic).?;
+    const n = whole.len();
+    const st = try Stems.incomplete(gpa, n, whole.parts[0].unit, 44100);
+    defer st.destroy(gpa);
+    for (&st.parts, whole.parts) |*q, p| {
+        @memcpy(q.samples, p.samples);
+        q.unit = p.unit;
+    }
+    for (0..Stems.blocks(n)) |k| st.measure(t.samples, k);
+    // Four tones at 0.2; the last point is short.
+    const tone: i32 = analysis.level(0.2);
+    for (0..4) |s| for (st.wave.part(s)[0 .. st.wave.points - 1]) |v| try std.testing.expect(@abs(v - tone) <= 6);
+}
+
 test "stems still coming are heard only once in where the deck plays" {
     const gpa = std.testing.allocator;
     const t = try toneTrack(gpa, 4, null, true);
@@ -2610,4 +2903,173 @@ test "a stem turned off goes at once, under key lock too" {
         // 10 ms smoothing; under key lock the stretcher was fed 120 ms ahead.
         try std.testing.expect(first < 441);
     }
+}
+
+/// A at 120 bpm and B at 126, both in bars of four, A playing from 0 and B
+/// cued at 0 with its fader down.
+fn planDecks(gpa: Allocator, e: *Engine) !void {
+    e.sample_rate.store(44100, .monotonic);
+    var ba: [128]f32 = undefined;
+    var bb: [128]f32 = undefined;
+    const a = try clickTrack(gpa, steadyBeats(&ba, 0.1, 120), 0, 60);
+    const b = try clickTrack(gpa, steadyBeats(&bb, 0.3, 126), 1, 60);
+    var downs: [32]u32 = undefined;
+    for (&downs, 0..) |*x, i| x.* = @intCast(4 * i);
+    a.analysis.downbeats = try gpa.dupe(u32, &downs);
+    b.analysis.downbeats = try gpa.dupe(u32, &downs);
+    try e.load(0, a);
+    try e.load(1, b);
+    e.decks[1].setGain(0);
+    e.play(0, true);
+}
+
+/// Renders until deck `d` is at grid beat `beat`, or stops.
+fn renderTo(e: *Engine, proc: *Proc, d: u1, beat: f64) void {
+    var y: [512]f32 = undefined;
+    proc.render(e, &y, 2);
+    const t = proc.tracks[d].?;
+    while (proc.playing[d] and t.grid.at(proc.place(d)) < beat) proc.render(e, &y, 2);
+}
+
+fn gridBeat(proc: *Proc, d: u1) f64 {
+    return proc.tracks[d].?.grid.at(proc.place(d));
+}
+
+test "a planned blend starts B on A's bar, swaps the lows mid-way and hands B the lead" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    e.startPlan(.{ .kind = .blend, .to = 1, .at = 16, .entry = 8, .beats = 16 });
+    renderTo(&e, proc, 0, 15.5);
+    try std.testing.expect(!proc.playing[1]);
+    try std.testing.expectEqual(PlanState.armed, e.plan_state.load(.monotonic));
+
+    renderTo(&e, proc, 0, 17);
+    try std.testing.expect(proc.playing[1]);
+    try std.testing.expectEqual(PlanState.running, e.plan_state.load(.monotonic));
+    // B's bar 3 came in on A's bar 5, at A's tempo.
+    try std.testing.expectApproxEqAbs(@as(f64, 9), gridBeat(proc, 1), 0.02);
+    try std.testing.expectApproxEqAbs(barAt(proc, 0), barAt(proc, 1), 0.01);
+    try std.testing.expect(e.decks[1].gain.load(.monotonic) > 0 and e.decks[1].gain.load(.monotonic) < 0.2);
+    try std.testing.expectEqual(@as(f32, 0), e.decks[1].eq[eq_low].load(.monotonic));
+
+    renderTo(&e, proc, 0, 25.5);
+    try std.testing.expectEqual(@as(f32, 0.8), e.decks[1].gain.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 1), e.decks[1].eq[eq_low].load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 0), e.decks[0].eq[eq_low].load(.monotonic));
+    // A fades out over the second half.
+    try std.testing.expectApproxEqAbs(@as(f32, 0.8 * (1 - 0.0923)), e.decks[0].gain.load(.monotonic), 0.01);
+
+    renderTo(&e, proc, 0, 40);
+    var y: [512]f32 = undefined;
+    proc.render(&e, &y, 2);
+    try std.testing.expect(!proc.playing[0] and proc.playing[1]);
+    try std.testing.expectEqual(PlanState.idle, e.plan_state.load(.monotonic));
+    // A's controls back for its next track; B leads at its own tempo.
+    try std.testing.expectEqual(@as(f32, 0.8), e.decks[0].gain.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 1), e.decks[0].eq[eq_low].load(.monotonic));
+    try std.testing.expect(e.decks[0].sync.load(.monotonic) and !e.decks[1].sync.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 0), e.decks[1].pitch.load(.monotonic));
+}
+
+test "a control touched during a plan is the DJ's from then on" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    e.startPlan(.{ .kind = .blend, .to = 1, .at = 8, .entry = 0, .beats = 16 });
+    renderTo(&e, proc, 0, 18);
+    e.decks[0].setGain(0.5);
+    renderTo(&e, proc, 0, 22);
+    try std.testing.expectEqual(@as(f32, 0.5), e.decks[0].gain.load(.monotonic));
+    try std.testing.expect(e.plan_taken.load(.monotonic) & 1 != 0);
+    // The rest of the plan carries on.
+    try std.testing.expectEqual(@as(f32, 0), e.decks[0].eq[eq_low].load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 0.8), e.decks[1].gain.load(.monotonic));
+    renderTo(&e, proc, 0, 40);
+    try std.testing.expectEqual(@as(f32, 0.5), e.decks[0].gain.load(.monotonic));
+}
+
+test "a plan cancelled armed never starts; cancelled running, everything stays" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    e.startPlan(.{ .kind = .blend, .to = 1, .at = 8, .entry = 0, .beats = 16 });
+    renderTo(&e, proc, 0, 6);
+    e.cancelPlan();
+    renderTo(&e, proc, 0, 10);
+    try std.testing.expect(!proc.playing[1]);
+    try std.testing.expectEqual(PlanState.idle, e.plan_state.load(.monotonic));
+
+    e.startPlan(.{ .kind = .blend, .to = 1, .at = 12, .entry = 0, .beats = 16 });
+    renderTo(&e, proc, 0, 22);
+    e.cancelPlan();
+    renderTo(&e, proc, 0, 23);
+    const gain = e.decks[0].gain.load(.monotonic);
+    renderTo(&e, proc, 0, 40);
+    try std.testing.expect(proc.playing[0] and proc.playing[1]);
+    try std.testing.expectEqual(gain, e.decks[0].gain.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 0), e.decks[0].eq[eq_low].load(.monotonic));
+}
+
+test "a plan now starts on A's next bar; a cut stops A there" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    renderTo(&e, proc, 0, 5.3);
+    e.startPlan(.{ .kind = .cut, .to = 1, .at = null, .entry = 4, .beats = 0 });
+    renderTo(&e, proc, 0, 7.9);
+    try std.testing.expect(!proc.playing[1]);
+    renderTo(&e, proc, 0, 8.5);
+    try std.testing.expect(!proc.playing[0] and proc.playing[1]);
+    try std.testing.expectApproxEqAbs(@as(f64, 8), gridBeat(proc, 0), 0.02);
+    // In at A's level.
+    try std.testing.expectEqual(@as(f32, 0.8), e.decks[1].gain.load(.monotonic));
+}
+
+test "an echo plan rings A's echo out over B, then puts A's echo back" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    e.startPlan(.{ .kind = .echo, .to = 1, .at = 16, .entry = 0, .beats = 8 });
+    renderTo(&e, proc, 0, 15.5);
+    try std.testing.expect(e.decks[0].fx[echo_fx].on.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 0.8), e.decks[0].gain.load(.monotonic));
+    renderTo(&e, proc, 0, 16.5);
+    try std.testing.expect(!e.decks[0].fx[echo_fx].on.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 0), e.decks[0].gain.load(.monotonic));
+    try std.testing.expect(proc.playing[1]);
+    renderTo(&e, proc, 0, 30);
+    var y: [512]f32 = undefined;
+    proc.render(&e, &y, 2);
+    try std.testing.expect(!proc.playing[0]);
+    try std.testing.expectEqual(@as(f32, 0.8), e.decks[0].gain.load(.monotonic));
+    try std.testing.expectEqual(effects.defaults[echo_fx].amount, e.decks[0].fx[echo_fx].amount.load(.monotonic));
+}
+
+test "a stem swap without stems blends" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    e.startPlan(.{ .kind = .stems, .to = 1, .at = 8, .entry = 0, .beats = 16 });
+    renderTo(&e, proc, 0, 9);
+    try std.testing.expectEqual(@as(f32, 0), e.decks[1].eq[eq_low].load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 1), e.decks[1].stems[@intFromEnum(Stem.vocals)].load(.monotonic));
 }

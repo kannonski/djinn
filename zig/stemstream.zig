@@ -465,7 +465,10 @@ pub const Stream = struct {
         // Dropped for another rate: made anew.
         if (t.track.stems.load(.monotonic) != st) return t.reset(s.gpa);
         scratch.commit(st, blocks);
-        for (blocks) |k| t.done.set(k);
+        for (blocks) |k| {
+            st.measure(t.track.samples, k);
+            t.done.set(k);
+        }
         if (t.left == Stems.blocks(t.len)) log.info("deck {c}: first stems in {d:.2} s", .{ @as(u8, 'a') + t.deck, secs(t.t0, Io.Timestamp.now(s.io, .awake)) });
         t.left -= blocks.len;
         if (t.left == 0) {
@@ -667,7 +670,7 @@ const Target = struct {
         t.len = n;
         t.done = try .initEmpty(gpa, Stems.blocks(n));
         t.left = Stems.blocks(n);
-        return Stems.incomplete(gpa, n, unit);
+        return Stems.incomplete(gpa, n, unit, r);
     }
 
     /// Back to no stems made; the track's, if any, are its own.
@@ -746,7 +749,7 @@ const Scratch = struct {
         const inv = 1 / j.unit;
         for (blocks, 0..) |k, i| {
             const a = k * Stems.block;
-            const m = @min(Stems.block, t.len - a);
+            const m: usize = @min(Stems.block, t.len - a);
             const dst = x.out.items[(i * 3 + s) * 2 * Stems.block ..][0 .. 2 * m];
             const p = t.picker orelse {
                 for (dst, 0..) |*o, q| o.* = if (2 * a + q < j.in[s].len) j.in[s][2 * a + q] else 0;
@@ -772,7 +775,8 @@ const Scratch = struct {
     fn commit(x: *const Scratch, st: *Stems, blocks: []const usize) void {
         for (blocks, 0..) |k, i| {
             const a = k * Stems.block;
-            const m = @min(Stems.block, st.len() - a);
+            // usize: @min with a comptime 4096 is a u13, and 2 * m wraps.
+            const m: usize = @min(Stems.block, st.len() - a);
             for (0..3) |s| @memcpy(st.parts[s].samples[2 * a ..][0 .. 2 * m], x.out.items[(i * 3 + s) * 2 * Stems.block ..][0 .. 2 * m]);
             st.put(k);
         }
@@ -781,4 +785,34 @@ const Scratch = struct {
 
 fn secs(a: Io.Timestamp, b: Io.Timestamp) f64 {
     return @as(f64, @floatFromInt(b.toNanoseconds() - a.toNanoseconds())) / 1e9;
+}
+
+test "a deck's stems keep their audio, at the stems' rate or another" {
+    const gpa = std.testing.allocator;
+    const n = 4 * Stems.block;
+    for ([_]u32{ rate, 48000 }) |r| {
+        var in: [3][]i16 = undefined;
+        for (&in) |*x| {
+            x.* = try gpa.alloc(i16, 2 * n);
+            for (x.*, 0..) |*v, i| v.* = @intFromFloat(10000 * @sin(@as(f32, @floatFromInt(i / 2)) * 0.05));
+        }
+        const j = try Job.fromCache(gpa, 1, .{ .samples = in, .unit = 1.0 / 32767.0 });
+        defer j.destroy(gpa);
+        var t: Target = .{ .deck = 0, .track = undefined, .from = 0, .t0 = .zero };
+        const st = try t.make(gpa, r, n * r / rate, j.unit);
+        defer {
+            st.destroy(gpa);
+            t.reset(gpa);
+        }
+        var scratch: Scratch = .{};
+        defer scratch.deinit(gpa);
+        const blocks = [_]usize{ 0, 1, 2 };
+        try scratch.compute(gpa, std.testing.io, j, &t, &blocks);
+        scratch.commit(st, &blocks);
+        for (st.parts) |p| {
+            var mx: u32 = 0;
+            for (p.samples[2 * Stems.block ..][0 .. 2 * Stems.block]) |v| mx = @max(mx, @abs(@as(i32, v)));
+            try std.testing.expect(mx > 9000);
+        }
+    }
 }
