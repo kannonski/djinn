@@ -240,7 +240,11 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     // macOS and Avahi answer for <hostname>.local on the LAN.
     server.address = try std.fmt.allocPrint(init.arena.allocator(), "http://{s}{s}:{d}", .{ host, if (std.mem.findScalar(u8, host, '.') == null) ".local" else "", port });
     if (rane) server.controller = @import("rane.zig").name;
-    std.log.info("control plane: {s}", .{server.address});
+    var ip_buf: [15]u8 = undefined;
+    if (@import("lan.zig").address(&ip_buf)) |ip|
+        std.log.info("control plane: http://{s}:{d} ({s})", .{ ip, port, server.address })
+    else
+        std.log.info("control plane: {s}", .{server.address});
     try server.serve(try .parse("0.0.0.0", port));
     return server.restart.load(.acquire);
 }

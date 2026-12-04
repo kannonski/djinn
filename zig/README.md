@@ -7,7 +7,7 @@ Port of `crates/engine` (mixer, decks, realtime render) and `crates/dsp`
 zig build test     # unit tests
 zig build bench    # load and mix timings (ReleaseFast) next to the Rust engine's
 zig build          # zig-out/bin/djinn (host) and djinn-play
-zig build run -- --device NAME   # host: open http://<hostname>.local:8080 on the phone
+zig build run -- --device NAME   # host: open the address it logs on the phone
 zig build -Dtarget=aarch64-linux-gnu   # same for a Raspberry Pi 4 (64-bit OS)
 ```
 
@@ -207,8 +207,11 @@ Zig's own math and the changes above, so outputs differ in the last bits
   command, 330 MB of them after a run of loads. The library's analysis mixes each track down in place and
   hands back the rest before analysing it: peak 0.95 GB, 6 tracks at a time.
 
-Not ported yet: mDNS (the host prints `<hostname>.local`, which macOS and
-Avahi already answer), WASM build.
+The host logs, and Settings › Phones shows as a QR code, the page at this
+computer's IPv4 on the LAN (an Ethernet or Wi-Fi one first, never a VPN's,
+`zig/lan.zig`), read again each time Settings asks; `<hostname>.local`,
+which macOS and Avahi answer, under it. Android browsers don't all resolve
+`.local` names. Not ported yet: WASM build.
 
 ## Library
 

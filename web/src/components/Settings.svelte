@@ -5,7 +5,7 @@
   import { COL } from '../lib/wave';
   import { qr } from '../lib/qr';
 
-  type Info = { library: string | null; address: string; controller: string | null };
+  type Info = { library: string | null; address: string; name: string; controller: string | null };
   let info = $state<Info | null>(null);
   let devs = $state<{ devices: string[]; current: string } | null>(null);
   let devErr = $state('');
@@ -216,6 +216,7 @@
               </svg>
             {/if}
             <b>{info.address.replace(/^http:\/\//, '')}</b>
+            {#if info.name && info.name !== info.address}<small>{info.name.replace(/^http:\/\//, '')}</small>{/if}
           </div>
         {/if}
       {/if}

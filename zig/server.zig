@@ -49,6 +49,7 @@ const sectioncache = @import("sectioncache.zig");
 const Library = @import("library.zig").Library;
 const places = @import("places.zig");
 const config = @import("config.zig");
+const lan = @import("lan.zig");
 const lib_none = @import("library.zig").none;
 const Lists = @import("lists.zig").Lists;
 const web_files = @import("web").files;
@@ -83,7 +84,7 @@ pub const Server = struct {
     beats: ?beatcache.Cache = null,
     /// What a controller browses, if any.
     library: ?*Library = null,
-    /// Where phones on the LAN reach the page.
+    /// The page by this computer's name on the LAN (`<host>.local`).
     address: []const u8 = "",
     /// The controller djinn drives, if any.
     controller: ?[]const u8 = null,
@@ -1422,9 +1423,14 @@ pub const Server = struct {
     fn settings(s: *Server, req: *Request) !void {
         var body: Io.Writer.Allocating = .init(s.gpa);
         defer body.deinit();
+        // By its address on the LAN now, for phones that can't resolve the name.
+        var ip_buf: [15]u8 = undefined;
+        var url_buf: [32]u8 = undefined;
+        const url = if (lan.address(&ip_buf)) |ip| std.fmt.bufPrint(&url_buf, "http://{s}:{d}", .{ ip, s.port }) catch s.address else s.address;
         try writeJson(&body.writer, .{
             .library = if (s.library) |l| l.root else null,
-            .address = s.address,
+            .address = url,
+            .name = s.address,
             .controller = s.controller,
         });
         try respondJson(req, body.written());
@@ -1618,4 +1624,5 @@ test {
     _ = sectioncache;
     _ = streamload;
     _ = @import("stemstream.zig");
+    _ = @import("lan.zig");
 }
