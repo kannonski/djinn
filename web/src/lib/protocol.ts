@@ -166,7 +166,8 @@ export interface LibWindow {
 export type AlikeRow = [number, string, number, string, number];
 
 /** [id, name, bpm, camelot, energy 1-10 (0 unknown), style, title, artist, year, label, vocal, tone, mood] */
-export type JourneyRow = [number, string, number | null, string, number, string, string, string, number | null, string, boolean | null, string, string];
+/** …, the tempo it starts and ends at (null: unknown). */
+export type JourneyRow = [number, string, number | null, string, number, string, string, string, number | null, string, boolean | null, string, string, number | null, number | null];
 export interface JourneyJson {
   root: JourneyRow;
   picks: JourneyRow[];

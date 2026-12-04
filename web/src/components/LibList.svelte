@@ -22,7 +22,7 @@
   const refStyles = $derived(new Set(styles(ref ? LIB.deckRows[ref.j]?.[6] : '').map((s) => s.name)));
   const progress = $derived.by(() => {
     const L = S()?.library;
-    if (!L) return 'no library: start djinn with --library DIR';
+    if (!L) return 'no library: pick a folder in Settings';
     const n = L.total, c = LIB.win?.count ?? n;
     return (
       (L.scanning ? 'scanning · ' : '') +

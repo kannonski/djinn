@@ -21,9 +21,13 @@ export const ALSO: [string, string, [string, string][]][] = [
   ['vocals', 'Vocals', [['any', 'any'], ['inst', 'inst'], ['vocal', 'vocal']]],
   ['fresh', 'Fresh', [['any', 'any'], ['new', 'new'], ['known', 'played']]],
 ];
-const COURSE0: Record<string, string> = { go: 'hold', key: 'any', vocals: 'any', fresh: 'any' };
+const COURSE0: Record<string, string> = { go: 'hold', key: 'any', vocals: 'any', fresh: 'any', style: '' };
 const ok = (c: Record<string, string>) =>
-  Object.fromEntries(Object.entries(c).filter(([p, v]) => (p === 'go' ? GOS.some((g) => g[0] === v) : ALSO.some(([q, , vs]) => q === p && vs.some((x) => x[0] === v)))));
+  Object.fromEntries(
+    Object.entries(c).filter(([p, v]) =>
+      p === 'go' ? GOS.some((g) => g[0] === v) : p === 'style' ? typeof v === 'string' : ALSO.some(([q, , vs]) => q === p && vs.some((x) => x[0] === v)),
+    ),
+  );
 
 export const JY = $state({
   on: stored('djinn.mode', false, (s) => s === 'journey'),
@@ -33,6 +37,10 @@ export const JY = $state({
   /** Each track met: its title, and its row. */
   names: {} as Record<number, string>,
   rows: {} as Record<number, JourneyRow>,
+  /** Styles picked lately, the last first. */
+  recent: stored<string[]>('djinn.styles', [], (s) => [JSON.parse(s)].flat().filter((x) => typeof x === 'string')),
+  /** The library's styles: [label, tracks], the most tracks first. */
+  styles: [] as [string, number][],
 });
 let busy = false, again = false, key = '', gen = -1, fetchedAt = 0, playing: number | null = null;
 
@@ -53,6 +61,21 @@ export function setCourse(p: string, v: string) {
   JY.course[p] = v;
   store('djinn.go', JSON.stringify(JY.course));
   jyState();
+}
+
+/** Only tracks with this style ("Family---Style"; '' any). */
+export function setStyle(label: string) {
+  if (label) {
+    JY.recent = [label, ...JY.recent.filter((x) => x !== label)].slice(0, 6);
+    store('djinn.styles', JSON.stringify(JY.recent));
+  }
+  setCourse('style', label);
+}
+export function loadStyles() {
+  fetch('/api/styles')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => j && (JY.styles = j))
+    .catch(() => {});
 }
 
 export function jyState(force = false) {
@@ -84,7 +107,7 @@ function jyFetch() {
   busy = true;
   again = false;
   fetchedAt = performance.now();
-  const c = Object.entries(JY.course).map(([p, v]) => `&${p}=${v}`).join('');
+  const c = Object.entries(JY.course).map(([p, v]) => `&${p}=${encodeURIComponent(v)}`).join('');
   fetch(`/api/journey?i=${root}${c}&n=${ui.wide ? 7 : 6}&not=${JY.trail.slice(0, -1).join(',')}`)
     .then((r) => (r.ok ? (r.json() as Promise<JourneyJson>) : null))
     .then((j) => {

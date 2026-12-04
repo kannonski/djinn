@@ -1418,7 +1418,7 @@ pub const Proc = struct {
             const t = now + @as(i64, @intFromFloat(@as(f64, @floatFromInt(at)) / p.sr * 1e9));
             var turns: [2]?Ramp = undefined;
             inline for (0..2) |d| turns[d] = p.record(e, d, now, t);
-            const filtering = !split and p.filter.begin(par.filter, m);
+            const filtering = p.filter.begin(par.filter, m);
             var fx_live: [2]bool = undefined;
             inline for (0..2) |d| fx_live[d] = p.fx[d].begin(par.fx[d], p.clock(d, m), m);
             inline for (0..2) |d| p.deck(d, &par, m, rates[d], turns[d], mix_now[2 * d] < 1 or !par.keylock[d], mix_now[2 * d] > 0 or par.keylock[d]);
@@ -1429,6 +1429,7 @@ pub const Proc = struct {
                 x += (w - x) * p.s_keymix.next(key);
                 x *= p.s_trim.next(trim);
                 if (split) {
+                    if (filtering) x = p.filter.process(x);
                     if (fx_live[0]) {
                         const a = p.fx[0].process(.{ x[0], x[1] });
                         x[0], x[1] = .{ a[0], a[1] };

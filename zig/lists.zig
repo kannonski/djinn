@@ -248,17 +248,20 @@ pub const Lists = struct {
         for (ls.items.items) |x| if (x.kind == .history) try out.appendSlice(gpa, x.tracks.items);
     }
 
-    /// Appends the tracks of tonight's history to `out`: none if nothing
-    /// played in the last `night_gap` before `now`.
-    pub fn tonight(ls: *Lists, now: i64, gpa: Allocator, out: *std.ArrayList(u32)) !void {
+    /// Appends the tracks of tonight's history to `out` and returns when it
+    /// started and last grew: null if nothing played in the last
+    /// `night_gap` before `now`.
+    pub fn tonight(ls: *Lists, now: i64, gpa: Allocator, out: *std.ArrayList(u32)) !?[2]i64 {
         ls.lock.lockUncancelable(ls.io);
         defer ls.lock.unlock(ls.io);
         var night: ?*const List = null;
         for (ls.items.items) |*x| {
             if (x.kind == .history and (night == null or x.last > night.?.last)) night = x;
         }
-        const n = night orelse return;
-        if (now - n.last <= night_gap) try out.appendSlice(gpa, n.tracks.items);
+        const n = night orelse return null;
+        if (now - n.last > night_gap) return null;
+        try out.appendSlice(gpa, n.tracks.items);
+        return .{ n.first, n.last };
     }
 
     /// `track` played for a minute at `now`: into tonight's history, which

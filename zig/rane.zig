@@ -62,6 +62,9 @@ pub const Rane = struct {
     caught: [2]bool = .{ true, true },
     bent: [2]f32 = .{ 0, 0 },
     loop_beats: [2]f32 = .{ 4, 4 },
+    /// CFX lit: the filter knob filters the deck.
+    cfx: [2]bool = .{ false, false },
+    filter_knob: [2]u7 = .{ 64, 64 },
     stems: [2]StemMode = .{ .all, .all },
     motor: [2]?bool = .{ null, null },
     speed: [2]?u14 = .{ null, null },
@@ -173,12 +176,20 @@ pub const Rane = struct {
                     },
                     71 => if (down) r.setStems(d, if (r.stems[d] == .acapella) .all else .acapella),
                     73 => if (down) r.setStems(d, if (r.stems[d] == .instrumental) .all else .instrumental),
+                    82 => if (down) {
+                        r.cfx[d] = !r.cfx[d];
+                        r.filter(d);
+                    },
                     else => {},
                 } else if (kind == 0xB0) switch (m[1]) {
                     0 => r.browse(if (m[2] < 64) @as(i32, m[2]) else @as(i32, m[2]) - 128),
                     9, 41 => {
                         r.tempo[d][@intFromBool(m[1] == 41)] = m[2];
                         r.tempoFader(d);
+                    },
+                    26 => {
+                        r.filter_knob[d] = @intCast(m[2]);
+                        r.filter(d);
                     },
                     else => {},
                 };
@@ -224,6 +235,13 @@ pub const Rane = struct {
             r.caught[d] = true;
         }
         k.setPitch(now);
+    }
+
+    fn filter(r: *Rane, d: u1) void {
+        const v: f32 = @floatFromInt(@as(i32, r.filter_knob[d]) - 64);
+        // The centre detent reads 63 or 64.
+        const x: f32 = if (!r.cfx[d] or @abs(v) <= 1) 0 else if (v < 0) v / 64 else v / 63;
+        r.engine.decks[d].setFilter(x);
     }
 
     fn toggleSync(r: *Rane, d: u1) void {
@@ -322,6 +340,7 @@ pub const Rane = struct {
             r.led(d, 43, 1);
             r.led(d, 71, if (r.stems[d] == .acapella) 127 else 1);
             r.led(d, 73, if (r.stems[d] == .instrumental) 127 else 1);
+            r.led(d, 82, if (r.cfx[d]) 127 else 1);
             for (hot, 0..) |h, slot| r.led(4 + @as(u8, d), 20 + @as(u8, @intCast(slot)), if (h) cue_colours[slot] else 0);
             r.led(4 + @as(u8, d), 63, if (looping) 127 else 1);
         }

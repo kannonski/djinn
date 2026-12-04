@@ -3,6 +3,8 @@
   import { LIB, TREE, deleteTap, listChange, listName, showList, toggleFolder } from '../lib/library.svelte';
   import { JY, jyShow } from '../lib/journey.svelte';
   import type { List, ListKind } from '../lib/protocol';
+  import { ui } from '../lib/ui.svelte';
+  import ViewSeg from './ViewSeg.svelte';
 
   const of = (k: ListKind) => TREE.lists.filter((x) => x.kind === k);
   const folders = $derived([
@@ -74,6 +76,7 @@
 {/snippet}
 
 <aside class="tree">
+  {#if ui.wide}<ViewSeg tree />{/if}
   <div class="ti" class:on={JY.on} role="button" tabindex="0" onclick={() => jyShow(true)} onkeydown={(e) => e.key === 'Enter' && jyShow(true)}><span class="nm">⇢ Journey</span></div>
   <div class="ti" class:on={LIB.list == null && !JY.on} data-l="" role="button" tabindex="0" onclick={() => choose(null)} onkeydown={(e) => e.key === 'Enter' && choose(null)}>
     <span class="nm">♫ Library</span><span class="n">{S()?.library?.total ?? ''}</span>

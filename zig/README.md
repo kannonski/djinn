@@ -212,8 +212,7 @@ Avahi already answer), WASM build.
 
 ## Library
 
-The host lists the audio files under `--library DIR` (default `~/Music`) and
-works out each one's tempo and key in the background, and djinn-styles
+The host lists the audio files under the library folder and works out each one's tempo and key in the background, and djinn-styles
 (below) its styles and sound. The web page shows the list under the two decks
 (its mixer is hidden for now): filter by words (of the file's path under the
 folder, case and accents aside), a Camelot key such as `8a` or a style, sort
@@ -236,6 +235,21 @@ with × twice. Clicking one lists its tracks, numbered in its order, with the
 same filters and sorts; dragging a row onto one adds it, × on a row takes it
 out. A mouse drags at once; a finger holds still a third of a second first.
 They are kept by path in the library's `.djinn/lists.tsv`, rewritten on each change.
+
+The folder is picked in Settings, Library: the one open, the ones opened
+before with their tracks then, `~/Music`, "not connected" for a disk that
+isn't, and "Other folder…" (a folder dialog on the Mac djinn runs on). They
+are kept in `~/.config/djinn/libraries` (`$XDG_CONFIG_HOME/djinn/libraries`),
+the open one first; `~/Music` until one is picked. Picking another is refused
+while a deck plays; djinn then lets everything go (marks saved, the
+controller handed back, its tools stopped), starts again in place on the new
+folder, and the page reloads once it is back, in about a second.
+
+Above the waves, the top line: Live/Plan on a phone (on the Mac, atop the
+tree), tonight's gig (the gig whose name has today's day/month, such as
+"Rex 19/12"), how long tonight's history has run and its tracks, the energy
+of each (1-10, as journey rows show it), the clock, the link to djinn, full
+screen (where the browser has it) and the settings.
 
 Made for hundreds of thousands of tracks (`zig/library.zig`):
 
@@ -290,7 +304,10 @@ the selected row), its picks fanned out on the right, and above them where
 the night goes: Hold, Lift (the energy a notch or two up, the tempo a little),
 Peak (towards the library's most energetic), Ease (down) or Switch (another
 style); then the key (any, or a Camelot neighbour), vocals (any,
-instrumental, vocal) and freshness (any, never in a history, played before).
+instrumental, vocal), freshness (any, never in a history, played before)
+and a style: any, or one picked from the library's (search, the recent ones,
+each family's most common first, with their tracks), only tracks with it
+among theirs as the list's style filter counts them; the picks then show it.
 Clicking a pick goes on from it, the way so far as a trail beside them (click
 back along it); A/B or a drag loads one. Under each deck, the sounds-like row
 gives way to the plan: the tracks picked on the trail after the deck's,
@@ -298,7 +315,15 @@ tapped onto the other deck. The choices and the mode are remembered by the
 browser.
 
 Picks are within 8% of the tempo (half and double time too), never on a deck,
-in tonight's history or already on the trail. Each is scored on what DJs
+in tonight's history or already on the trail. The tempo is where the mix
+happens: the track's end against each pick's start, the median tempo over 8
+beats of the last and first 64 of djinn-beats' beats (each put on the
+track's own octave first, so a stretch counted at half time does not pull it
+off). On the 13,456 tracks of a 14,256-track library with enough beats, 14%
+start and 11% end more than 2% off their one tempo, and 13% end more than 4%
+off where they start (live bands speeding up, mostly); kept in the journal
+(`R id start end`, -1 for too few beats) and filled in at start for tracks
+beaten before. A row that drifts 1% or more shows both, start→end. Each is scored on what DJs
 weigh going from one track to the next, fitted on the real transitions below
 (a conditional logit over the tracks within 8%): how much it sounds like the
 track (7.5 × the sounds-like cosine), its tempo (−14 × how far off), its style
@@ -424,6 +449,9 @@ driver: the controller is class compliant (USB audio, 14 in and 10 out at
   or doubled by the loop buttons), acapella and instrumental stems.
 - Each deck's browse knob moves the library's cursor through the rows the
   page shows; pushing it loads that track onto its deck.
+- CFX (note 82) lights or puts out its deck's filter; while lit, the
+  channel's FILTER knob (CC 26, centre 64) turns it. The host filters the
+  deck before its USB pair, so the Rane's mixer gets it filtered.
 
 ## Analysis
 
@@ -583,9 +611,13 @@ djinn-beats --out-dir DIR track.mp3 …  # DIR/<name>.beats (--out FILE for one 
   grid when 9 beats in 10 lie within 25 ms of a straight line (the
   analysis' 15 ms plus the 10 ms a 20 ms frame can put a beat off), with a
   bar every 3 or 4 beats from where most downbeats fall. Otherwise the beats
-  are kept as found, gaps of whole periods filled, and each downbeat goes to
-  its nearest beat. Either way they are then moved onto the kicks, as the
-  analysis' are. Bars (`downbeats`, indices into `beats`) reach the web app
+  are kept as found less any squeezed in between two a beat apart, gaps of
+  whole periods filled, and the bars follow the downbeats (each on its
+  nearest beat): a bar every 3 or 4 beats, their start moving only when
+  more downbeats say so than two would (a Viterbi over the start), so the
+  half bars Beat This! finds where it slips into double time, a downbeat
+  out of place or none in a break leave the bars alone. Either way the
+  beats are then moved onto the kicks, as the analysis' are. Bars (`downbeats`, indices into `beats`) reach the web app
   with the track; sync lines them up, loops and cues do not use them yet.
 - On the 400 DJ-mix tracks above, against madmom:
   - tempo within 2% on 92% (analysis 93%);

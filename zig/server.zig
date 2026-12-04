@@ -22,9 +22,16 @@
 //!   GET  /api/journey?i=ID[&n=5][&energy=up|keep|down][&tempo=…][&key=mix|up]
 //!                       [&style=stay|drift|jump][&fresh=new|known][&era=up|keep|down]
 //!                       [&from=artist|label][&vocals=vocal|inst][&tone=up|keep|down]
-//!                       [&dance=…][&mood=happy|sad|aggressive|relaxed|party][&not=ID,…]  the tracks
+//!                       [&dance=…][&mood=happy|sad|aggressive|relaxed|party][&style=LABEL][&not=ID,…]  the tracks
 //!                       to go to from ID on that course, the decks' and tonight's
 //!                       aside (Library.journey)
+//!   GET  /api/styles    [[label, tracks], …] the styles a journey can keep to
+//!   GET  /api/tonight   {"first", "last", "energy": [1-10, …]} tonight's history
+//!                       (null, [] before the first track)
+//!   GET  /api/places    {"playing", "places": [{"path", "name", "where", "tracks",
+//!                       "here", "on"}, …]} the library folders known, the open one first
+//!   POST /api/places    {"path"} or {"choose": true}: that folder becomes the
+//!                       library; djinn starts again on it ({"restart"})
 //!   GET  /api/lists     gigs, crates and histories (Lists.json)
 //!   POST /api/lists     {"op": new|rename|delete|add|remove, "list", "kind", "name", "track"}
 //!   GET  /*             the web app, embedded at build time
@@ -38,6 +45,7 @@ const streamload = @import("streamload.zig");
 const beatcache = @import("beatcache.zig");
 const sectioncache = @import("sectioncache.zig");
 const Library = @import("library.zig").Library;
+const places = @import("places.zig");
 const lib_none = @import("library.zig").none;
 const Lists = @import("lists.zig").Lists;
 const web_files = @import("web").files;
@@ -95,6 +103,14 @@ pub const Server = struct {
     secs: [2]Secs = @splat(.{}),
     /// djinn-sections is running.
     finding: std.atomic.Value(bool) = .init(false),
+    /// The library folders known (places.zig), and the one opened even if
+    /// it could not be.
+    places_file: ?[]const u8 = null,
+    library_root: ?[]const u8 = null,
+    home: ?[]const u8 = null,
+    port: u16 = 0,
+    /// Another library was picked: `serve` returns for djinn to start again.
+    restart: std.atomic.Value(bool) = .init(false),
 
     const Secs = struct {
         /// The track looked at; 0 for none.
@@ -162,7 +178,8 @@ pub const Server = struct {
         s.gpa.free(s.index_html);
     }
 
-    /// Accepts connections until canceled; each runs as its own task.
+    /// Accepts connections until canceled or `restart`; each runs as its
+    /// own task.
     pub fn serve(s: *Server, address: Io.net.IpAddress) !void {
         if (s.stems) |*c| {
             s.stream = .init(s.gpa, s.io, s.engine, c, c.tool);
@@ -178,6 +195,7 @@ pub const Server = struct {
                 error.ConnectionAborted, error.ProtocolFailure => continue,
                 else => return err,
             };
+            if (s.restart.load(.acquire)) return stream.close(s.io);
             s.tasks.concurrent(s.io, connection, .{ s, stream }) catch {
                 log.warn("no thread for a new connection", .{});
                 stream.close(s.io);
@@ -217,6 +235,10 @@ pub const Server = struct {
         if (get and eql(path, "/api/library/alike")) return s.libraryAlike(req, target[path.len..]);
         if (get and eql(path, "/api/library/peek")) return s.libraryPeek(req, target[path.len..]);
         if (get and eql(path, "/api/journey")) return s.journey(req, target[path.len..]);
+        if (get and eql(path, "/api/styles")) return s.styles(req);
+        if (get and eql(path, "/api/tonight")) return s.tonight(req);
+        if (get and eql(path, "/api/places")) return s.placesGet(req);
+        if (post and eql(path, "/api/places")) return s.placesPick(req);
         if (get and eql(path, "/api/lists")) return s.listsGet(req);
         if (post and eql(path, "/api/lists")) return s.listsChange(req);
         if (get and std.mem.startsWith(u8, path, "/track/")) return s.track(req, deckOf(path["/track/".len..]) orelse return badDeck(req));
@@ -1044,6 +1066,13 @@ pub const Server = struct {
         inline for (.{ "go", "key", "vocals", "fresh" }) |name| if (queryParam(query, name)) |v| {
             @field(course, name) = std.meta.stringToEnum(@TypeOf(@field(course, name)), v) orelse return text(req, .bad_request, name ++ "?");
         };
+        if (queryParam(query, "style")) |raw| if (raw.len > 0) {
+            var buf: [256]u8 = undefined;
+            if (raw.len > buf.len) return text(req, .bad_request, "style?");
+            @memcpy(buf[0..raw.len], raw);
+            // A style no track has: no picks rather than any style.
+            course.style = lib.styleId(std.Uri.percentDecodeInPlace(buf[0..raw.len])) orelse return respondJson(req, "{\"root\":null,\"picks\":[]}");
+        };
         var played: std.ArrayList(u32) = .empty;
         defer played.deinit(s.gpa);
         var not: std.ArrayList(u32) = .empty;
@@ -1054,7 +1083,7 @@ pub const Server = struct {
         }
         if (s.lists) |ls| {
             const now = Io.Clock.real.now(s.io);
-            try ls.tonight(@intCast(@divFloor(now.nanoseconds, std.time.ns_per_s)), s.gpa, &not);
+            _ = try ls.tonight(@intCast(@divFloor(now.nanoseconds, std.time.ns_per_s)), s.gpa, &not);
             if (course.fresh != .any) try ls.everPlayed(s.gpa, &played);
         }
         course.played = played.items;
@@ -1065,6 +1094,125 @@ pub const Server = struct {
         var out: Io.Writer.Allocating = .init(s.gpa);
         defer out.deinit();
         try lib.journey(&out.writer, i, course, not.items, std.math.clamp(n, 1, 12));
+        try respondJson(req, out.written());
+    }
+
+    fn placesGet(s: *Server, req: *Request) !void {
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const list = try s.knownPlaces(a);
+        var out: Io.Writer.Allocating = .init(a);
+        var js: std.json.Stringify = .{ .writer = &out.writer };
+        try js.beginObject();
+        try js.objectField("playing");
+        try js.write(s.anyPlaying());
+        try js.objectField("places");
+        try js.beginArray();
+        for (list, 0..) |x, j| {
+            const dir = std.fs.path.dirname(x.path) orelse "";
+            const where = if (std.mem.startsWith(u8, dir, "/Volumes/"))
+                dir["/Volumes/".len..]
+            else if (s.home) |h| (if (std.mem.startsWith(u8, dir, h) and (dir.len == h.len or dir[h.len] == '/')) try std.fmt.allocPrint(a, "~{s}", .{dir[h.len..]}) else dir) else dir;
+            const here = if (Io.Dir.cwd().access(s.io, x.path, .{})) true else |_| false;
+            try js.write(.{
+                .path = x.path,
+                .name = std.fs.path.basename(x.path),
+                .where = where,
+                .tracks = x.tracks,
+                .here = here,
+                .on = j == 0 and s.library_root != null,
+            });
+        }
+        try js.endArray();
+        try js.endObject();
+        try respondJson(req, out.written());
+    }
+
+    /// The library open first, the ones opened before, ~/Music, then the
+    /// libraries on the disks connected.
+    fn knownPlaces(s: *Server, a: Allocator) ![]places.Place {
+        const kept = if (s.places_file) |f| places.load(a, s.io, f) catch &.{} else &.{};
+        var list: std.ArrayList(places.Place) = .empty;
+        if (s.library_root) |r| try list.append(a, .{ .path = r, .tracks = if (s.library) |l| l.total.load(.monotonic) else null });
+        const music: []const u8 = if (s.home) |h| try std.fs.path.join(a, &.{ h, "Music" }) else "";
+        var also: std.ArrayList(places.Place) = .empty;
+        try also.append(a, .{ .path = music });
+        try places.onDisks(a, s.io, &also);
+        for ([_][]const places.Place{ kept, also.items }) |part| for (part) |x| {
+            if (x.path.len == 0) continue;
+            for (list.items) |y| {
+                if (eql(x.path, y.path)) break;
+            } else try list.append(a, x);
+        };
+        return list.items;
+    }
+
+    fn anyPlaying(s: *Server) bool {
+        for (&s.engine.decks) |*d| if (d.playing.load(.monotonic)) return true;
+        return false;
+    }
+
+    /// {"path"} or {"choose": true} (a folder dialog on this Mac): that
+    /// folder becomes the library, djinn starting again on it.
+    fn placesPick(s: *Server, req: *Request) !void {
+        const config = s.places_file orelse return text(req, .not_found, "no config folder");
+        var buf: [1024]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        var body_buf: [std.fs.max_path_bytes + 64]u8 = undefined;
+        var body: Io.Writer = .fixed(&body_buf);
+        _ = r.streamRemaining(&body) catch return text(req, .payload_too_large, "body too large");
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const c = std.json.parseFromSliceLeaky(struct { path: ?[]const u8 = null, choose: bool = false }, a, body.buffered(), .{ .ignore_unknown_fields = true }) catch return text(req, .bad_request, "bad pick");
+        if (s.anyPlaying()) return text(req, .conflict, "a deck is playing: stop it to switch");
+        var chosen = c.path orelse "";
+        if (c.choose) {
+            const res = std.process.run(a, s.io, .{ .argv = &.{ "osascript", "-e", "POSIX path of (choose folder with prompt \"djinn library\" default location (path to music folder))" } }) catch |err| return text(req, .internal_server_error, @errorName(err));
+            if (!res.term.success()) return respondJson(req, "{\"restart\":false}");
+            chosen = std.mem.trim(u8, res.stdout, " \r\n");
+        }
+        while (chosen.len > 1 and chosen[chosen.len - 1] == '/') chosen = chosen[0 .. chosen.len - 1];
+        if (!std.fs.path.isAbsolute(chosen)) return text(req, .bad_request, "path?");
+        var dir = Io.Dir.cwd().openDir(s.io, chosen, .{}) catch return text(req, .not_found, "no such folder");
+        dir.close(s.io);
+        if (s.library_root) |x| if (eql(x, chosen)) return respondJson(req, "{\"restart\":false}");
+        const list = try s.knownPlaces(a);
+        var first: places.Place = .{ .path = chosen };
+        for (list) |x| if (eql(x.path, chosen)) {
+            first.tracks = x.tracks;
+        };
+        places.save(s.io, config, first, list) catch |err| return text(req, .internal_server_error, @errorName(err));
+        log.info("library → {s}: starting again", .{chosen});
+        s.restart.store(true, .release);
+        try respondJson(req, "{\"restart\":true}");
+        // Wakes `serve` from its accept.
+        const self: Io.net.IpAddress = .{ .ip4 = .loopback(s.port) };
+        if (self.connect(s.io, .{ .mode = .stream })) |x| x.close(s.io) else |_| {}
+    }
+
+    fn styles(s: *Server, req: *Request) !void {
+        const lib = s.library orelse return text(req, .not_found, "no library");
+        var out: Io.Writer.Allocating = .init(s.gpa);
+        defer out.deinit();
+        try lib.styleCounts(&out.writer);
+        try respondJson(req, out.written());
+    }
+
+    fn tonight(s: *Server, req: *Request) !void {
+        const lib = s.library orelse return text(req, .not_found, "no library");
+        const ls = s.lists orelse return respondJson(req, "{\"first\":null,\"last\":null,\"energy\":[]}");
+        var ids: std.ArrayList(u32) = .empty;
+        defer ids.deinit(s.gpa);
+        const now = Io.Clock.real.now(s.io);
+        const span = try ls.tonight(@intCast(@divFloor(now.nanoseconds, std.time.ns_per_s)), s.gpa, &ids);
+        var out: Io.Writer.Allocating = .init(s.gpa);
+        defer out.deinit();
+        const w = &out.writer;
+        if (span) |x| try w.print("{{\"first\":{d},\"last\":{d},\"energy\":", .{ x[0], x[1] }) else try w.writeAll("{\"first\":null,\"last\":null,\"energy\":");
+        try lib.energies(w, ids.items);
+        try w.writeByte('}');
         try respondJson(req, out.written());
     }
 

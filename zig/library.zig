@@ -137,6 +137,8 @@ pub const Library = struct {
         /// The hash of its audio as the decks find it (marks.trackId), which
         /// names its files ahead; 0 until `Flag.beaten`, or if not found.
         audio: u64 = 0,
+        /// The tempo it starts and ends at (`endTempos`); 0: unknown.
+        ends: [2]f32 = .{ 0, 0 },
     };
 
     /// djinn-moods' columns, in order.
@@ -541,6 +543,14 @@ pub const Library = struct {
         l.mark(id, Flag.beaten, &l.beaten);
     }
 
+    fn setEnds(l: *Library, id: u32, ends: [2]f32) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return;
+        l.tracks.items(.ends)[id] = ends;
+        _ = l.gen.fetchAdd(1, .release);
+    }
+
     /// The hash of track `id`'s audio as the decks find it, once its beats
     /// are found ahead; 0 before.
     pub fn audio(l: *Library, id: u32) u64 {
@@ -782,6 +792,13 @@ pub const Library = struct {
                     // Kept before the hash was: found again, for it.
                     const hex = f.next() orelse continue;
                     l.setBeaten(id, bpm, std.fmt.parseInt(u64, hex, 16) catch 0);
+                },
+                'R' => {
+                    var f = std.mem.splitScalar(u8, rest, '\t');
+                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
+                    const a = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
+                    const b = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
+                    l.setEnds(id, .{ a, b });
                 },
                 'C' => {
                     var f = std.mem.splitScalar(u8, rest, '\t');
@@ -1263,7 +1280,10 @@ pub const Library = struct {
     /// only while no deck plays: what a deck would otherwise find as the track
     /// loads, kept where it looks.
     fn prepareWorker(l: *Library, tools: Tools) Io.Cancelable!void {
-        if (tools.beats) |p| try l.prepare(.beats, p, null, 1);
+        if (tools.beats) |p| {
+            try l.fillEnds(p);
+            try l.prepare(.beats, p, null, 1);
+        }
         l.unclaim(Flag.claimed_prep);
         // Two djinn-sections side by side, each finding sections while the
         // other splits, are a tenth faster than one; more are not. 2.5 GB
@@ -1367,10 +1387,16 @@ pub const Library = struct {
     fn prepared(l: *Library, which: Ahead, dir: Io.Dir, id: u32, hex: ?[]const u8, stems: bool) void {
         switch (which) {
             .beats => {
-                const bpm = if (hex) |h| l.beatsBpm(dir, h) else 0;
+                const b: Beaten = if (hex) |h| l.beatsOf(dir, h) else .{};
                 const audio_id = if (hex) |h| std.fmt.parseInt(u64, h, 16) catch 0 else 0;
-                l.setBeaten(id, bpm, audio_id);
-                l.appendFmt("B\t{d}\t{d:.2}\t{s}\n", .{ id, bpm, hex orelse "-" });
+                l.setBeaten(id, b.bpm, audio_id);
+                l.appendFmt("B\t{d}\t{d:.2}\t{s}\n", .{ id, b.bpm, hex orelse "-" });
+                if (hex != null) {
+                    // -1: none to be found, so not looked for again.
+                    const ends: [2]f32 = if (b.ends[0] > 0) b.ends else .{ -1, -1 };
+                    l.setEnds(id, ends);
+                    l.appendFmt("R\t{d}\t{d:.2}\t{d:.2}\n", .{ id, ends[0], ends[1] });
+                }
             },
             .sections => {
                 l.setSectioned(id, hex == null or stems);
@@ -1379,18 +1405,47 @@ pub const Library = struct {
         }
     }
 
+    const Beaten = struct { bpm: f32 = 0, ends: [2]f32 = .{ 0, 0 } };
+
     /// The bpm a deck takes from djinn-beats' beats in `dir`/`hex`.beats (0:
-    /// none).
-    fn beatsBpm(l: *Library, dir: Io.Dir, hex: []const u8) f32 {
+    /// none), and the tempo they start and end at.
+    fn beatsOf(l: *Library, dir: Io.Dir, hex: []const u8) Beaten {
         var buf: [64]u8 = undefined;
-        const file = std.fmt.bufPrint(&buf, "{s}.beats", .{hex}) catch return 0;
-        const n = (djinn.netbeats.read(l.gpa, l.io, dir, file) catch return 0) orelse return 0;
+        const file = std.fmt.bufPrint(&buf, "{s}.beats", .{hex}) catch return .{};
+        const n = (djinn.netbeats.read(l.gpa, l.io, dir, file) catch return .{}) orelse return .{};
         defer n.deinit(l.gpa);
-        if (n.beats.len == 0) return 0;
+        if (n.beats.len == 0) return .{};
         var a = djinn.track.unanalysed(44100, @floatCast(n.beats[n.beats.len - 1] + 1));
         defer a.deinit(l.gpa);
-        a.useBeats(l.gpa, n) catch return 0;
-        return a.bpm;
+        a.useBeats(l.gpa, n) catch return .{};
+        return .{ .bpm = a.bpm, .ends = endTempos(n.beats, a.bpm) };
+    }
+
+    /// The tempo each track found ahead before `endTempos` was starts and
+    /// ends at, from its beats.
+    fn fillEnds(l: *Library, p: Prep) Io.Cancelable!void {
+        const io = l.io;
+        var dir = Io.Dir.cwd().openDir(io, p.dir, .{}) catch return;
+        defer dir.close(io);
+        var filled: usize = 0;
+        var id: u32 = 0;
+        while (true) : (id += 1) {
+            const audio_id: ?u64 = blk: {
+                l.lock.lockSharedUncancelable(io);
+                defer l.lock.unlockShared(io);
+                if (id >= l.paths.items.len) return if (filled > 0) log.info("start and end tempo of {d} tracks", .{filled});
+                const t = l.tracks.slice();
+                if (l.flagsOf(id) & Flag.beaten == 0 or t.items(.ends)[id][0] != 0 or t.items(.audio)[id] == 0) break :blk null;
+                break :blk t.items(.audio)[id];
+            };
+            var buf: [32]u8 = undefined;
+            const b = l.beatsOf(dir, std.fmt.bufPrint(&buf, "{x:0>16}", .{audio_id orelse continue}) catch continue);
+            const ends: [2]f32 = if (b.ends[0] > 0) b.ends else .{ -1, -1 };
+            l.setEnds(id, ends);
+            l.appendFmt("R\t{d}\t{d:.2}\t{d:.2}\n", .{ id, ends[0], ends[1] });
+            filled += 1;
+            if (filled % 256 == 0) try io.checkCancel();
+        }
     }
 
     /// `felt`: the run also gives moods (--moods), kept for the tracks set.
@@ -2011,6 +2066,8 @@ pub const Library = struct {
         key: KeyMove = .any,
         vocals: Vocals = .any,
         fresh: Fresh = .any,
+        /// Only tracks with this style among theirs (`styleId`).
+        style: u16 = no_style,
         /// Tracks played (in a history) before: for `fresh`.
         played: []const u32 = &.{},
     };
@@ -2052,7 +2109,8 @@ pub const Library = struct {
     /// it. JSON {"root": row, "picks": [row, …]}; a row is [id, name, bpm,
     /// camelot, energy 1-10 (0: unknown), style, title, artist, year (0:
     /// unknown), label, vocals (null: unknown), "dark"/"bright"/"", its mood
-    /// or ""].
+    /// or "", the tempo it starts and ends at (null: unknown)]. Tempi are
+    /// compared from where `ref` ends to where each starts.
     pub fn journey(l: *Library, w: *Io.Writer, ref: u32, course: Course, not: []const u32, n: usize) !void {
         const io = l.io;
         const gpa = l.gpa;
@@ -2088,7 +2146,8 @@ pub const Library = struct {
         const near: ?Near = if (likeable) Near.init(l, ref) else null;
 
         const sc: Scorer = .{ .t = t, .jc = jc, .course = course, .aim = aimOf(course.go), .ref = ref, .played = &played };
-        const rbpm = t.items(.bpm)[ref];
+        // Mixed out where it ends, the next one in where it starts.
+        const rbpm = tempoAt(t, ref, 1);
         const kept = try gpa.alloc(Cand, if (near != null or !likeable) @min(keep, count) else count);
         defer gpa.free(kept);
         var best: Best = .{ .items = kept };
@@ -2098,9 +2157,9 @@ pub const Library = struct {
             if (id == ref or skip.isSet(id)) continue;
             const f = l.flagsOf(id);
             if (f & (Flag.analysed | Flag.hidden) != Flag.analysed) continue;
-            const b = t.items(.bpm)[id];
-            if (b <= 0) continue;
-            const off = bpmOff(b, rbpm);
+            if (t.items(.bpm)[id] <= 0) continue;
+            if (course.style != no_style and !hasStyle(t.items(.styles)[id], t.items(.scores)[id], course.style)) continue;
+            const off = bpmOff(tempoAt(t, id, 0), rbpm);
             if (@abs(off) > 0.08) continue;
             const embedded = f & Flag.embedded != 0 and id < map_n;
             const sim: f32 = if (!embedded) 0 else if (near) |*nr| nr.of(l, id) orelse lk.of(l, id) else lk.of(l, id);
@@ -2108,7 +2167,7 @@ pub const Library = struct {
         };
         for (best.items[0..best.n]) |*c| {
             const sim: f32 = if (c.embedded) lk.of(l, c.id) else 0;
-            c.score = sc.score(c.id, bpmOff(t.items(.bpm)[c.id], rbpm), sim, true);
+            c.score = sc.score(c.id, bpmOff(tempoAt(t, c.id, 0), rbpm), sim, true);
         }
         const ranked = best.sorted();
         const picks = try gpa.alloc(Cand, @min(n, ranked.len));
@@ -2123,6 +2182,65 @@ pub const Library = struct {
             try l.journeyRow(w, t, jc, c.id);
         }
         try w.writeAll("]}");
+    }
+
+    /// The style labelled `label` ("Family---Style"), if a track has had it.
+    pub fn styleId(l: *Library, label: []const u8) ?u16 {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        return l.label_ids.get(label);
+    }
+
+    /// JSON [[label, tracks], …], the most tracks first: the styles the
+    /// shown tracks have among theirs, as `Course.style` counts them.
+    pub fn styleCounts(l: *Library, w: *Io.Writer) !void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        const t = l.tracks.slice();
+        const n = try l.gpa.alloc(u32, l.labels.items.len);
+        defer l.gpa.free(n);
+        @memset(n, 0);
+        for (0..l.paths.items.len) |i| {
+            const id: u32 = @intCast(i);
+            if (l.flagsOf(id) & (Flag.analysed | Flag.hidden) != Flag.analysed) continue;
+            for (t.items(.styles)[id], t.items(.scores)[id]) |s, k| {
+                if (s != no_style and k >= min_score and s < n.len) n[s] += 1;
+            }
+        }
+        const ids = try l.gpa.alloc(u16, n.len);
+        defer l.gpa.free(ids);
+        for (ids, 0..) |*x, j| x.* = @intCast(j);
+        std.mem.sort(u16, ids, n, struct {
+            fn more(c: []const u32, a: u16, b: u16) bool {
+                return c[a] > c[b];
+            }
+        }.more);
+        var js: std.json.Stringify = .{ .writer = w };
+        try js.beginArray();
+        for (ids) |s| {
+            if (n[s] == 0) break;
+            try js.beginArray();
+            try js.write(l.labels.items[s]);
+            try js.write(n[s]);
+            try js.endArray();
+        }
+        try js.endArray();
+    }
+
+    /// JSON [level, …]: each track's energy 1-10 as journey rows show it
+    /// (0: unknown).
+    pub fn energies(l: *Library, w: *Io.Writer, ids: []const u32) !void {
+        l.emb_lock.lockUncancelable(l.io);
+        defer l.emb_lock.unlock(l.io);
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        const t = l.tracks.slice();
+        const jc = try l.journeyCache(t, false);
+        const index = jc.index.items;
+        var js: std.json.Stringify = .{ .writer = w };
+        try js.beginArray();
+        for (ids) |id| try js.write(if (id < index.len) level(index, index[id]) else 0);
+        try js.endArray();
     }
 
     /// How many candidates the sounds keep for the full cosine: the same
@@ -2478,6 +2596,7 @@ pub const Library = struct {
             mood = @tagName(f);
         };
         try js.write(mood);
+        for (t.items(.ends)[id]) |e| if (e > 0) try js.print("{d:.1}", .{e}) else try js.write(null);
         try js.endArray();
     }
 
@@ -2559,6 +2678,43 @@ pub const Library = struct {
         }
     }
 };
+
+/// The tempo of the first and of the last 64 of `beats` (seconds), each
+/// the median of the tempo over 8 beats put on `bpm`'s octave (or 3:2);
+/// none with under 160 beats. One track in seven starts more than 2% off
+/// its one tempo (README, Journey).
+pub fn endTempos(beats: []const f64, bpm: f32) [2]f32 {
+    const span = 8;
+    const n = 64;
+    if (beats.len < 160 or bpm <= 0) return .{ 0, 0 };
+    var out: [2]f32 = undefined;
+    for (&out, [_]usize{ 0, beats.len - span - n }) |*o, from| {
+        var loc: [n]f32 = undefined;
+        // Each on the octave first: a stretch counted at half time would
+        // otherwise pull the median off.
+        for (&loc, from..) |*x, k| x.* = onOctave(@floatCast(60 * span / @max(beats[k + span] - beats[k], 1e-3)), bpm);
+        std.mem.sort(f32, &loc, {}, std.sort.asc(f32));
+        o.* = (loc[n / 2 - 1] + loc[n / 2]) / 2;
+    }
+    return out;
+}
+
+/// `x` doubled, halved or at 3:2 when that brings it within 8% of `ref`.
+fn onOctave(x: f32, ref: f32) f32 {
+    var best = x;
+    for ([_]f32{ 2, 0.5, 1.5, 2.0 / 3.0 }) |k| {
+        const o = @abs(x * k / ref - 1);
+        if (o < 0.08 and o < @abs(best / ref - 1)) best = x * k;
+    }
+    return best;
+}
+
+/// The tempo track `id` is mixed in at (`at` 0) or out at (1): where its
+/// beats start or end, else its one tempo.
+fn tempoAt(t: Library.TrackSlice, id: u32, at: u1) f32 {
+    const e = t.items(.ends)[id][at];
+    return if (e > 0) e else t.items(.bpm)[id];
+}
 
 /// Off by this share, counting half and double time.
 pub fn bpmOff(bpm: f32, ref: f32) f32 {
@@ -2918,6 +3074,9 @@ test "what is learnt survives a restart" {
     try testing.expectEqual(@as(f32, 120), l.tracks.items(.bpm)[1]);
     try testing.expectEqual(@as(u64, 0xab), l.audio(1));
     try testing.expectEqual(@as(u64, 0), l.audio(0));
+    // Too few beats to say where it starts and ends: not looked for again.
+    try testing.expectEqual([2]f32{ -1, -1 }, l.tracks.items(.ends)[1]);
+    try testing.expectEqual([2]f32{ 0, 0 }, l.tracks.items(.ends)[0]);
     try testing.expectEqual(@as(u32, 2), l.beaten.load(.monotonic));
     try testing.expectEqual(@as(u32, 2), l.sectioned.load(.monotonic));
     try testing.expect(l.flagsOf(1) & Library.Flag.stemmed != 0);
@@ -2929,6 +3088,26 @@ test "what is learnt survives a restart" {
     try testing.expectEqual(@as(f64, 1), l.stats.?.count);
     try l.mapEmbeddings();
     try testing.expectEqualSlices(u8, &e, std.mem.sliceAsBytes(l.embedding(1)));
+}
+
+test "the tempo a track starts and ends at, on its own tempo's octave" {
+    // 400 beats speeding up evenly from 120 to 126 BPM, the first 70
+    // counted at half time.
+    var beats: [400]f64 = undefined;
+    var at: f64 = 0;
+    for (&beats, 0..) |*x, k| {
+        x.* = at;
+        at += 60 / (120 + 6 * @as(f64, @floatFromInt(k)) / 399);
+    }
+    var half: [365]f64 = undefined;
+    for (half[0..35], 0..) |*x, k| x.* = beats[2 * k];
+    @memcpy(half[35..], beats[70..]);
+    const e = endTempos(&beats, 123);
+    try testing.expectApproxEqAbs(@as(f32, 120.7), e[0], 0.2);
+    try testing.expectApproxEqAbs(@as(f32, 125.3), e[1], 0.2);
+    const h = endTempos(&half, 123);
+    try testing.expectApproxEqAbs(@as(f32, 120.7), h[0], 0.5);
+    try testing.expectEqual([2]f32{ 0, 0 }, endTempos(beats[0..100], 123));
 }
 
 test "the best kept: by score, ties to the lower id" {

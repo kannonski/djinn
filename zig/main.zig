@@ -8,6 +8,7 @@ const Server = @import("server.zig").Server;
 const Rane = @import("rane.zig").Rane;
 const Library = @import("library.zig").Library;
 const Lists = @import("lists.zig").Lists;
+const places = @import("places.zig");
 const Io = std.Io;
 
 const usage =
@@ -32,12 +33,13 @@ const usage =
     \\  --rane           controller mode: a Rane ONE MKII plays the decks, each on
     \\                   its own outputs (1-2, 3-4) for its mixer; the output
     \\                   defaults to it, 128-frame periods
-    \\  --library DIR    the audio files to pick from (default ~/Music); what
-    \\                   djinn learns of them is kept in DIR/.djinn, and goes
-    \\                   where the folder goes. While no deck plays, each track's
-    \\                   beats and sections are found ahead, as a deck would
     \\  --keep-stems     ahead, also keep each track's stems in the stems folder
     \\                   (about 150 MB a track; the oldest go past 20 GB)
+    \\
+    \\The library is the folder picked in Settings (kept in
+    \\~/.config/djinn/libraries), ~/Music until one is. What djinn learns of its
+    \\tracks is kept in its .djinn folder and goes where the folder goes. While
+    \\no deck plays, each track's beats and sections are found ahead.
     \\
 ;
 
@@ -54,6 +56,16 @@ pub fn main(init: std.process.Init) !void {
 
 /// `bundled`: the tools are in this binary (bundle.zig).
 pub fn run(init: std.process.Init, bundled: bool) !void {
+    if (!try play(init, bundled)) return;
+    // Another library was picked: everything let go, start again on it.
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const argv = try init.arena.allocator().dupe([]const u8, args);
+    argv[0] = try std.process.executablePathAlloc(init.io, init.arena.allocator());
+    return std.process.replace(init.io, .{ .argv = argv });
+}
+
+/// Plays and serves; true when it stopped for another library.
+fn play(init: std.process.Init, bundled: bool) !bool {
     const io = init.io;
     // Threads blocked for good (library workers, stems, connections) count
     // against the pool's limit of a thread per core, past which `io.async`
@@ -86,7 +98,12 @@ pub fn run(init: std.process.Init, bundled: bool) !void {
     var beats_set = false;
     var rane = false;
     var keep_stems = false;
-    var library_path: ?[]const u8 = if (init.environ_map.get("HOME")) |h| try std.fs.path.join(init.arena.allocator(), &.{ h, "Music" }) else null;
+    const places_file = try places.file(arena, init.environ_map);
+    const known = if (places_file) |f| places.load(arena, io, f) catch |err| blk: {
+        std.log.warn("{s}: {t}", .{ f, err });
+        break :blk &.{};
+    } else &.{};
+    const library_path: ?[]const u8 = if (known.len > 0) known[0].path else if (home) |h| try std.fs.path.join(arena, &.{ h, "Music" }) else null;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -94,15 +111,13 @@ pub fn run(init: std.process.Init, bundled: bool) !void {
             rane = true;
         } else if (eql(a, "--keep-stems")) {
             keep_stems = true;
-        } else if (eql(a, "--library")) {
-            library_path = try value(args, &i);
         } else if (eql(a, "--list-devices")) {
             const r = output.list({}, printDevice);
             if (r != 0) {
                 std.log.err("audio output: {s}", .{output.errorText(r)});
                 return error.AudioOutput;
             }
-            return;
+            return false;
         } else if (eql(a, "--exclusive")) {
             cfg.exclusive = 1;
         } else if (eql(a, "--verbose")) {
@@ -166,6 +181,10 @@ pub fn run(init: std.process.Init, bundled: bool) !void {
 
     var server = try Server.init(gpa, io, &engine, out, marks_path, stems, beats, sections);
     defer server.deinit();
+    server.places_file = places_file;
+    server.library_root = library_path;
+    server.home = home;
+    server.port = port;
 
     var library: ?*Library = null;
     defer if (library) |l| l.deinit();
@@ -211,6 +230,7 @@ pub fn run(init: std.process.Init, bundled: bool) !void {
     if (rane) server.controller = @import("rane.zig").name;
     std.log.info("control plane: {s}", .{server.address});
     try server.serve(try .parse("0.0.0.0", port));
+    return server.restart.load(.acquire);
 }
 
 
@@ -282,6 +302,7 @@ fn usageError() error{Usage} {
 test {
     _ = @import("server.zig");
     _ = @import("library.zig");
+    _ = @import("places.zig");
     _ = @import("lists.zig");
     _ = @import("tags.zig");
 }

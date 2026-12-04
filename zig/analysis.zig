@@ -235,33 +235,47 @@ fn dropExtras(gpa: Allocator, b: []const f64, period: f64) ![]f64 {
     return out.toOwnedSlice(gpa);
 }
 
-/// `near` (beat indices) less one of each two a beat apart: the one further
-/// from the usual spacing after the last kept.
-fn undouble(gpa: Allocator, near: []const u32) ![]u32 {
-    var counts: [17]usize = @splat(0);
-    for (near[1..], near[0 .. near.len - 1]) |x, y| {
-        if (x - y > 1 and x - y < counts.len) counts[x - y] += 1;
+/// A bar every `bar` beats, starting where most of `near` (the beats
+/// downbeats fell on) say; where the beats drift, the start moves when more
+/// of them say so than it costs, a bar of another length then between.
+/// Downbeats in half bars, out of place, or missing in a break move nothing.
+fn phased(gpa: Allocator, n: usize, near: []const u32, bar: u32) ![]u32 {
+    // A move costs as much as two downbeats; one off the bar's start counts
+    // a little against it (Viterbi over the start; 32 worst T7 tracks, README).
+    const move: f32 = 2;
+    const off: f32 = 0.3;
+    const back = try gpa.alloc(u8, n * bar);
+    defer gpa.free(back);
+    var score: [4]f32 = @splat(0);
+    var next = near;
+    for (0..n) |i| {
+        const vote = next.len > 0 and next[0] == i;
+        if (vote) next = next[1..];
+        var best: u8 = 0;
+        for (1..bar) |p| {
+            if (score[p] > score[best]) best = @intCast(p);
+        }
+        const top = score[best];
+        for (0..bar) |p| {
+            const stay = score[p] >= top - move;
+            back[i * bar + p] = if (stay) @intCast(p) else best;
+            score[p] = if (stay) score[p] else top - move;
+            if (vote) score[p] += if (i % bar == p) 1 else -off;
+        }
     }
-    var usual: usize = 4;
-    for (counts, 0..) |c, k| {
-        if (c > counts[usual]) usual = k;
+    var p: u8 = 0;
+    for (1..bar) |q| {
+        if (score[q] > score[p]) p = @intCast(q);
     }
     var out: std.ArrayList(u32) = .empty;
     errdefer out.deinit(gpa);
-    try out.append(gpa, near[0]);
-    var i: usize = 1;
-    while (i < near.len) {
-        const k = near[i];
-        if (i + 1 < near.len and near[i + 1] - k == 1) {
-            const last: i64 = out.items[out.items.len - 1];
-            const off = @abs(@as(i64, k) - last - @as(i64, @intCast(usual)));
-            try out.append(gpa, if (off <= @abs(@as(i64, k) + 1 - last - @as(i64, @intCast(usual)))) k else k + 1);
-            i += 2;
-        } else {
-            try out.append(gpa, k);
-            i += 1;
-        }
+    var i = n;
+    while (i > 0) {
+        i -= 1;
+        if (i % bar == p) try out.append(gpa, @intCast(i));
+        p = back[i * bar + p];
     }
+    std.mem.reverse(u32, out.items);
     return out.toOwnedSlice(gpa);
 }
 
@@ -278,9 +292,9 @@ fn meter(near: []const u32) u32 {
     return if (three > four) 3 else 4;
 }
 
-/// The beat nearest each downbeat, one of two a beat apart dropped; with a
-/// steady grid, instead every 3rd or 4th beat from the index most of them
-/// fall on.
+/// Every 3rd or 4th beat from where the downbeats, each on its nearest
+/// beat, mostly fall: over the whole track with a steady grid, else
+/// following them (`phased`).
 fn downbeatIndices(gpa: Allocator, beats: []const f32, downbeats: []const f64, steady: bool) ![]u32 {
     var near: std.ArrayList(u32) = .empty;
     errdefer near.deinit(gpa);
@@ -297,8 +311,8 @@ fn downbeatIndices(gpa: Allocator, beats: []const f32, downbeats: []const f64, s
     }
     if (near.items.len < 2) return near.toOwnedSlice(gpa);
     defer near.deinit(gpa);
-    if (!steady) return undouble(gpa, near.items);
     const bar = meter(near.items);
+    if (!steady) return phased(gpa, beats.len, near.items, bar);
     var phase: [4]usize = @splat(0);
     for (near.items) |x| phase[x % bar] += 1;
     var first: u32 = 0;
@@ -1102,6 +1116,34 @@ test "drifting beats with downbeats doubled in places and a beat squeezed in: ba
     try testing.expectEqual(400, a.beats.len);
     try testing.expectEqual(100, a.downbeats.len);
     for (a.downbeats, 0..) |k, i| try testing.expectEqual(4 * i, k);
+}
+
+test "drifting beats, downbeats in half bars for a while and a bar of 2 halfway: bars of 4 around it" {
+    const gpa = testing.allocator;
+    var beats: std.ArrayList(f64) = .empty;
+    defer beats.deinit(gpa);
+    var downs: std.ArrayList(f64) = .empty;
+    defer downs.deinit(gpa);
+    var t: f64 = 0.1;
+    for (0..400) |k| {
+        const p = 60.0 / (123.0 + 3.0 * @sin(@as(f64, @floatFromInt(k)) / 40));
+        try beats.append(gpa, t);
+        // From beat 198 the bars start 2 beats later; before, half bars for 40 beats.
+        const at = if (k < 198) k else k + 2;
+        if (at % 4 == 0 or (k >= 100 and k < 140 and k % 2 == 0)) try downs.append(gpa, t);
+        t += p;
+    }
+    var a: Analysis = .{ .sample_rate = 44100, .duration_secs = @floatCast(t), .bpm = 0, .beat_offset_secs = 0, .steady = false, .beats = &.{}, .key = undefined, .loudness_dbfs = 0, .peak_dbfs = 0, .waveform = &.{} };
+    defer a.deinit(gpa);
+    try a.useBeats(gpa, .{ .beats = beats.items, .downbeats = downs.items });
+    try testing.expect(!a.steady);
+    var short: usize = 0;
+    for (a.downbeats[1..], a.downbeats[0 .. a.downbeats.len - 1]) |x, y| {
+        if (x - y != 4) short += 1;
+    }
+    try testing.expectEqual(1, short);
+    try testing.expectEqual(0, a.downbeats[0]);
+    try testing.expectEqual(398, a.downbeats[a.downbeats.len - 1]);
 }
 
 test "network beats on 20 ms frames, one missed and one stray: the 122 bpm grid and its bars" {

@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings: a drawer on the Mac, a sheet on a phone.
   import { S, live } from '../lib/live.svelte';
-  import { SECS, setSec, setWave, ui, type Sec } from '../lib/ui.svelte';
+  import { SECS, setSec, setWave, toast, ui, type Sec } from '../lib/ui.svelte';
   import { COL } from '../lib/wave';
   import { qr } from '../lib/qr';
 
@@ -10,8 +10,10 @@
   let devs = $state<{ devices: string[]; current: string } | null>(null);
   let devErr = $state('');
   let part = $state('plat');
-  let full = $state(!!document.fullscreenElement);
-  const canFull = document.fullscreenEnabled;
+  type Place = { path: string; name: string; where: string; tracks: number | null; here: boolean; on: boolean };
+  let places = $state<Place[]>([]);
+  /** The folder djinn is starting again on. */
+  let switching = $state<string | null>(null);
 
   const ICON: Record<Sec, string> = {
     audio: 'M4 9.5h3.5L12 6v12l-4.5-3.5H4z M15.5 9.5a3.5 3.5 0 0 1 0 5 M18 7a7 7 0 0 1 0 10',
@@ -42,16 +44,29 @@
     if (!ui.settings) return;
     loadInfo();
     loadDevs();
+    loadPlaces();
   });
+  async function loadPlaces() {
+    const r = await fetch('/api/places').catch(() => null);
+    if (r?.ok) places = (await r.json()).places;
+  }
+  async function switchTo(body: { path?: string; choose?: boolean }) {
+    if (switching != null) return;
+    switching = body.path ?? '';
+    const r = await fetch('/api/places', { method: 'POST', body: JSON.stringify(body) }).catch(() => null);
+    const j = r?.ok ? await r.json() : null;
+    if (!j?.restart) {
+      switching = null;
+      if (r && !r.ok) toast(await r.text());
+      return;
+    }
+    // Back on the new library once the state stream is.
+    const e0 = live.epoch;
+    const t = setInterval(() => live.epoch !== e0 && live.connected && (clearInterval(t), location.reload()), 300);
+  }
 
   const close = () => (ui.settings = false);
-  const toggleFull = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
-
-  // The folder: its name, and where it is.
-  const folder = $derived.by(() => {
-    const p = (info?.library ?? '').replace(/^\/Users\/[^/]+/, '~'), k = p.lastIndexOf('/');
-    return k > 0 ? [p.slice(k + 1), p.slice(0, k)] : [p, ''];
-  });
+  const DISK = 'M4 5h16v14H4z M4 14h16 M16 16.5h.01';
   const L = $derived(S()?.library);
   const done = $derived(
     L
@@ -87,6 +102,7 @@
     ['loop', 'Loop · ½ · ×2', '4 beats, halved, doubled'],
     ['bend', 'Pitch bend', '±4 % while held'],
     ['stems', 'Acapella · Instrumental', 'vocals or the rest'],
+    ['cfx', 'CFX · Filter', 'lit: the knob filters the deck'],
     ['bar', 'Shift + Param ◂ ▸', 'bar 1 a beat earlier, later'],
     ['mixer', 'EQ · Faders · Crossfader', 'in the Rane'],
   ];
@@ -96,7 +112,6 @@
 </script>
 
 <svelte:window onkeydown={(e) => ui.settings && e.key === 'Escape' && close()} />
-<svelte:document onfullscreenchange={() => (full = !!document.fullscreenElement)} />
 
 {#if ui.settings}
   <div class="sdim" role="presentation" onclick={close}></div>
@@ -139,10 +154,20 @@
         </div>
       {:else if sec === 'lib'}
         <h3>Folder</h3>
-        <div class="scard static">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d={ICON.lib} /></svg>
-          <span class="sname"><b>{folder[0] || '–'}</b><small>{folder[1]}</small></span>
-          {#if L}<span class="sval">{L.total.toLocaleString()} tracks{#if L.missing} · {L.missing} missing{/if}</span>{/if}
+        <div class="scards">
+          {#each places as x}
+            <button class="scard" class:on={x.on || switching === x.path} class:off={!x.here} disabled={!x.here} onclick={() => !x.on && switchTo({ path: x.path })}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d={x.path.startsWith('/Volumes/') ? DISK : ICON.lib} /></svg>
+              <span class="sname"><b>{x.name}</b><small>{x.where}</small></span>
+              <span class="sval">
+                {#if switching === x.path}starting…{:else if !x.here}not connected{:else if x.on && L}{L.total.toLocaleString()} tracks{#if L.missing} · {L.missing} missing{/if}{:else if x.tracks != null}{x.tracks.toLocaleString()} tracks{/if}
+              </span>
+            </button>
+          {/each}
+          <button class="scard add" onclick={() => switchTo({ choose: true })}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={ICON.lib} /></svg>
+            <span class="sname"><b>{switching === '' ? 'starting…' : 'Other folder…'}</b></span>
+          </button>
         </div>
         <h3>Analysis{#if L?.scanning}<span class="spill">scanning</span>{/if}</h3>
         <div class="sbars">
@@ -165,13 +190,6 @@
             </svg>Frequency
           </button>
         </div>
-        {#if canFull}
-          <h3>Screen</h3>
-          <div class="stwo">
-            <button class="scard" class:on={full} onclick={() => !full && toggleFull()}><b>Full screen</b></button>
-            <button class="scard" class:on={!full} onclick={() => full && toggleFull()}><b>Window</b></button>
-          </div>
-        {/if}
       {:else if sec === 'phones'}
         {#if info?.address}
           <div class="sphone">
