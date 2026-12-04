@@ -97,6 +97,7 @@ body {
 .sbars i b { display: block; height: 100%; background: var(--acc); border-radius: 3px; }
 .sbars i b.full { background: var(--cue); }
 .stwo { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.sthree { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
 .swave {
   appearance: none; cursor: pointer; font: inherit; font-weight: 650; color: var(--ink); padding: .8rem; border-radius: 12px;
   display: flex; flex-direction: column; gap: .55rem; border: 1.5px solid var(--line); background: var(--raised);
@@ -310,8 +311,9 @@ button.play.on svg { fill: var(--on-acc); }
 .lib-prog { color: var(--dim); font-size: .7rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lib-list { position: relative; height: max(260px, calc(100dvh - 450px)); overflow-y: auto; margin: 0 -.7rem; }
 .lib table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.lib thead { position: sticky; top: 0; z-index: 1; }
 .lib th {
-  position: sticky; top: 0; z-index: 1; background: var(--panel); text-align: left; color: var(--dim);
+  background: var(--panel); text-align: left; color: var(--dim);
   font-weight: 600; font-size: .62rem; letter-spacing: .14em; text-transform: uppercase; padding: .45rem .7rem; cursor: pointer; white-space: nowrap;
 }
 .lib th.sorted { color: var(--ink); }
@@ -341,6 +343,15 @@ button.play.on svg { fill: var(--on-acc); }
 .lib .st:hover { border-color: #ffffff60; }
 @media (max-width: 600px) { .lib .st + .st { display: none; } }
 .lib tbody tr { -webkit-touch-callout: none; }
+.lib tr.pin { cursor: pointer; }
+.lib tr.pin td { height: var(--rh, 33px); box-sizing: border-box; background: color-mix(in srgb, var(--cue) 7%, var(--panel)); border-top-color: transparent; }
+.lib tr.pin:hover td { background: color-mix(in srgb, var(--cue) 12%, var(--panel)); }
+.lib tr.pin .n { color: var(--cue); font-weight: 800; font-size: .66rem; letter-spacing: .08em; white-space: nowrap; }
+.picks { margin-bottom: .1rem; }
+.picks .next { margin-top: 0; }
+.picks.chips { display: grid; gap: .35rem; }
+.picks.chips .nx { min-width: 0; }
+.picks .pkf { grid-row: span 2; align-self: center; color: var(--cue); font-weight: 800; font-size: .66rem; letter-spacing: .08em; white-space: nowrap; padding-right: .15rem; }
 .lib .ld.rm { color: var(--dim); }
 .lib .ld.rm:hover { color: var(--ink); border-color: #ffffff60; }
 

@@ -222,10 +222,16 @@ within 8% yellow, half and double time included, and a compatible key green.
 Up to three style chips a track, scored 0.2 or more, solid from 0.6, lighter
 from 0.4, outlined below; green when the deck playing has that style too; a
 click on one lists that style's tracks. The list's tempo is the analysis'; a
-loaded deck's comes from djinn-beats and can differ by a few tenths. Under
-each deck, up to five tracks that sound most like its track and mix with it
-(tempo within 8%, a compatible key), with how alike they sound in bars; a
-click loads one on the other deck.
+loaded deck's comes from djinn-beats and can differ by a few tenths.
+
+In Live, above the list, the tracks that sound most like the deck playing's
+and mix with it (tempo within 8%, a compatible key); with both playing, the
+one started last's. A click loads one on the other deck. Settings, Display
+picks how: Rows (the first two pinned atop the list, in its columns), Chips
+(two lines of as many as fit, up to 16, with how alike they sound in bars;
+the default) or Sections (the first two with their sections: a tap picks the
+track and where it comes in, then load or Plan; rows while the other deck
+plays). Plan keeps them under each deck, up to five.
 
 Left of the list, a tree (`zig/lists.zig`, a strip above it on a phone):
 the whole library; the history, a list per night of the tracks a deck played
@@ -243,8 +249,8 @@ are kept in `~/.config/djinn/libraries` (`$XDG_CONFIG_HOME/djinn/libraries`),
 the open one first; `~/Music` until one is picked. The output device picked
 in Settings, Audio is kept beside them (`device`) and opened at launch
 unless `--device` or `--rane` says otherwise; the system's default when it
-is not plugged in. The waveform and the section open are kept by each
-browser. Picking another is refused
+is not plugged in. The waveform, the picks' look and the section open are
+kept by each browser. Picking another is refused
 while a deck plays; djinn then lets everything go (marks saved, the
 controller handed back, its tools stopped), starts again in place on the new
 folder, and the page reloads once it is back, in about a second.
@@ -294,7 +300,8 @@ Made for hundreds of thousands of tracks (`zig/library.zig`):
 answers `{count, from, rows: [[id, number, name, bpm, camelot, key, styles], …],
 decks}` and makes that view the one the browse knobs walk;
 `POST /api/library?i=ID[&deck=a|b]`;
-`GET /api/library/alike?i=ID&bpm=&key=8A[&not=ID]`;
+`GET /api/library/alike?i=ID&bpm=&key=8A[&not=ID][&n=5]` answers up to n (1-20)
+`[[id, name, bpm, camelot, likeness, styles], …]`;
 `GET /api/lists` answers `{gen, keeps, lists: [{id, kind, name, n, first}, …]}`;
 `POST /api/lists` takes `{"op": "new", "kind": "gig"|"crate", "name"}`,
 `{"op": "rename", "list", "name"}`, `{"op": "delete", "list"}` or
@@ -313,9 +320,9 @@ and a style: any, or one picked from the library's (search, the recent ones,
 each family's most common first, with their tracks), only tracks with it
 among theirs as the list's style filter counts them; the picks then show it.
 Clicking a pick goes on from it, the way so far as a trail beside them (click
-back along it); A/B or a drag loads one. Under each deck, the sounds-like row
-gives way to the plan: the tracks picked on the trail after the deck's,
-tapped onto the other deck. The choices and the mode are remembered by the
+back along it); A/B or a drag loads one. In Plan, under each deck, the
+sounds-like row gives way to the plan: the tracks picked on the trail after
+the deck's, tapped onto the other deck. The choices and the mode are remembered by the
 browser.
 
 Picks are within 8% of the tempo (half and double time too), never on a deck,

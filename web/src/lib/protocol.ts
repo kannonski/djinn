@@ -163,7 +163,8 @@ export interface LibWindow {
 }
 
 /** [id, name, bpm, camelot, likeness] */
-export type AlikeRow = [number, string, number, string, number];
+/** id, name, bpm, camelot, likeness, styles */
+export type AlikeRow = [number, string, number, string, number, string];
 
 /** [id, name, bpm, camelot, energy 1-10 (0 unknown), style, title, artist, year, label, vocal, tone, mood] */
 /** …, the tempo it starts and ends at (null: unknown). */

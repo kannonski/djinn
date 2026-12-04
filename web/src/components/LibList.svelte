@@ -1,11 +1,14 @@
 <script lang="ts">
   // The library's rows: only those in view are drawn, fetched as it scrolls.
-  import { DECKS } from '../lib/protocol';
+  import { DECKS, other } from '../lib/protocol';
   import type { LibRow } from '../lib/protocol';
   import { S } from '../lib/live.svelte';
   import { LIB, libFetch, libQuery, listChange, loadTrack, reference, shown } from '../lib/library.svelte';
   import { DRAG, dragArm } from '../lib/drag';
+  import { PK, likes, rowsShown } from '../lib/next.svelte';
+  import { ui } from '../lib/ui.svelte';
   import { bpmClass, bpmOff, keyMatch, styles } from '../lib/util';
+  import Picks from './Picks.svelte';
 
   let box = $state<HTMLDivElement>();
   let body = $state<HTMLTableSectionElement>();
@@ -19,6 +22,12 @@
     return { lo: Math.max(0, first - 10), hi: Math.min(w.count, first + n + 10) };
   });
   const ref = $derived(reference());
+  // Live, picks as rows: the first two pinned atop the list (sections fall
+  // back to them while the other deck plays).
+  const pinFrom = $derived(
+    ui.view === 'live' && PK.from && (ui.picks === 'rows' || (ui.picks === 'sections' && !rowsShown(PK.from))) ? PK.from : null,
+  );
+  const pins = $derived(pinFrom ? likes[pinFrom].picks.slice(0, 2).map(([id, name, bpm, camelot, , st]): LibRow => [id, null, name, bpm, camelot, '', st]) : []);
   const refStyles = $derived(new Set(styles(ref ? LIB.deckRows[ref.j]?.[6] : '').map((s) => s.name)));
   const progress = $derived.by(() => {
     const L = S()?.library;
@@ -85,7 +94,29 @@
   }
 </script>
 
+{#snippet meta(r: LibRow)}
+  {@const c = cells(r)}
+  <td class={c.bc}
+    >{r[3] == null ? '…' : r[3] === 0 ? '–' : r[3].toFixed(1)}{#if c.bc && c.off != null}<small>{c.off >= 0 ? '+' : ''}{(c.off * 100).toFixed(1)}%</small>{/if}</td
+  >
+  <td class={c.kc} title={r[5]}>{r[4]}</td>
+  <td>
+    {#each styles(r[6]) as s}
+      <span
+        class="st s{s.score >= 0.6 ? 3 : s.score >= 0.4 ? 2 : 1}"
+        class:ok={refStyles.has(s.name)}
+        title="{s.label} {s.score.toFixed(2)}"
+        role="button"
+        tabindex="-1"
+        onclick={(e) => (e.stopPropagation(), filterStyle(s.name))}
+        onkeydown={() => {}}>{s.name}</span
+      >
+    {/each}
+  </td>
+{/snippet}
+
 <div class="lib-main">
+  {#if ui.view === 'live'}<Picks />{/if}
   <div class="lib-head">
     <input
       placeholder="Filter: words, a key like 8a, or a style"
@@ -111,6 +142,17 @@
           {/each}
           <th>Load</th>
         </tr>
+        {#if pinFrom}
+          {@const to = other(pinFrom)}
+          {#each pins as r, j (r[0])}
+            <tr class="pin" onclick={() => loadTrack(r[0], to)} onpointerdown={(e) => !(e.target as Element).closest('button, .st') && dragArm(e, r[0], r[2])}>
+              <td class="n">{j ? '' : `≈ ${pinFrom.toUpperCase()}`}</td>
+              <td class="t">{r[2]}</td>
+              {@render meta(r)}
+              <td><button class="ld {to}" onclick={(e) => (e.stopPropagation(), loadTrack(r[0], to))}>{to.toUpperCase()}</button></td>
+            </tr>
+          {/each}
+        {/if}
       </thead>
       <tbody bind:this={body}>
         {#if LIB.win && range}
@@ -119,27 +161,10 @@
           {#each Array.from({ length: range.hi - range.lo }, (_, i) => range.lo + i) as i (i)}
             {@const r = w.rows[i - w.from]}
             {#if r}
-              {@const c = cells(r)}
               <tr data-i={r[0]} class:cur={r[0] === LIB.cursor} onclick={(e) => tap(e, r[0])} onpointerdown={(e) => !(e.target as Element).closest('button, .st') && dragArm(e, r[0], r[2])}>
                 <td class="n">{r[1] ?? ''}</td>
                 <td class="t">{#each decksOn(r[0]) as d}<span class="tag {d}">{d.toUpperCase()}</span>{/each}{r[2]}</td>
-                <td class={c.bc}
-                  >{r[3] == null ? '…' : r[3] === 0 ? '–' : r[3].toFixed(1)}{#if c.bc && c.off != null}<small>{c.off >= 0 ? '+' : ''}{(c.off * 100).toFixed(1)}%</small>{/if}</td
-                >
-                <td class={c.kc} title={r[5]}>{r[4]}</td>
-                <td>
-                  {#each styles(r[6]) as s}
-                    <span
-                      class="st s{s.score >= 0.6 ? 3 : s.score >= 0.4 ? 2 : 1}"
-                      class:ok={refStyles.has(s.name)}
-                      title="{s.label} {s.score.toFixed(2)}"
-                      role="button"
-                      tabindex="-1"
-                      onclick={(e) => (e.stopPropagation(), filterStyle(s.name))}
-                      onkeydown={() => {}}>{s.name}</span
-                    >
-                  {/each}
-                </td>
+                {@render meta(r)}
                 <td>
                   <button class="ld a" onclick={(e) => (e.stopPropagation(), tap(e, r[0], 'a'))}>A</button>
                   <button class="ld b" onclick={(e) => (e.stopPropagation(), tap(e, r[0], 'b'))}>B</button>

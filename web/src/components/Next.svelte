@@ -1,8 +1,8 @@
 <script lang="ts">
-  // Under each deck, what comes next. Under the deck going out, while the
-  // other is free: each pick's sections, a tap picks track B and B's
-  // section, and the dock loads it or opens Plan. Else compact chips that
-  // load a track onto the other deck.
+  // What comes next, under each deck in Plan and above the library in Live
+  // (sections). Under the deck going out, while the other is free: each
+  // pick's sections, a tap picks track B and B's section, and the dock loads
+  // it or opens Plan. Else compact chips that load a track onto the other deck.
   import type { DeckId } from '../lib/protocol';
   import { DECKS, other } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
@@ -14,7 +14,7 @@
   import { setView, ui } from '../lib/ui.svelte';
   import { bare, bpmClass, bpmOff, clamp, keyMatch, shortName } from '../lib/util';
 
-  let { d }: { d: DeckId } = $props();
+  let { d, max = 5 }: { d: DeckId; max?: number } = $props();
   const o = $derived(other(d));
   const k = $derived(S()?.decks[d]);
   const rows = $derived(rowsShown(d));
@@ -57,7 +57,7 @@
         return { id: pid, name: JY.names[pid] || '…', bpm, camelot: r?.[3] ?? '', cls: !n && off != null ? (off <= 0.03 ? 'ok' : 'near') : '', then: n > 0, on: DECKS.filter((_, m) => L?.decks[m] === pid), bars: 0 };
       });
     }
-    return likes[d].picks.map(([id, name, bpm, camelot, s]) => ({
+    return likes[d].picks.slice(0, 5).map(([id, name, bpm, camelot, s]) => ({
       id, name: shortName(name), bpm, camelot, cls: Math.abs(bpmOff(bpm, tempo)) <= 0.03 ? 'ok' : 'near', then: false, on: [] as DeckId[], bars: clamp(Math.floor(s * 10) - 1, 1, 5),
     }));
   });
@@ -65,7 +65,7 @@
 
 <div class="next" class:rows>
   {#if rows && P}
-    {#each nextOf(d) as c (c.id)}
+    {#each nextOf(d, max) as c (c.id)}
       {@const bs = blocks(c.id)}
       {@const x = peeks.get(c.id)}
       {@const mine = chosen === c.id}

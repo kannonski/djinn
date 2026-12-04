@@ -14,7 +14,7 @@
 //!                       a list) filtered and sorted, which the browse knobs then walk
 //!                       (Library.window)
 //!   POST /api/library?i=ID[&deck=a|b]  → cursor to track ID, loaded onto the deck
-//!   GET  /api/library/alike?i=ID&bpm=&key=8A[&not=ID]  the tracks that sound most
+//!   GET  /api/library/alike?i=ID&bpm=&key=8A[&not=ID][&n=5]  the n tracks that sound most
 //!                       like ID and mix with it (Library.alike)
 //!   GET  /api/library/peek?i=ID[&wave=1]  track ID as a deck would find it, before
 //!                       it is loaded: its beats, bar 1s and sections, kept ahead; with
@@ -1225,9 +1225,10 @@ pub const Server = struct {
         const bpm = std.fmt.parseFloat(f32, queryParam(query, "bpm") orelse return text(req, .bad_request, "bpm?")) catch return text(req, .bad_request, "bpm?");
         const key = @import("library.zig").camelotCode(queryParam(query, "key") orelse "");
         const not = if (queryParam(query, "not")) |x| std.fmt.parseInt(u32, x, 10) catch lib_none else lib_none;
+        const n = if (queryParam(query, "n")) |x| std.math.clamp(std.fmt.parseInt(usize, x, 10) catch 5, 1, 20) else 5;
         var out: Io.Writer.Allocating = .init(s.gpa);
         defer out.deinit();
-        try lib.alike(&out.writer, i, bpm, key, not, 5);
+        try lib.alike(&out.writer, i, bpm, key, not, n);
         try respondJson(req, out.written());
     }
 

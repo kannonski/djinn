@@ -168,5 +168,5 @@
       <button class="keybtn" class:on={k?.keylock} title="Key lock (master tempo)" onclick={() => send({ type: 'keylock', deck: d, on: !k?.keylock })}>KEY</button>
     </div>
   </div>
-  <Next {d} />
+  {#if ui.view === 'plan'}<Next {d} />{/if}
 </section>

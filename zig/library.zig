@@ -1833,21 +1833,28 @@ pub const Library = struct {
         try js.write(camelotName(k));
         try js.write(keyName(k));
         var buf: [512]u8 = undefined;
-        var sw: Io.Writer = .fixed(&buf);
+        try js.write(l.styleText(&buf, id));
+        try js.endArray();
+    }
+
+    /// Track `id`'s styles as "Family---Style:score;…".
+    fn styleText(l: *Library, buf: []u8, id: u32) []const u8 {
+        const t = l.tracks.slice();
+        var sw: Io.Writer = .fixed(buf);
         for (t.items(.styles)[id], t.items(.scores)[id], 0..) |s, sc, j| {
             if (s == no_style) break;
             if (j > 0) sw.writeByte(';') catch break;
             sw.print("{s}:{d:.3}", .{ l.labels.items[s], @as(f32, @floatFromInt(sc)) / 250 }) catch break;
         }
-        try js.write(sw.buffered());
-        try js.endArray();
+        return sw.buffered();
     }
 
     // ── sounds like ─────────────────────────────────────
 
     /// Up to `n` tracks that sound most like `ref` and mix with it at `bpm`
     /// (within 8%, half and double time too) in `key` (Camelot neighbours),
-    /// `not` aside, best first, as JSON rows [id, name, bpm, camelot, likeness]:
+    /// `not` aside, best first, as JSON rows [id, name, bpm, camelot, likeness,
+    /// styles]:
     /// the cosine of their embeddings, each dimension standardized over the
     /// library. Empty until `ref` is embedded.
     pub fn alike(l: *Library, w: *Io.Writer, ref: u32, bpm: f32, key: u8, not: u32, n: usize) !void {
@@ -1875,6 +1882,8 @@ pub const Library = struct {
             try js.print("{d:.1}", .{t.items(.bpm)[p.id]});
             try js.write(camelotName(t.items(.key)[p.id]));
             try js.print("{d:.3}", .{p.score});
+            var buf: [512]u8 = undefined;
+            try js.write(l.styleText(&buf, p.id));
             try js.endArray();
         }
         try w.writeByte(']');
@@ -3149,7 +3158,7 @@ test "sounds like: the closest that mix, each dimension standardized" {
     var buf: [512]u8 = undefined;
     var w: Io.Writer = .fixed(&buf);
     try l.alike(&w, id(l, "ref"), 126, camelotCode("8A"), none, 5);
-    const parsed = try std.json.parseFromSlice([][5]std.json.Value, testing.allocator, w.buffered(), .{});
+    const parsed = try std.json.parseFromSlice([][6]std.json.Value, testing.allocator, w.buffered(), .{});
     defer parsed.deinit();
     const rows = parsed.value;
     try testing.expectEqual(@as(usize, 2), rows.len);

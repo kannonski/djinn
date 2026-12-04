@@ -5,10 +5,14 @@ import type { Mode } from './wave';
 
 export const SECS = ['audio', 'ctrl', 'lib', 'look', 'phones'] as const;
 export type Sec = (typeof SECS)[number];
+/** How Live shows the picks above the library. */
+export type PicksLook = 'rows' | 'chips' | 'sections';
+const LOOKS: PicksLook[] = ['rows', 'chips', 'sections'];
 
 export const ui = $state({
   view: stored<'live' | 'plan'>('djinn-view', 'live', (s) => (s === 'plan' ? 'plan' : 'live')),
   wave: stored<Mode>('djinn-wave', 'stems', (s) => (s === 'freq' ? 'freq' : 'stems')),
+  picks: stored<PicksLook>('djinn-picks', 'chips', (s) => (LOOKS.includes(s as PicksLook) ? (s as PicksLook) : 'chips')),
   toast: '',
   /** The settings open, on this section. */
   settings: false,
@@ -30,6 +34,11 @@ export function setWave(m: Mode) {
   ui.wave = m;
   store('djinn-wave', m);
   redraw();
+}
+
+export function setPicks(p: PicksLook) {
+  ui.picks = p;
+  store('djinn-picks', p);
 }
 
 export function setSec(s: Sec) {

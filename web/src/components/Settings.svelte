@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings: a drawer on the Mac, a sheet on a phone.
   import { S, live } from '../lib/live.svelte';
-  import { SECS, setSec, setWave, toast, ui, type Sec } from '../lib/ui.svelte';
+  import { SECS, setPicks, setSec, setWave, toast, ui, type PicksLook, type Sec } from '../lib/ui.svelte';
   import { COL } from '../lib/wave';
   import { qr } from '../lib/qr';
 
@@ -65,6 +65,13 @@
     const t = setInterval(() => live.epoch !== e0 && live.connected && (clearInterval(t), location.reload()), 300);
   }
 
+  // Drawn in the miniature: two rows, two lines of chips, two rows with sections.
+  const LOOKS: { id: PicksLook; name: string; rects: [number, number, number, number, number][] }[] = [
+    { id: 'rows', name: 'Rows', rects: [[10, 7, 150, 11, 0], [170, 7, 60, 11, 1], [10, 22, 120, 11, 0], [170, 22, 60, 11, 1]] },
+    { id: 'chips', name: 'Chips', rects: [[10, 6, 66, 13, 2], [84, 6, 66, 13, 2], [158, 6, 72, 13, 2], [10, 22, 66, 13, 2], [84, 22, 66, 13, 2], [158, 22, 72, 13, 2]] },
+    { id: 'sections', name: 'Sections', rects: [[10, 7, 60, 11, 0], [76, 7, 40, 11, 3], [120, 7, 70, 11, 4], [194, 7, 36, 11, 3], [10, 22, 60, 11, 0], [76, 22, 64, 11, 4], [144, 22, 86, 11, 3]] },
+  ];
+  const INK = ['#ffffff40', '#34d39966', '#ffffff24', '#93c5fd55', '#fbbf2455'];
   const close = () => (ui.settings = false);
   const DISK = 'M4 5h16v14H4z M4 14h16 M16 16.5h.01';
   const L = $derived(S()?.library);
@@ -189,6 +196,16 @@
               {#each [COL.low, COL.mid, COL.high] as c, k}<rect x="10" y={6 + k * 10} width={[220, 160, 110][k]} height="8" rx="4" fill={c} />{/each}
             </svg>Frequency
           </button>
+        </div>
+        <h3>Picks</h3>
+        <div class="sthree">
+          {#each LOOKS as l (l.id)}
+            <button class="swave" class:on={ui.picks === l.id} onclick={() => setPicks(l.id)}>
+              <svg viewBox="0 0 240 40" aria-hidden="true">
+                {#each l.rects as [x, y, w, h, c]}<rect {x} {y} width={w} height={h} rx="3" fill={INK[c]} />{/each}
+              </svg>{l.name}
+            </button>
+          {/each}
         </div>
       {:else if sec === 'phones'}
         {#if info?.address}

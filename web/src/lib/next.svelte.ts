@@ -1,7 +1,8 @@
-// What comes next under each deck: the tracks that sound most like it and
-// mix with it (tempo within 8%, a compatible key), or on the journey, the
-// trail after it. Under the deck going out, while the other is free, each
-// shows its sections: a tap picks track B and B's section.
+// What comes next: the tracks that sound most like a deck's and mix with it
+// (tempo within 8%, a compatible key), or on the journey, the trail after it.
+// Live shows them above the library for the deck playing; Plan under each
+// deck, and under the deck going out, while the other is free, each with its
+// sections: a tap picks track B and B's section.
 import type { AlikeRow, DeckId } from './protocol';
 import { DECKS, other } from './protocol';
 import { S, onState } from './live.svelte';
@@ -9,7 +10,7 @@ import { JY } from './journey.svelte';
 import { loadTrack } from './library.svelte';
 import { PL, planChanged, planShown, planSend } from './plan.svelte';
 import { peek, peekTrim } from './track.svelte';
-import { toast } from './ui.svelte';
+import { toast, ui } from './ui.svelte';
 import { shortName } from './util';
 
 type Likes = { picks: AlikeRow[]; key: string | null; embedded: number; at: number; busy: boolean };
@@ -19,20 +20,27 @@ export const likes = $state<Record<DeckId, Likes>>({
 });
 let wasJourney = false;
 
+/** The deck the picks above the library follow: the one playing (both: the
+ * one started last), else the one followed before while it is loaded, else
+ * one loaded. */
+export const PK = $state({ from: null as DeckId | null });
+const started = { a: 0, b: 0 }, was = { a: false, b: false };
+let starts = 0;
+
 export type Candidate = { id: number; name: string; bpm: number | null; camelot: string };
 
-/** The tracks lined up to follow deck d's: on the journey's trail, else those that sound like it. */
-export function nextOf(d: DeckId): Candidate[] {
+/** The first `n` tracks lined up to follow deck d's: on the journey's trail, else those that sound like it. */
+export function nextOf(d: DeckId, n = 5): Candidate[] {
   const id = S()?.library?.decks[DECKS.indexOf(d)];
   if (id == null) return [];
   if (JY.on) {
     const at = JY.trail.indexOf(id);
-    return (at >= 0 ? JY.trail.slice(at + 1, at + 6) : []).map((pid) => {
+    return (at >= 0 ? JY.trail.slice(at + 1, at + 1 + n) : []).map((pid) => {
       const r = JY.rows[pid];
       return { id: pid, name: JY.names[pid] || '…', bpm: r?.[2] ?? null, camelot: r?.[3] ?? '' };
     });
   }
-  return likes[d].picks.map(([pid, name, bpm, camelot]) => ({ id: pid, name: shortName(name), bpm, camelot }));
+  return likes[d].picks.slice(0, n).map(([pid, name, bpm, camelot]) => ({ id: pid, name: shortName(name), bpm, camelot }));
 }
 
 /** What can come in after deck `out`'s track, in order: the incoming deck's own (null), then the tracks lined up. */
@@ -54,6 +62,14 @@ export function rowsShown(d: DeckId): boolean {
 // Asked again as the deck's track, tempo, key or the other deck change;
 // new classifications count too, every few seconds at most.
 onState((s) => {
+  for (const d of DECKS) {
+    const p = s.decks[d].playing && s.decks[d].loaded;
+    if (p && !was[d]) started[d] = ++starts;
+    was[d] = p;
+  }
+  const on = DECKS.filter((d) => was[d]), loaded = DECKS.filter((d) => s.decks[d].loaded);
+  const from = on.length ? on.reduce((x, y) => (started[y] > started[x] ? y : x)) : PK.from && loaded.includes(PK.from) ? PK.from : (loaded[0] ?? null);
+  if (from !== PK.from) PK.from = from;
   const L = s.library;
   if (!L) return;
   if (JY.on) wasJourney = true;
@@ -74,7 +90,7 @@ onState((s) => {
         return;
       }
       lk.busy = true;
-      fetch(`/api/library/alike?i=${id}&bpm=${tempo.toFixed(2)}&key=${k.camelot}${o != null ? '&not=' + o : ''}`)
+      fetch(`/api/library/alike?i=${id}&bpm=${tempo.toFixed(2)}&key=${k.camelot}&n=16${o != null ? '&not=' + o : ''}`)
         .then((r) => (r.ok ? (r.json() as Promise<AlikeRow[]>) : []))
         .then((p) => {
           lk.picks = p;
@@ -83,8 +99,9 @@ onState((s) => {
         .finally(() => (lk.busy = false));
     });
   }
-  // The picks shown are looked at ahead; the one tried in Plan with its waveform.
-  if (rowsShown(PL.out)) for (const c of nextOf(PL.out)) peek(c.id, false, c.camelot);
+  // The picks shown with their sections are looked at ahead; the one tried in Plan with its waveform.
+  const rows = ui.view === 'plan' ? 5 : ui.picks === 'sections' ? 2 : 0;
+  if (rows && rowsShown(PL.out)) for (const c of nextOf(PL.out, rows)) peek(c.id, false, c.camelot);
   if (PL.pick != null) {
     const c = nextOf(PL.out).find((x) => x.id === PL.pick);
     peek(PL.pick, true, c?.camelot);
