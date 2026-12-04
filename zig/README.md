@@ -98,6 +98,15 @@ Differences from the Rust engine:
   are half a bar apart on 18%: about one track in six has bar 1 wrong.
   Phrases found from section changes line up on only 47% (8 bars), so sync
   does not line up phrases.
+- Once a club track's sections are found, allin1's downbeats (Raveform's,
+  kept with the sections where its curve peaks) pick its bar 1: the beat of
+  the bar where they are highest on average. On 787 transitions whose beats
+  line up, bars line up on 78.9% instead of 69.5% (half a bar apart on 11%
+  instead of 19%), no DJ's set worse. Songs keep Beat This's: there
+  Raveform's lose bars. Audio cues (chords, bass, kicks, timbre, loudness)
+  and Beat This's own margins each lost bars or gained none out of sample.
+  Sections kept before this have no downbeats, and a deck takes them at its
+  next load.
 - The beats it follows are moved onto the kicks at load (a low-band
   envelope of the mix, run beside the analysis, no extra load time): beat
   tracking puts them 13-39 ms before the kicks' starts on many tracks. On

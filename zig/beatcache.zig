@@ -17,6 +17,8 @@ pub const Cache = struct {
     /// What starts djinn-beats: as found next to the host or on PATH, or the
     /// host itself and `beats`.
     tool: []const []const u8,
+    /// The sections kept (sectioncache.zig): their allin1 downbeats pick a club track's bar 1.
+    sections: ?Io.Dir = null,
 
     pub fn source(c: *Cache) djinn.track.BeatSource {
         return .{ .ctx = c, .get = get };
@@ -24,10 +26,12 @@ pub const Cache = struct {
 
     fn get(ctx: *anyopaque, gpa: Allocator, io: Io, d: djinn.track.Decoded, id: u64) ?djinn.netbeats.NetBeats {
         const c: *Cache = @ptrCast(@alignCast(ctx));
-        return c.fetch(gpa, io, d, id) catch |err| {
+        var n = c.fetch(gpa, io, d, id) catch |err| {
             if (err != error.Canceled) log.warn("analysis beats instead: {t}", .{err});
             return null;
         };
+        if (c.sections) |dir| n.peaks = peaksOf(gpa, io, dir, id);
+        return n;
     }
 
     fn fetch(c: *Cache, gpa: Allocator, io: Io, d: djinn.track.Decoded, id: u64) !djinn.netbeats.NetBeats {
@@ -82,3 +86,12 @@ pub const Cache = struct {
         return try djinn.netbeats.read(gpa, io, c.dir, name) orelse error.DjinnBeatsFailed;
     }
 };
+
+/// Track `id`'s allin1 downbeats, none till its sections are found.
+pub fn peaksOf(gpa: Allocator, io: Io, sections: Io.Dir, id: u64) []djinn.netbeats.Peak {
+    var buf: [32]u8 = undefined;
+    return djinn.netbeats.readPeaks(gpa, io, sections, std.fmt.bufPrint(&buf, "{x:0>16}.sections", .{id}) catch unreachable) catch |err| {
+        log.warn("bar 1 from Beat This alone: {t}", .{err});
+        return &.{};
+    };
+}

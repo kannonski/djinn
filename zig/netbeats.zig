@@ -14,12 +14,54 @@ const old_magic = "djbeats1";
 pub const NetBeats = struct {
     beats: []f64,
     downbeats: []f64,
+    /// allin1's downbeats, once djinn-sections found the track's sections:
+    /// they pick bar 1 (`Analysis.useBeats`).
+    peaks: []Peak = &.{},
 
     pub fn deinit(n: NetBeats, gpa: Allocator) void {
         gpa.free(n.beats);
         gpa.free(n.downbeats);
+        gpa.free(n.peaks);
     }
 };
+
+/// Where allin1's (Raveform's) downbeat curve peaks, and how high.
+pub const Peak = struct { t: f32, p: f32 };
+
+/// The peaks on a sections file's "# downbeats" line (zig/stems/sections.zig)
+/// of a club track; none for a song (Raveform's are club tracks: on the DJ
+/// transitions between songs they line up fewer bars than Beat This's), in
+/// one kept before there was a line, or no such file.
+pub fn readPeaks(gpa: Allocator, io: Io, dir: Io.Dir, name: []const u8) ![]Peak {
+    const text = dir.readFileAlloc(io, name, gpa, .limited(1 << 20)) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => return err,
+    };
+    defer gpa.free(text);
+    return parsePeaks(gpa, text);
+}
+
+fn parsePeaks(gpa: Allocator, text: []const u8) ![]Peak {
+    const head = "# club ";
+    if (!std.mem.startsWith(u8, text, head)) return &.{};
+    const end = std.mem.indexOfScalar(u8, text, '\n') orelse return &.{};
+    const club = std.fmt.parseFloat(f32, text[head.len..end]) catch return error.BadSectionsFile;
+    if (!(club >= 0.5)) return &.{};
+    const tag = "\n# downbeats";
+    const at = std.mem.indexOf(u8, text, tag) orelse return &.{};
+    const line = text[at + tag.len ..];
+    var out: std.ArrayList(Peak) = .empty;
+    errdefer out.deinit(gpa);
+    var it = std.mem.tokenizeScalar(u8, line[0 .. std.mem.indexOfScalar(u8, line, '\n') orelse line.len], ' ');
+    while (it.next()) |x| {
+        const c = std.mem.indexOfScalar(u8, x, ':') orelse return error.BadSectionsFile;
+        try out.append(gpa, .{
+            .t = std.fmt.parseFloat(f32, x[0..c]) catch return error.BadSectionsFile,
+            .p = std.fmt.parseFloat(f32, x[c + 1 ..]) catch return error.BadSectionsFile,
+        });
+    }
+    return out.toOwnedSlice(gpa);
+}
 
 pub fn write(io: Io, dir: Io.Dir, name: []const u8, beats: []const f64, downbeats: []const f64) !void {
     var f = try dir.createFileAtomic(io, name, .{ .replace = true });
@@ -84,4 +126,16 @@ test "beats survive the file" {
     try std.testing.expectEqualSlices(f64, &.{ 0.5, 1.0, 1.5, 2.0 }, n.beats);
     try std.testing.expectEqualSlices(f64, &.{ 0.5, 2.5 }, n.downbeats);
     try std.testing.expect(try read(gpa, io, tmp.dir, "y.beats") == null);
+}
+
+test "allin1's downbeats off a sections file" {
+    const gpa = std.testing.allocator;
+    const p = try parsePeaks(gpa, "# club 0.912\n# downbeats 0.48:0.93 2.40:0.10\n0.000\tintro\t0.9\t0.0\n");
+    defer gpa.free(p);
+    try std.testing.expectEqual(2, p.len);
+    try std.testing.expectEqual(@as(f32, 2.4), p[1].t);
+    try std.testing.expectEqual(@as(f32, 0.93), p[0].p);
+    try std.testing.expectEqual(0, (try parsePeaks(gpa, "# club 0.912\n# downbeats\n")).len);
+    try std.testing.expectEqual(0, (try parsePeaks(gpa, "# club 0.312\n# downbeats 0.48:0.93 2.40:0.10\n")).len);
+    try std.testing.expectEqual(0, (try parsePeaks(gpa, "# club 0.912\n0.000\tintro\t0.9\t0.0\n")).len);
 }

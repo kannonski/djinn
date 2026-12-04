@@ -228,12 +228,25 @@ fn analyse(model: *const allin1.Model, gpa: Allocator, parts: [4][]f32, want_spe
     return .{ .logits = l, .club = l.club, .secs = secs, .spec = bytes };
 }
 
-/// As the host reads them: a "# club" line, then start, label, probability,
-/// strength, a line each.
+/// As the host reads them: a "# club" line, a "# downbeats" line (Raveform's
+/// downbeat curve where it peaks at 0.1 or more, seconds:probability, which
+/// pick a club track's bar 1), then start, label, probability, strength, a
+/// line each.
 fn keepSections(gpa: Allocator, io: Io, dir: Io.Dir, name: []const u8, f: Found) !void {
     var text: std.Io.Writer.Allocating = .init(gpa);
     defer text.deinit();
-    try text.writer.print("# club {d:.3}\n", .{f.club});
+    try text.writer.print("# club {d:.3}\n# downbeats", .{f.club});
+    // The frame before, the one looked at, the one after.
+    var a: f32 = 0;
+    var b: f32 = 0;
+    for (0..f.logits.raveform.len / allin1.club_outputs) |i| {
+        const c = 1 / (1 + @exp(-f.logits.raveform[i * allin1.club_outputs + 1]));
+        if (i >= 2 and b >= 0.1 and b >= a and b > c)
+            try text.writer.print(" {d:.2}:{d:.2}", .{ @as(f32, @floatFromInt(i - 1)) / allin1.fps, b });
+        a = b;
+        b = c;
+    }
+    try text.writer.writeByte('\n');
     for (f.secs) |s| try text.writer.print("{d:.3}\t{s}\t{d:.3}\t{d:.3}\n", .{ s.start, s.label, s.p, s.strength });
     try dir.writeFile(io, .{ .sub_path = name, .data = text.written() });
 }

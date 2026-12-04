@@ -2,7 +2,9 @@
 //! (file, seconds, bpm, beat offset, tonic, mode, camelot, key confidence,
 //! analysis ms, steady, track id as the host keeps it),
 //! for scoring against reference annotations. DJ_NET=DIR takes the beats
-//! djinn-beats kept in DIR/<name>.beats (--out-dir) instead, where there.
+//! djinn-beats kept in DIR/<name>.beats (--out-dir) instead, where there;
+//! DJ_SECTIONS=DIR then moves bar 1 by the allin1 downbeats djinn-sections
+//! kept in DIR/<id>.sections (--split --out-dir), as the host does.
 //! DJ_BEATS=DIR writes the beats to DIR/<name>.f64 and the bars' first beats
 //! to DIR/<name>.down, f32 seconds both, and the beats the engine plays to
 //! (moved onto the kicks) to DIR/<name>.grid, f64.
@@ -32,8 +34,15 @@ pub fn main(init: std.process.Init) !void {
             defer nd.close(io);
             const name = try std.fmt.allocPrint(gpa, "{s}.beats", .{std.fs.path.basename(path)});
             defer gpa.free(name);
-            if (try djinn.netbeats.read(gpa, io, nd, name)) |net| {
+            if (try djinn.netbeats.read(gpa, io, nd, name)) |found| {
+                var net = found;
                 defer net.deinit(gpa);
+                if (init.environ_map.get("DJ_SECTIONS")) |sd| {
+                    var sdir = try Io.Dir.cwd().openDir(io, sd, .{});
+                    defer sdir.close(io);
+                    var nb: [32]u8 = undefined;
+                    net.peaks = try djinn.netbeats.readPeaks(gpa, io, sdir, std.fmt.bufPrint(&nb, "{x:0>16}.sections", .{djinn.marks.trackId(d.samples, d.channels, d.sample_rate)}) catch unreachable);
+                }
                 try a.useBeats(gpa, net);
             }
         }

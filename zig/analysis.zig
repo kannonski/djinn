@@ -198,12 +198,14 @@ pub const Analysis = struct {
         }
         const grid = try beats.toOwnedSlice(gpa);
         errdefer gpa.free(grid);
-        const downs = try downbeatIndices(gpa, grid, net.downbeats, steady);
+        const found = try downbeatIndices(gpa, grid, net.downbeats, steady);
+        const bar: u32 = if (found.len >= 2) meter(found) else 4;
+        const downs = try byPeaks(gpa, grid, found, bar, net.peaks);
         gpa.free(a.beats);
         gpa.free(a.downbeats);
         a.beats = grid;
         a.downbeats = downs;
-        a.meter = if (downs.len >= 2) @intCast(meter(downs)) else 4;
+        a.meter = @intCast(bar);
         a.steady = steady;
         a.bpm = @floatCast(60 / period);
         a.beat_offset_secs = grid[0];
@@ -323,6 +325,44 @@ fn downbeatIndices(gpa: Allocator, beats: []const f32, downbeats: []const f64, s
     errdefer out.deinit(gpa);
     var k = first;
     while (k < beats.len) : (k += bar) try out.append(gpa, k);
+    return out.toOwnedSlice(gpa);
+}
+
+/// `downs` (taken), bar 1 moved by the beats, fewer than a bar, that put
+/// allin1's downbeats most on it: each beat counts the highest peak within
+/// 25 ms, each place in the bar the mean over its beats. Club tracks only
+/// (`netbeats.readPeaks`): on 787 DJ transitions bars then line up on 78.9%
+/// instead of 69.5% (README).
+fn byPeaks(gpa: Allocator, beats: []const f32, downs: []u32, bar: u32, peaks: []const netbeats.Peak) ![]u32 {
+    if (downs.len < 2 or peaks.len == 0) return downs;
+    var sum: [4]f32 = @splat(0);
+    var count: [4]u32 = @splat(0);
+    var d: usize = 0;
+    var j: usize = 0;
+    for (beats[downs[0]..], downs[0]..) |t, i| {
+        while (d + 1 < downs.len and downs[d + 1] <= i) d += 1;
+        const at = i - downs[d];
+        if (at >= bar) continue;
+        while (j < peaks.len and peaks[j].t < t - 0.025) j += 1;
+        var high: f32 = 0;
+        for (peaks[j..]) |p| {
+            if (p.t > t + 0.025) break;
+            high = @max(high, p.p);
+        }
+        sum[at] += high;
+        count[at] += 1;
+    }
+    var by: u32 = 0;
+    for (0..bar) |k| {
+        if (count[k] < 4) return downs;
+        if (sum[k] / @as(f32, @floatFromInt(count[k])) > sum[by] / @as(f32, @floatFromInt(count[by]))) by = @intCast(k);
+    }
+    if (by == 0) return downs;
+    defer gpa.free(downs);
+    var out: std.ArrayList(u32) = .empty;
+    errdefer out.deinit(gpa);
+    if (downs[0] + by >= bar) try out.append(gpa, downs[0] + by - bar);
+    for (downs) |x| if (x + by < beats.len) try out.append(gpa, x + by);
     return out.toOwnedSlice(gpa);
 }
 
@@ -1167,4 +1207,33 @@ test "network beats on 20 ms frames, one missed and one stray: the 122 bpm grid 
     try testing.expectApproxEqAbs(0.2 + 600 * period, a.beats[600], 0.005);
     try testing.expectEqualSlices(u32, &.{ 1, 5, 9 }, a.downbeats[0..3]);
     try testing.expectEqual(677, a.downbeats[a.downbeats.len - 1]);
+}
+
+test "allin1's downbeats on the 3 move bar 1 there; on the 1, or none, nothing moves" {
+    const gpa = testing.allocator;
+    const period = 0.5;
+    var beats: [64]f64 = undefined;
+    var downs: [16]f64 = undefined;
+    var on3: [16]netbeats.Peak = undefined;
+    var on1: [16]netbeats.Peak = undefined;
+    for (&beats, 0..) |*b, k| b.* = 0.1 + @as(f64, @floatFromInt(k)) * period;
+    for (&downs, &on3, &on1, 0..) |*d, *p3, *p1, k| {
+        d.* = beats[4 * k];
+        p3.* = .{ .t = @floatCast(beats[4 * k + 2] + 0.01), .p = 0.8 };
+        p1.* = .{ .t = @floatCast(beats[4 * k]), .p = 0.3 };
+    }
+    const cases = [_]struct { peaks: []const netbeats.Peak, first: [3]u32 }{
+        .{ .peaks = &on3, .first = .{ 2, 6, 10 } },
+        .{ .peaks = &on1, .first = .{ 0, 4, 8 } },
+        .{ .peaks = &.{}, .first = .{ 0, 4, 8 } },
+    };
+    for (cases) |c| {
+        var a: Analysis = .{ .sample_rate = 44100, .duration_secs = 32, .bpm = 0, .beat_offset_secs = 0, .steady = false, .beats = &.{}, .key = undefined, .loudness_dbfs = 0, .peak_dbfs = 0, .waveform = &.{} };
+        defer a.deinit(gpa);
+        const peaks = try gpa.dupe(netbeats.Peak, c.peaks);
+        defer gpa.free(peaks);
+        try a.useBeats(gpa, .{ .beats = &beats, .downbeats = &downs, .peaks = peaks });
+        try testing.expectEqualSlices(u32, &c.first, a.downbeats[0..3]);
+        try testing.expectEqual(4, a.meter);
+    }
 }

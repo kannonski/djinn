@@ -145,17 +145,17 @@ pub const Server = struct {
             log.warn("no stems: {s}: {t}", .{ c.path, err });
             break :blk null;
         } else null;
-        const beat_cache: ?beatcache.Cache = if (beats) |c| if (Io.Dir.cwd().createDirPathOpen(io, c.path, .{})) |dir|
-            .{ .dir = dir, .path = c.path, .tool = c.tool }
-        else |err| blk: {
-            log.warn("analysis beats only: {s}: {t}", .{ c.path, err });
-            break :blk null;
-        } else null;
         // Found from the stems: none without them.
         const section_cache: ?sectioncache.Cache = if (sections) |c| if (cache == null) null else if (Io.Dir.cwd().createDirPathOpen(io, c.path, .{})) |dir|
             .{ .dir = dir, .path = c.path, .stems_path = c.stems_path, .tool = c.tool }
         else |err| blk: {
             log.warn("no sections: {s}: {t}", .{ c.path, err });
+            break :blk null;
+        } else null;
+        const beat_cache: ?beatcache.Cache = if (beats) |c| if (Io.Dir.cwd().createDirPathOpen(io, c.path, .{})) |dir|
+            .{ .dir = dir, .path = c.path, .tool = c.tool, .sections = if (section_cache) |x| x.dir else null }
+        else |err| blk: {
+            log.warn("analysis beats only: {s}: {t}", .{ c.path, err });
             break :blk null;
         } else null;
         return .{
@@ -1273,10 +1273,11 @@ pub const Server = struct {
             try writePeek(&body.writer, lib.name(i), &a.analysis, saved, secs);
         } else {
             var buf: [32]u8 = undefined;
-            const n = try djinn.netbeats.read(s.gpa, s.io, beats.dir, std.fmt.bufPrint(&buf, "{x:0>16}.beats", .{id}) catch unreachable) orelse
+            var n = try djinn.netbeats.read(s.gpa, s.io, beats.dir, std.fmt.bufPrint(&buf, "{x:0>16}.beats", .{id}) catch unreachable) orelse
                 return text(req, .not_found, "no beats kept");
             defer n.deinit(s.gpa);
             if (n.beats.len < 2) return text(req, .not_found, "no beats kept");
+            if (beats.sections) |dir| n.peaks = beatcache.peaksOf(s.gpa, s.io, dir, id);
             // Till the last beat and one more: the audio's own end is not known undecoded.
             const last = n.beats[n.beats.len - 1];
             var a = djinn.track.unanalysed(44100, @floatCast(last + (last - n.beats[n.beats.len - 2])));
