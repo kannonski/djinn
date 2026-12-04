@@ -9,6 +9,7 @@ const Rane = @import("rane.zig").Rane;
 const Library = @import("library.zig").Library;
 const Lists = @import("lists.zig").Lists;
 const places = @import("places.zig");
+const config = @import("config.zig");
 const Io = std.Io;
 
 const usage =
@@ -16,7 +17,8 @@ const usage =
     \\       djinn --list-devices
     \\
     \\  --port N         control plane port (default 8080)
-    \\  --device NAME    output device, case-insensitive substring
+    \\  --device NAME    output device, case-insensitive substring (default: the
+    \\                   one picked in Settings, else the system's)
     \\  --rate HZ        sample rate (default: the device's)
     \\  --period FRAMES  frames per device period (default: 10 ms)
     \\  --periods N      periods in the device buffer (default: 3)
@@ -98,7 +100,8 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     var beats_set = false;
     var rane = false;
     var keep_stems = false;
-    const places_file = try places.file(arena, init.environ_map);
+    const config_dir = try config.dir(arena, init.environ_map);
+    const places_file = try places.file(arena, config_dir);
     const known = if (places_file) |f| places.load(arena, io, f) catch |err| blk: {
         std.log.warn("{s}: {t}", .{ f, err });
         break :blk &.{};
@@ -149,6 +152,8 @@ fn play(init: std.process.Init, bundled: bool) !bool {
         if (cfg.device == null) cfg.device = @import("rane.zig").name;
         if (cfg.period_frames == 0) cfg.period_frames = 128;
     }
+    const saved_device = if (cfg.device != null) null else if (config_dir) |d| config.read(arena, io, d, "device") catch null else null;
+    if (saved_device) |d| cfg.device = (try arena.dupeSentinel(u8, d, 0)).ptr;
 
     const kept: ?[]const u8 = if (library_path) |p| try std.fs.path.join(arena, &.{ p, ".djinn" }) else null;
     if (kept) |k| {
@@ -168,7 +173,13 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     }
 
     var engine: djinn.engine.Engine = .init(gpa, io);
-    const out = try output.Output.open(gpa, io, &engine, cfg);
+    const out = output.Output.open(gpa, io, &engine, cfg) catch |err| blk: {
+        const d = saved_device orelse return err;
+        std.log.warn("{s}, picked in Settings, is not there: the default output", .{d});
+        var c = cfg;
+        c.device = null;
+        break :blk try output.Output.open(gpa, io, &engine, c);
+    };
     defer out.close();
     try out.start();
     const info = out.info;
@@ -182,6 +193,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     var server = try Server.init(gpa, io, &engine, out, marks_path, stems, beats, sections);
     defer server.deinit();
     server.places_file = places_file;
+    server.config_dir = config_dir;
     server.library_root = library_path;
     server.home = home;
     server.port = port;
@@ -303,6 +315,7 @@ test {
     _ = @import("server.zig");
     _ = @import("library.zig");
     _ = @import("places.zig");
+    _ = @import("config.zig");
     _ = @import("lists.zig");
     _ = @import("tags.zig");
 }

@@ -240,7 +240,11 @@ The folder is picked in Settings, Library: the one open, the ones opened
 before with their tracks then, `~/Music`, "not connected" for a disk that
 isn't, and "Other folder…" (a folder dialog on the Mac djinn runs on). They
 are kept in `~/.config/djinn/libraries` (`$XDG_CONFIG_HOME/djinn/libraries`),
-the open one first; `~/Music` until one is picked. Picking another is refused
+the open one first; `~/Music` until one is picked. The output device picked
+in Settings, Audio is kept beside them (`device`) and opened at launch
+unless `--device` or `--rane` says otherwise; the system's default when it
+is not plugged in. The waveform and the section open are kept by each
+browser. Picking another is refused
 while a deck plays; djinn then lets everything go (marks saved, the
 controller handed back, its tools stopped), starts again in place on the new
 folder, and the page reloads once it is back, in about a second.

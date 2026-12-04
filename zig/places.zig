@@ -15,11 +15,9 @@ pub const Place = struct {
 /// The places kept, the one opened first.
 pub const max = 8;
 
-/// `$XDG_CONFIG_HOME/djinn/libraries`, else `~/.config/djinn/libraries`.
-pub fn file(a: Allocator, env: *const std.process.Environ.Map) !?[]const u8 {
-    if (env.get("XDG_CONFIG_HOME")) |x| if (x.len > 0) return try std.fs.path.join(a, &.{ x, "djinn/libraries" });
-    const h = env.get("HOME") orelse return null;
-    return try std.fs.path.join(a, &.{ h, ".config/djinn/libraries" });
+/// `libraries` in the config folder (config.zig).
+pub fn file(a: Allocator, config_dir: ?[]const u8) !?[]const u8 {
+    return if (config_dir) |d| try std.fs.path.join(a, &.{ d, "libraries" }) else null;
 }
 
 /// The places in `path`, the one to open first; none without the file.

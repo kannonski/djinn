@@ -46,6 +46,7 @@ const beatcache = @import("beatcache.zig");
 const sectioncache = @import("sectioncache.zig");
 const Library = @import("library.zig").Library;
 const places = @import("places.zig");
+const config = @import("config.zig");
 const lib_none = @import("library.zig").none;
 const Lists = @import("lists.zig").Lists;
 const web_files = @import("web").files;
@@ -106,6 +107,8 @@ pub const Server = struct {
     /// The library folders known (places.zig), and the one opened even if
     /// it could not be.
     places_file: ?[]const u8 = null,
+    /// Where the output device picked is kept (config.zig).
+    config_dir: ?[]const u8 = null,
     library_root: ?[]const u8 = null,
     home: ?[]const u8 = null,
     port: u16 = 0,
@@ -1156,7 +1159,7 @@ pub const Server = struct {
     /// {"path"} or {"choose": true} (a folder dialog on this Mac): that
     /// folder becomes the library, djinn starting again on it.
     fn placesPick(s: *Server, req: *Request) !void {
-        const config = s.places_file orelse return text(req, .not_found, "no config folder");
+        const file_path = s.places_file orelse return text(req, .not_found, "no config folder");
         var buf: [1024]u8 = undefined;
         const r = try req.readerExpectContinue(&buf);
         var body_buf: [std.fs.max_path_bytes + 64]u8 = undefined;
@@ -1183,7 +1186,7 @@ pub const Server = struct {
         for (list) |x| if (eql(x.path, chosen)) {
             first.tracks = x.tracks;
         };
-        places.save(s.io, config, first, list) catch |err| return text(req, .internal_server_error, @errorName(err));
+        places.save(s.io, file_path, first, list) catch |err| return text(req, .internal_server_error, @errorName(err));
         log.info("library → {s}: starting again", .{chosen});
         s.restart.store(true, .release);
         try respondJson(req, "{\"restart\":true}");
@@ -1419,6 +1422,8 @@ pub const Server = struct {
         const name = if (json.device) |n| if (n.len > 0) n else null else null;
         log.info("switching output to {s}", .{name orelse "the default device"});
         s.out.switchDevice(name) catch |err| return text(req, .internal_server_error, @errorName(err));
+        // Opened as asked, it is the next launch's too; the default otherwise.
+        if (s.config_dir) |d| config.write(s.io, d, "device", if (s.out.cfg.device != null) name else null) catch |err| log.warn("output device not kept: {t}", .{err});
         try req.respond("", .{ .status = .accepted });
     }
 
