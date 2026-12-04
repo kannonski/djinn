@@ -222,11 +222,34 @@ within 8% yellow, half and double time included, and a compatible key green.
 Up to three style chips a track, scored 0.2 or more, solid from 0.6, lighter
 from 0.4, outlined below; green when the deck playing has that style too; a
 click on one lists that style's tracks. The list's tempo is the analysis'; a
-loaded deck's comes from djinn-beats and can differ by a few tenths.
+loaded deck's comes from djinn-beats and can differ by a few tenths. A Mood
+column shows the track's mood (the one of happy, sad, aggressive, relaxed,
+party it stands out on: a standard deviation or more above the library) and
+tone (dark or bright, likewise); hidden on a phone.
+
+Words of the filter that are one thing only: `bpm:120-126` (`bpm:126` is
+within 3%, `bpm:118-` has no top), `key:8a` (`key:8a~` with the keys that
+mix with it), `mood:happy|sad|aggressive|relaxed|party|dark|bright|vocal|inst`,
+`energy:5-7` (1-10) and `beats:steady|drifts|4/4|3/4`; they all have to
+hold. "Filters ▾" by the search writes them from controls, its count the
+words in use.
+
+An ⓘ on a deck or a row opens the track's drawer (a sheet on a phone): its
+tempo (start→end when it drifts 1% or more), key, bars (meter, steady or
+how far its tempo drifts) and its tempo through the track; its Camelot
+neighbours, those it mixes with marked; where it stands in the library on
+each feel (the share of tracks below it, its mood highlighted), its styles
+and energy. Then what the picks match on (sound, BPM, key, beats, style,
+mood, energy, kept by each browser), "Show in the list" (the filter words
+for those, the sound aside) and "Load on" the deck the picks don't follow
+(the other one when the track is already loaded).
 
 In Live, above the list, the tracks that sound most like the deck playing's
 and mix with it (tempo within 8%, a compatible key); with both playing, the
-one started last's. A click loads one on the other deck. Settings, Display
+one started last's. What they match on is picked in the track drawer: sound
+and key by default; with other aspects, each is scored 0 to 1 against the
+track, standardized over the tracks within 8%, and summed (the sound
+re-scored exactly on the best 1,024), the shown likeness their mean. A click loads one on the other deck. Settings, Display
 picks how: Rows (the first two pinned atop the list, in its columns), Chips
 (two lines of as many as fit, up to 16, with how alike they sound in bars;
 the default) or Sections (the first two with their sections: a tap picks the
@@ -297,11 +320,16 @@ Made for hundreds of thousands of tracks (`zig/library.zig`):
   would have taken 1.4 GB of memory.
 
 `GET /api/library?q=&sort=i|name|bpm|key|style&desc=0|1&from=&n=[&list=ID]`
-answers `{count, from, rows: [[id, number, name, bpm, camelot, key, styles], …],
-decks}` and makes that view the one the browse knobs walk;
+answers `{count, from, rows: [[id, number, name, bpm, camelot, key, styles,
+mood, tone], …], decks}` and makes that view the one the browse knobs walk;
 `POST /api/library?i=ID[&deck=a|b]`;
-`GET /api/library/alike?i=ID&bpm=&key=8A[&not=ID][&n=5]` answers up to n (1-20)
-`[[id, name, bpm, camelot, likeness, styles], …]`;
+`GET /api/library/alike?i=ID&bpm=&key=8A[&not=ID][&n=5][&on=sound,bpm,key,beats,style,mood,energy]`
+answers up to n (1-20) `[[id, name, bpm, camelot, likeness, styles], …]`;
+`GET /api/library/track?i=ID` answers the drawer's `{id, name, title, artist,
+album, label, year, bpm, ends, camelot, key, energy, styles: [[label, score]],
+feels, ranks, mood, tone, vocal, meter, steady, tempo, drift}` (`ranks`: each
+feel's share of the tracks below it; `tempo`: 48 points through the track;
+`drift`: the share of its tempo the middle 80% of them span);
 `GET /api/lists` answers `{gen, keeps, lists: [{id, kind, name, n, first}, …]}`;
 `POST /api/lists` takes `{"op": "new", "kind": "gig"|"crate", "name"}`,
 `{"op": "rename", "list", "name"}`, `{"op": "delete", "list"}` or
@@ -333,8 +361,8 @@ track's own octave first, so a stretch counted at half time does not pull it
 off). On the 13,456 tracks of a 14,256-track library with enough beats, 14%
 start and 11% end more than 2% off their one tempo, and 13% end more than 4%
 off where they start (live bands speeding up, mostly); kept in the journal
-(`R id start end`, -1 for too few beats) and filled in at start for tracks
-beaten before. A row that drifts 1% or more shows both, start→end. Each is scored on what DJs
+(`R id start end beat`, -1 for too few beats; `beat` the meter, +128 when
+steady, 255 for none) and filled in at start for tracks beaten before. A row that drifts 1% or more shows both, start→end. Each is scored on what DJs
 weigh going from one track to the next, fitted on the real transitions below
 (a conditional logit over the tracks within 8%): how much it sounds like the
 track (7.5 × the sounds-like cosine), its tempo (−14 × how far off), its style

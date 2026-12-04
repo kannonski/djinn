@@ -71,6 +71,12 @@ pub const Library = struct {
     sounds: std.ArrayList(Sound) = .empty,
     basis: ?*Basis = null,
     jc: JourneyCache = .{},
+    /// What the list shows and filters on that takes the whole library to
+    /// say: each track's energy 1-10 (0 unknown) and `Mood`. Guarded by
+    /// `query_lock`.
+    traits: struct { gen: u64 = 0, tracks: usize = 0, level: std.ArrayList(u8) = .empty, mood: std.ArrayList(Mood) = .empty } = .{},
+    /// Where djinn-beats' files are (Tools.beats), for a track's tempo.
+    beats_dir: ?[]const u8 = null,
 
     /// The view the browse knobs walk: the last a page asked for, all tracks
     /// by path until then. Guarded by `query_lock`, as is all below.
@@ -139,10 +145,19 @@ pub const Library = struct {
         audio: u64 = 0,
         /// The tempo it starts and ends at (`endTempos`); 0: unknown.
         ends: [2]f32 = .{ 0, 0 },
+        /// Beats a bar as the decks find them, | `beat_steady` on a constant
+        /// grid; 0 unknown, `beat_none` none to be had.
+        beat: u8 = 0,
     };
+    pub const beat_steady: u8 = 0x80;
+    pub const beat_none: u8 = 0xff;
 
     /// djinn-moods' columns, in order.
     pub const Feel = enum { voice, bright, dance, happy, sad, aggressive, relaxed, party };
+    const mood_feels = [_]Feel{ .happy, .sad, .aggressive, .relaxed, .party };
+    /// A track's mood (1 + its index in `mood_feels`), tone (dark, bright) and
+    /// voice (instrumental, vocal); 0 each: none or unknown.
+    pub const Mood = packed struct(u8) { mood: u3 = 0, tone: u2 = 0, voice: u2 = 0, _: u1 = 0 };
     const feels_n = std.enums.values(Feel).len;
     const no_feel: u8 = 255;
 
@@ -352,6 +367,8 @@ pub const Library = struct {
         l.sounds.deinit(gpa);
         l.jc.index.deinit(gpa);
         l.jc.below.deinit(gpa);
+        l.traits.level.deinit(gpa);
+        l.traits.mood.deinit(gpa);
         l.paths.deinit(gpa);
         l.ids.deinit(gpa);
         l.moved.deinit(gpa);
@@ -543,11 +560,12 @@ pub const Library = struct {
         l.mark(id, Flag.beaten, &l.beaten);
     }
 
-    fn setEnds(l: *Library, id: u32, ends: [2]f32) void {
+    fn setEnds(l: *Library, id: u32, ends: [2]f32, beat: u8) void {
         l.lock.lockSharedUncancelable(l.io);
         defer l.lock.unlockShared(l.io);
         if (id >= l.paths.items.len) return;
         l.tracks.items(.ends)[id] = ends;
+        l.tracks.items(.beat)[id] = beat;
         _ = l.gen.fetchAdd(1, .release);
     }
 
@@ -733,6 +751,9 @@ pub const Library = struct {
     //                          they are kept under (-: none)
     //   C id [+|-]             djinn-sections' sections kept (+: and its
     //                          stems; -: could not be)
+    //   R id start end bars    the tempo its beats start and end at (-1: too
+    //                          few), its beats a bar + 128 on a constant
+    //                          grid (255: none; missing in older lines)
 
     fn replay(l: *Library, data: []const u8) !void {
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -798,7 +819,9 @@ pub const Library = struct {
                     const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
                     const a = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
                     const b = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
-                    l.setEnds(id, .{ a, b });
+                    // Kept before the bars were: 0, found again.
+                    const beat = if (f.next()) |x| std.fmt.parseInt(u8, x, 10) catch 0 else 0;
+                    l.setEnds(id, .{ a, b }, beat);
                 },
                 'C' => {
                     var f = std.mem.splitScalar(u8, rest, '\t');
@@ -927,6 +950,7 @@ pub const Library = struct {
             };
         }
         if (tools.styles != null or tools.moods != null) l.tasks.concurrent(l.io, modelWorker, .{ l, tools }) catch |err| log.warn("styles: {t}", .{err});
+        if (tools.beats) |p| l.beats_dir = p.dir;
         if (tools.beats != null or tools.sections != null) {
             l.prep = (if (tools.beats != null) Flag.beaten else 0) | (if (tools.sections != null) Flag.sectioned else 0) | (if (tools.stems != null) Flag.stemmed else 0);
             l.tasks.concurrent(l.io, prepareWorker, .{ l, tools }) catch |err| log.warn("analysis ahead: {t}", .{err});
@@ -1394,8 +1418,8 @@ pub const Library = struct {
                 if (hex != null) {
                     // -1: none to be found, so not looked for again.
                     const ends: [2]f32 = if (b.ends[0] > 0) b.ends else .{ -1, -1 };
-                    l.setEnds(id, ends);
-                    l.appendFmt("R\t{d}\t{d:.2}\t{d:.2}\n", .{ id, ends[0], ends[1] });
+                    l.setEnds(id, ends, b.beat);
+                    l.appendFmt("R\t{d}\t{d:.2}\t{d:.2}\t{d}\n", .{ id, ends[0], ends[1], b.beat });
                 }
             },
             .sections => {
@@ -1405,10 +1429,10 @@ pub const Library = struct {
         }
     }
 
-    const Beaten = struct { bpm: f32 = 0, ends: [2]f32 = .{ 0, 0 } };
+    const Beaten = struct { bpm: f32 = 0, ends: [2]f32 = .{ 0, 0 }, beat: u8 = beat_none };
 
     /// The bpm a deck takes from djinn-beats' beats in `dir`/`hex`.beats (0:
-    /// none), and the tempo they start and end at.
+    /// none), the tempo they start and end at, and the bars and grid.
     fn beatsOf(l: *Library, dir: Io.Dir, hex: []const u8) Beaten {
         var buf: [64]u8 = undefined;
         const file = std.fmt.bufPrint(&buf, "{s}.beats", .{hex}) catch return .{};
@@ -1418,11 +1442,12 @@ pub const Library = struct {
         var a = djinn.track.unanalysed(44100, @floatCast(n.beats[n.beats.len - 1] + 1));
         defer a.deinit(l.gpa);
         a.useBeats(l.gpa, n) catch return .{};
-        return .{ .bpm = a.bpm, .ends = endTempos(n.beats, a.bpm) };
+        const beat: u8 = if (n.beats.len < 16) beat_none else a.meter | if (a.steady) beat_steady else 0;
+        return .{ .bpm = a.bpm, .ends = endTempos(n.beats, a.bpm), .beat = beat };
     }
 
     /// The tempo each track found ahead before `endTempos` was starts and
-    /// ends at, from its beats.
+    /// ends at, and its bars and grid, from its beats.
     fn fillEnds(l: *Library, p: Prep) Io.Cancelable!void {
         const io = l.io;
         var dir = Io.Dir.cwd().openDir(io, p.dir, .{}) catch return;
@@ -1433,16 +1458,16 @@ pub const Library = struct {
             const audio_id: ?u64 = blk: {
                 l.lock.lockSharedUncancelable(io);
                 defer l.lock.unlockShared(io);
-                if (id >= l.paths.items.len) return if (filled > 0) log.info("start and end tempo of {d} tracks", .{filled});
+                if (id >= l.paths.items.len) return if (filled > 0) log.info("start and end tempo, bars of {d} tracks", .{filled});
                 const t = l.tracks.slice();
-                if (l.flagsOf(id) & Flag.beaten == 0 or t.items(.ends)[id][0] != 0 or t.items(.audio)[id] == 0) break :blk null;
+                if (l.flagsOf(id) & Flag.beaten == 0 or (t.items(.ends)[id][0] != 0 and t.items(.beat)[id] != 0) or t.items(.audio)[id] == 0) break :blk null;
                 break :blk t.items(.audio)[id];
             };
             var buf: [32]u8 = undefined;
             const b = l.beatsOf(dir, std.fmt.bufPrint(&buf, "{x:0>16}", .{audio_id orelse continue}) catch continue);
             const ends: [2]f32 = if (b.ends[0] > 0) b.ends else .{ -1, -1 };
-            l.setEnds(id, ends);
-            l.appendFmt("R\t{d}\t{d:.2}\t{d:.2}\n", .{ id, ends[0], ends[1] });
+            l.setEnds(id, ends, b.beat);
+            l.appendFmt("R\t{d}\t{d:.2}\t{d:.2}\t{d}\n", .{ id, ends[0], ends[1], b.beat });
             filled += 1;
             if (filled % 256 == 0) try io.checkCancel();
         }
@@ -1527,6 +1552,7 @@ pub const Library = struct {
         const words = try l.matchers(arena.allocator(), q);
         const n = l.paths.items.len;
         const t = l.tracks.slice();
+        try l.listTraits(t);
         const rank = l.rank.items;
         l.view.clearRetainingCapacity();
         l.view_num.clearRetainingCapacity();
@@ -1547,7 +1573,7 @@ pub const Library = struct {
                 const id = ids[at];
                 if (id >= n or rank[id] == none) continue;
                 for (words) |*w| {
-                    if (!w.matches(t, id)) break;
+                    if (!w.matches(l, t, id)) break;
                 } else {
                     l.view.appendAssumeCapacity(id);
                     l.view_num.appendAssumeCapacity(@intCast(at + 1));
@@ -1567,7 +1593,7 @@ pub const Library = struct {
                 if (id >= n) continue;
                 const num: u32 = if (scope != null) (place.get(id) orelse continue) else 0;
                 for (words) |*w| {
-                    if (!w.matches(t, id)) break;
+                    if (!w.matches(l, t, id)) break;
                 } else {
                     l.view.appendAssumeCapacity(id);
                     if (scope != null) l.view_num.appendAssumeCapacity(num);
@@ -1590,14 +1616,96 @@ pub const Library = struct {
         /// Styles whose name has (or, quoted, is) the word.
         styles: std.DynamicBitSetUnmanaged,
         key: u8,
+        /// A word such as `bpm:120-126`: that alone (`only`).
+        only: ?Only = null,
 
-        fn matches(m: *const Matcher, t: std.MultiArrayList(Track).Slice, id: u32) bool {
+        fn matches(m: *const Matcher, l: *Library, t: std.MultiArrayList(Track).Slice, id: u32) bool {
+            if (m.only) |o| return o.matches(l, t, id);
             if (m.paths) |p| if (p.isSet(id)) return true;
             if (m.key != no_key and t.items(.key)[id] == m.key) return true;
             for (t.items(.styles)[id], t.items(.scores)[id]) |s, sc| {
                 if (s != no_style and sc >= min_score and s < m.styles.bit_length and m.styles.isSet(s)) return true;
             }
             return false;
+        }
+    };
+
+    /// `bpm:120-126` (one tempo: within 3%), `key:8a` (`8a~`: and those
+    /// that mix with it), `mood:happy|sad|aggressive|relaxed|party|dark|
+    /// bright|vocal|inst`, `energy:5-7`, `beats:steady|drifts|4/4|3/4`.
+    const Only = union(enum) {
+        bpm: [2]f32,
+        key: u8,
+        mixes: u8,
+        mood: u3,
+        tone: u2,
+        voice: u2,
+        energy: [2]u8,
+        steady: bool,
+        meter: u8,
+
+        fn parse(w: []const u8) ?Only {
+            const c = std.mem.indexOfScalar(u8, w, ':') orelse return null;
+            const k = w[0..c];
+            const v = w[c + 1 ..];
+            if (std.mem.eql(u8, k, "bpm")) {
+                const r = range(v) orelse return null;
+                return .{ .bpm = if (r[0] == r[1]) .{ r[0] * 0.97, r[0] * 1.03 } else r };
+            }
+            if (std.mem.eql(u8, k, "energy")) {
+                const r = range(v) orelse return null;
+                return .{ .energy = .{ @intFromFloat(std.math.clamp(r[0], 0, 10)), @intFromFloat(std.math.clamp(r[1], 0, 10)) } };
+            }
+            if (std.mem.eql(u8, k, "key")) {
+                const mix = std.mem.endsWith(u8, v, "~");
+                const code = camelotCode(if (mix) v[0 .. v.len - 1] else v);
+                if (code == no_key) return null;
+                return if (mix) .{ .mixes = code } else .{ .key = code };
+            }
+            if (std.mem.eql(u8, k, "mood")) {
+                for (mood_feels, 1..) |f, j| if (std.mem.eql(u8, v, @tagName(f))) return .{ .mood = @intCast(j) };
+                if (std.mem.eql(u8, v, "dark")) return .{ .tone = 1 };
+                if (std.mem.eql(u8, v, "bright")) return .{ .tone = 2 };
+                if (std.mem.eql(u8, v, "inst")) return .{ .voice = 1 };
+                if (std.mem.eql(u8, v, "vocal")) return .{ .voice = 2 };
+                return null;
+            }
+            if (std.mem.eql(u8, k, "beats")) {
+                if (std.mem.eql(u8, v, "steady")) return .{ .steady = true };
+                if (std.mem.eql(u8, v, "drifts")) return .{ .steady = false };
+                if (v.len == 3 and v[1] == '/' and v[2] == '4' and (v[0] == '3' or v[0] == '4')) return .{ .meter = v[0] - '0' };
+                return null;
+            }
+            return null;
+        }
+
+        /// "a-b", "a" or "a-" (no top).
+        fn range(v: []const u8) ?[2]f32 {
+            const d = std.mem.indexOfScalarPos(u8, v, 1, '-');
+            const a = std.fmt.parseFloat(f32, if (d) |x| v[0..x] else v) catch return null;
+            const b = if (d) |x| (if (x + 1 == v.len) std.math.inf(f32) else std.fmt.parseFloat(f32, v[x + 1 ..]) catch return null) else a;
+            return .{ @min(a, b), @max(a, b) };
+        }
+
+        fn matches(o: Only, l: *Library, t: std.MultiArrayList(Track).Slice, id: u32) bool {
+            const tr = &l.traits;
+            const m: Mood = if (id < tr.mood.items.len) tr.mood.items[id] else .{};
+            const beat = t.items(.beat)[id];
+            const beaten = beat != 0 and beat != beat_none;
+            return switch (o) {
+                .bpm => |r| l.flagsOf(id) & Flag.analysed != 0 and t.items(.bpm)[id] >= r[0] and t.items(.bpm)[id] <= r[1],
+                .key => |k| t.items(.key)[id] == k,
+                .mixes => |k| keysMix(t.items(.key)[id], k),
+                .mood => |x| m.mood == x,
+                .tone => |x| m.tone == x,
+                .voice => |x| m.voice == x,
+                .energy => |r| blk: {
+                    const lv: u8 = if (id < tr.level.items.len) tr.level.items[id] else 0;
+                    break :blk lv != 0 and lv >= r[0] and lv <= r[1];
+                },
+                .steady => |s| beaten and (beat & beat_steady != 0) == s,
+                .meter => |n| beaten and beat & ~beat_steady == n,
+            };
         }
     };
 
@@ -1615,6 +1723,10 @@ pub const Library = struct {
             var w: std.ArrayList(u8) = .empty;
             try fold(a, &w, std.mem.trim(u8, q[from..end], " "));
             if (w.items.len == 0) continue;
+            if (!quoted) if (Only.parse(w.items)) |o| {
+                try out.append(a, .{ .paths = null, .styles = try .initEmpty(a, 0), .key = no_key, .only = o });
+                continue;
+            };
             var m: Matcher = .{ .paths = null, .styles = try .initEmpty(a, l.labels.items.len), .key = if (quoted) no_key else camelotCode(w.items) };
             for (l.labels.items, 0..) |label, s| {
                 var sn: std.ArrayList(u8) = .empty;
@@ -1803,6 +1915,7 @@ pub const Library = struct {
         const hi = @min(from +| n, v.len);
         l.lock.lockSharedUncancelable(l.io);
         defer l.lock.unlockShared(l.io);
+        try l.listTraits(l.tracks.slice());
         l.want(v[lo..hi]);
         try w.print("{{\"count\":{d},\"from\":{d},\"rows\":[", .{ v.len, lo });
         const nums = l.view_num.items;
@@ -1834,6 +1947,9 @@ pub const Library = struct {
         try js.write(keyName(k));
         var buf: [512]u8 = undefined;
         try js.write(l.styleText(&buf, id));
+        const m = if (id < l.traits.mood.items.len) l.traits.mood.items[id] else Mood{};
+        try js.write(moodName(m));
+        try js.write(toneName(m));
         try js.endArray();
     }
 
@@ -1857,7 +1973,7 @@ pub const Library = struct {
     /// styles]:
     /// the cosine of their embeddings, each dimension standardized over the
     /// library. Empty until `ref` is embedded.
-    pub fn alike(l: *Library, w: *Io.Writer, ref: u32, bpm: f32, key: u8, not: u32, n: usize) !void {
+    pub fn alike(l: *Library, w: *Io.Writer, ref: u32, bpm: f32, key: u8, not: u32, n: usize, on: Aspects) !void {
         const io = l.io;
         l.emb_lock.lockUncancelable(io);
         defer l.emb_lock.unlock(io);
@@ -1866,10 +1982,17 @@ pub const Library = struct {
         const kept = try l.gpa.alloc(Cand, @max(n, keep));
         defer l.gpa.free(kept);
         var best: []const Cand = &.{};
-        if (ref < l.paths.items.len and l.flagsOf(ref) & Flag.embedded != 0 and bpm > 0 and l.stats != null and l.stats.?.count > 1) {
-            try l.mapEmbeddings();
-            defer l.unmapEmbeddings();
-            if ((@as(usize, ref) + 1) * record <= l.emb_map.len) best = l.rankAlike(kept, ref, bpm, key, not);
+        if (ref < l.paths.items.len and bpm > 0) {
+            const embedded = l.flagsOf(ref) & Flag.embedded != 0 and l.stats != null and l.stats.?.count > 1;
+            if (embedded) try l.mapEmbeddings();
+            defer if (embedded) l.unmapEmbeddings();
+            const sound = on.contains(.sound) and embedded and (@as(usize, ref) + 1) * record <= l.emb_map.len;
+            var rest = on;
+            rest.remove(.sound);
+            rest.remove(.key);
+            if (on.contains(.sound) and rest.count() == 0) {
+                if (sound) best = l.rankAlike(kept, ref, bpm, key, not, on.contains(.key));
+            } else best = try l.rankBy(kept, ref, bpm, key, not, on, sound);
         }
         try w.writeByte('[');
         const t = l.tracks.slice();
@@ -1893,7 +2016,7 @@ pub const Library = struct {
 
     /// The sounds rank them all, the full cosine the `kept.len` best; best
     /// first.
-    fn rankAlike(l: *Library, kept: []Cand, ref: u32, bpm: f32, key: u8, not: u32) []Cand {
+    fn rankAlike(l: *Library, kept: []Cand, ref: u32, bpm: f32, key: u8, not: u32, mix: bool) []Cand {
         var lk: Likeness = undefined;
         lk.init(l, ref);
         const near = Near.init(l, ref);
@@ -1906,12 +2029,277 @@ pub const Library = struct {
             const f = @atomicLoad(u16, &t.items(.flags)[id], .acquire);
             if (f & (Flag.embedded | Flag.analysed | Flag.hidden) != Flag.embedded | Flag.analysed) continue;
             const b = t.items(.bpm)[id];
-            if (b <= 0 or @abs(bpmOff(b, bpm)) > 0.08 or !keysMix(t.items(.key)[id], key)) continue;
+            if (b <= 0 or @abs(bpmOff(b, bpm)) > 0.08 or (mix and !keysMix(t.items(.key)[id], key))) continue;
             const sim = if (near) |*nr| nr.of(l, id) orelse lk.of(l, id) else lk.of(l, id);
             best.offer(.{ .id = id, .score = sim, .embedded = true });
         }
         for (best.items[0..best.n]) |*c| c.score = lk.of(l, c.id);
         return best.sorted();
+    }
+
+    /// Track `id` in full, as JSON {id, name, title, artist, album, year,
+    /// label, bpm, ends: [start, end] (null: unknown), camelot, key, energy
+    /// 1-10 (0: unknown), styles: [[label, score], …], feels: {voice, bright,
+    /// dance, happy, sad, aggressive, relaxed, party: probability} (null:
+    /// unknown), mood, tone, vocal (null: unknown), meter (null: unknown),
+    /// steady, tempo: its tempo through the track (`tempoCurve`, null: no
+    /// beats), drift}; null for no such track.
+    pub fn info(l: *Library, w: *Io.Writer, id: u32) !void {
+        const io = l.io;
+        const gpa = l.gpa;
+        const audio_id, const beat_bpm = blk: {
+            l.lock.lockSharedUncancelable(io);
+            defer l.lock.unlockShared(io);
+            if (id >= l.paths.items.len) return w.writeAll("null");
+            const t = l.tracks.slice();
+            break :blk .{ if (l.flagsOf(id) & Flag.beaten != 0) t.items(.audio)[id] else 0, t.items(.bpm)[id] };
+        };
+        // Its beats read with no lock held.
+        var curve: [curve_n]f32 = undefined;
+        var drift: ?f32 = null;
+        if (l.beats_dir) |bd| if (audio_id != 0) {
+            var dir = Io.Dir.cwd().openDir(io, bd, .{}) catch null;
+            defer if (dir) |*d| d.close(io);
+            var buf: [32]u8 = undefined;
+            const file = std.fmt.bufPrint(&buf, "{x:0>16}.beats", .{audio_id}) catch unreachable;
+            if (dir) |d| if (djinn.netbeats.read(gpa, io, d, file) catch null) |nb| {
+                defer nb.deinit(gpa);
+                // The beats as a deck has them: a steady track's on its grid.
+                if (nb.beats.len > 0) {
+                    var a = djinn.track.unanalysed(44100, @floatCast(nb.beats[nb.beats.len - 1] + 1));
+                    defer a.deinit(gpa);
+                    a.useBeats(gpa, nb) catch {};
+                    drift = try tempoCurve(gpa, a.beats, if (a.bpm > 0) a.bpm else beat_bpm, &curve);
+                }
+            };
+        };
+        l.emb_lock.lockUncancelable(io);
+        defer l.emb_lock.unlock(io);
+        l.lock.lockSharedUncancelable(io);
+        defer l.lock.unlockShared(io);
+        const t = l.tracks.slice();
+        const jc = try l.journeyCache(t, false);
+        var js: std.json.Stringify = .{ .writer = w };
+        try js.beginObject();
+        try js.objectField("id");
+        try js.write(id);
+        try js.objectField("name");
+        try js.write(baseName(l.paths.items[id]));
+        for ([_][]const u8{ "title", "artist", "album", "label" }, 0..) |f, k| {
+            try js.objectField(f);
+            try js.write(tag(t, id, k));
+        }
+        try js.objectField("year");
+        try js.write(t.items(.year)[id]);
+        try js.objectField("bpm");
+        const bpm = t.items(.bpm)[id];
+        if (l.flagsOf(id) & Flag.analysed == 0 or bpm <= 0) try js.write(null) else try js.print("{d:.1}", .{bpm});
+        try js.objectField("ends");
+        const e = t.items(.ends)[id];
+        if (e[0] > 0) try js.print("[{d:.1},{d:.1}]", .{ e[0], e[1] }) else try js.write(null);
+        try js.objectField("camelot");
+        try js.write(camelotName(t.items(.key)[id]));
+        try js.objectField("key");
+        try js.write(keyName(t.items(.key)[id]));
+        try js.objectField("energy");
+        try js.write(level(jc.index.items, jc.index.items[id]));
+        try js.objectField("styles");
+        try js.beginArray();
+        for (t.items(.styles)[id], t.items(.scores)[id]) |s, sc| if (s != no_style) {
+            try js.beginArray();
+            try js.write(l.labels.items[s]);
+            try js.print("{d:.3}", .{@as(f32, @floatFromInt(sc)) / 250});
+            try js.endArray();
+        };
+        try js.endArray();
+        try js.objectField("feels");
+        const fv = t.items(.feels)[id];
+        if (fv[0] == no_feel) try js.write(null) else {
+            try js.beginObject();
+            for (fv, 0..) |v, f| {
+                try js.objectField(@tagName(@as(Feel, @enumFromInt(f))));
+                try js.print("{d:.3}", .{@as(f32, @floatFromInt(v)) / 250});
+            }
+            try js.endObject();
+        }
+        // The share of the tracks known below it, each feel: what its mood is read from.
+        try js.objectField("ranks");
+        if (fv[0] == no_feel) try js.write(null) else {
+            var below: [fv.len]f32 = @splat(0);
+            var known: f32 = 0;
+            for (t.items(.feels)) |o| if (o[0] != no_feel) {
+                known += 1;
+                for (&below, o, fv) |*b, x, y| b.* += if (x < y) 1 else if (x == y) 0.5 else 0;
+            };
+            try js.beginObject();
+            for (below, 0..) |b, f| {
+                try js.objectField(@tagName(@as(Feel, @enumFromInt(f))));
+                try js.print("{d:.3}", .{b / known});
+            }
+            try js.endObject();
+        }
+        const m = moodOf(&jc.fz, t, id);
+        try js.objectField("mood");
+        try js.write(moodName(m));
+        try js.objectField("tone");
+        try js.write(toneName(m));
+        try js.objectField("vocal");
+        if (m.voice == 0) try js.write(null) else try js.write(m.voice == 2);
+        const beat = t.items(.beat)[id];
+        const beaten = beat != 0 and beat != beat_none;
+        try js.objectField("meter");
+        if (beaten) try js.write(beat & ~beat_steady) else try js.write(null);
+        try js.objectField("steady");
+        if (beaten) try js.write(beat & beat_steady != 0) else try js.write(null);
+        try js.objectField("tempo");
+        if (drift != null) {
+            try js.beginArray();
+            for (curve) |x| try js.print("{d:.1}", .{x});
+            try js.endArray();
+        } else try js.write(null);
+        try js.objectField("drift");
+        if (drift) |d| try js.print("{d:.4}", .{d}) else try js.write(null);
+        try js.endObject();
+    }
+
+    /// What the picks can be like the track on: `sound` (its embedding),
+    /// `bpm` (the closer the better), `key` (only those that mix, the same
+    /// one first), `beats` (bars and grid), `style`, `mood` (djinn-moods'
+    /// eight) and `energy`.
+    pub const Aspect = enum { sound, bpm, key, beats, style, mood, energy };
+    pub const Aspects = std.EnumSet(Aspect);
+
+    /// `rankAlike` on more than the sound: each aspect of `on` scored 0-1
+    /// for every track within 8% (that mixes, with `key`), standardized over
+    /// them and summed; each pick's score is then its aspects' mean.
+    /// `sound`: the embeddings are mapped and `ref` has one.
+    fn rankBy(l: *Library, kept: []Cand, ref: u32, bpm: f32, key: u8, not: u32, on: Aspects, sound: bool) ![]Cand {
+        const gpa = l.gpa;
+        const t = l.tracks.slice();
+        const jc = try l.journeyCache(t, true);
+        var used: [7]Aspect = undefined;
+        var k: usize = 0;
+        var it = on.iterator();
+        while (it.next()) |a| if (a != .sound or sound) {
+            used[k] = a;
+            k += 1;
+        };
+        if (k == 0) return kept[0..0];
+        var lk: Likeness = undefined;
+        if (sound) lk.init(l, ref);
+        const near = if (sound) Near.init(l, ref) else null;
+        var zr: [feels_n]?f32 = undefined;
+        for (&zr, 0..) |*z, f| z.* = jc.fz.z(t, ref, @enumFromInt(f));
+        const map_n = l.emb_map.len / record;
+        var ids: std.ArrayList(u32) = .empty;
+        defer ids.deinit(gpa);
+        var raw: std.ArrayList(f32) = .empty;
+        defer raw.deinit(gpa);
+        for (0..l.paths.items.len) |i| {
+            const id: u32 = @intCast(i);
+            if (id == ref or id == not) continue;
+            const f = @atomicLoad(u16, &t.items(.flags)[id], .acquire);
+            if (f & (Flag.analysed | Flag.hidden) != Flag.analysed) continue;
+            if (sound and (f & Flag.embedded == 0 or id >= map_n)) continue;
+            const b = t.items(.bpm)[id];
+            if (b <= 0 or @abs(bpmOff(b, bpm)) > 0.08) continue;
+            if (on.contains(.key) and !keysMix(t.items(.key)[id], key)) continue;
+            try ids.append(gpa, id);
+            for (used[0..k]) |a| try raw.append(gpa, switch (a) {
+                .sound => if (near) |*nr| nr.of(l, id) orelse lk.of(l, id) else lk.of(l, id),
+                else => l.aspectScore(t, jc, &zr, a, ref, id, bpm, key),
+            });
+        }
+        if (ids.items.len == 0) return kept[0..0];
+        var mu: [7]f32 = @splat(0);
+        var inv: [7]f32 = @splat(0);
+        for (0..k) |j| {
+            var s: f64 = 0;
+            var ss: f64 = 0;
+            for (0..ids.items.len) |r| {
+                const x = raw.items[r * k + j];
+                s += x;
+                ss += x * x;
+            }
+            const m = s / @as(f64, @floatFromInt(ids.items.len));
+            const sd = @sqrt(@max(ss / @as(f64, @floatFromInt(ids.items.len)) - m * m, 0));
+            mu[j] = @floatCast(m);
+            inv[j] = if (sd > 1e-6) @floatCast(1 / sd) else 0;
+        }
+        var best: Best = .{ .items = kept };
+        for (ids.items, 0..) |id, r| {
+            var z: f32 = 0;
+            for (0..k) |j| z += (raw.items[r * k + j] - mu[j]) * inv[j];
+            best.offer(.{ .id = id, .score = z, .embedded = sound });
+        }
+        const top = best.sorted();
+        // The sound again, exact, for those kept, and their order by it.
+        if (sound) {
+            for (top) |*c| {
+                var z: f32 = 0;
+                for (used[0..k], 0..) |a, j| {
+                    const x = if (a == .sound) lk.of(l, c.id) else l.aspectScore(t, jc, &zr, a, ref, c.id, bpm, key);
+                    z += (x - mu[j]) * inv[j];
+                }
+                c.score = z;
+            }
+            std.mem.sort(Cand, top, {}, Cand.better);
+        }
+        // The score shown: the aspects' mean.
+        for (top) |*c| {
+            var s: f32 = 0;
+            for (used[0..k]) |a| s += if (a == .sound) @max(lk.of(l, c.id), 0) else l.aspectScore(t, jc, &zr, a, ref, c.id, bpm, key);
+            c.score = s / @as(f32, @floatFromInt(k));
+        }
+        return top;
+    }
+
+    /// Track `id` like `ref` on `a`, 0-1 (0.5: not known for one of them).
+    fn aspectScore(l: *Library, t: TrackSlice, jc: *const JourneyCache, zr: *const [feels_n]?f32, a: Aspect, ref: u32, id: u32, bpm: f32, key: u8) f32 {
+        _ = l;
+        return switch (a) {
+            .sound => 0,
+            .bpm => 1 - @min(@abs(bpmOff(t.items(.bpm)[id], bpm)) / 0.08, 1),
+            .key => if (t.items(.key)[id] == key) 1 else if (keysMix(t.items(.key)[id], key)) 0.5 else 0,
+            .beats => blk: {
+                const x = t.items(.beat)[ref];
+                const y = t.items(.beat)[id];
+                if (x == 0 or x == beat_none or y == 0 or y == beat_none) break :blk 0.5;
+                break :blk @as(f32, if (x & ~beat_steady == y & ~beat_steady) 0.5 else 0) + @as(f32, if (x & beat_steady == y & beat_steady) 0.5 else 0);
+            },
+            .style => blk: {
+                var total: f32 = 0;
+                var shared: f32 = 0;
+                for (t.items(.styles)[ref], t.items(.scores)[ref]) |s, sc| {
+                    if (s == no_style or sc < min_score) continue;
+                    total += @floatFromInt(sc);
+                    for (t.items(.styles)[id], t.items(.scores)[id]) |s2, sc2| if (s2 == s) {
+                        shared += @floatFromInt(@min(sc, sc2));
+                    };
+                }
+                break :blk if (total > 0) shared / total else 0.5;
+            },
+            .mood => blk: {
+                var d: f32 = 0;
+                var m: f32 = 0;
+                for (zr, 0..) |z, f| if (z) |x| if (jc.fz.z(t, id, @enumFromInt(f))) |y| {
+                    d += @abs(x - y);
+                    m += 1;
+                };
+                break :blk if (m > 0) 1 - @min(d / m / 2, 1) else 0.5;
+            },
+            .energy => blk: {
+                const lx = energyLevel(jc, ref);
+                const ly = energyLevel(jc, id);
+                break :blk if (lx == 0 or ly == 0) 0.5 else 1 - @as(f32, @floatFromInt(@max(lx, ly) - @min(lx, ly))) / 9;
+            },
+        };
+    }
+
+    /// 1-10 as `level`, from the ranks `journeyCache(…, true)` keeps; 0 unknown.
+    fn energyLevel(jc: *const JourneyCache, id: u32) u8 {
+        if (id >= jc.index.items.len or std.math.isNan(jc.index.items[id]) or jc.known == 0) return 0;
+        return @intCast(@min(10, 1 + jc.below.items[id] * 10 / jc.known));
     }
 
     /// The cosine of an embedding with one track's, each dimension
@@ -2560,6 +2948,58 @@ pub const Library = struct {
         return .{ bpm, e.flux, e.kick, e.low, e.high };
     }
 
+    /// Track `id`'s mood: the most of `mood_feels` a spread or more above the
+    /// library's; its tone, a spread off; its voice, from djinn-moods'.
+    fn moodOf(fz: *const FeelNorm, t: TrackSlice, id: u32) Mood {
+        var m: Mood = .{};
+        var top: f32 = 1;
+        for (mood_feels, 1..) |f, k| if (fz.z(t, id, f)) |x| if (x >= top) {
+            top = x;
+            m.mood = @intCast(k);
+        };
+        if (fz.z(t, id, .bright)) |x| m.tone = if (x <= -1) 1 else if (x >= 1) 2 else 0;
+        const v = t.items(.feels)[id][@intFromEnum(Feel.voice)];
+        if (v != no_feel) m.voice = if (v >= 125) 2 else 1;
+        return m;
+    }
+
+    fn moodName(m: Mood) []const u8 {
+        return if (m.mood == 0) "" else @tagName(mood_feels[m.mood - 1]);
+    }
+
+    fn toneName(m: Mood) []const u8 {
+        return switch (m.tone) {
+            1 => "dark",
+            2 => "bright",
+            else => "",
+        };
+    }
+
+    /// The caller holds `query_lock`, and `lock` shared.
+    fn listTraits(l: *Library, t: TrackSlice) !void {
+        const tr = &l.traits;
+        const gen = l.gen.load(.acquire);
+        const n = l.paths.items.len;
+        if (tr.gen == gen and tr.tracks == n) return;
+        const gpa = l.gpa;
+        try tr.level.resize(gpa, n);
+        try tr.mood.resize(gpa, n);
+        const index = try gpa.alloc(f32, n);
+        defer gpa.free(index);
+        l.energyIndex(t, index);
+        var sorted: std.ArrayList(f32) = .empty;
+        defer sorted.deinit(gpa);
+        for (index) |x| if (!std.math.isNan(x)) try sorted.append(gpa, x);
+        std.sort.pdq(f32, sorted.items, {}, std.sort.asc(f32));
+        for (tr.level.items, index) |*lv, x| {
+            lv.* = if (std.math.isNan(x)) 0 else @intCast(@min(10, 1 + std.sort.lowerBound(f32, sorted.items, x, orderF32) * 10 / sorted.items.len));
+        }
+        const fz = l.feelNorm(t);
+        for (tr.mood.items, 0..) |*m, i| m.* = moodOf(&fz, t, @intCast(i));
+        tr.gen = gen;
+        tr.tracks = n;
+    }
+
     /// 1-10: where `x` falls among the energies known, by tenths; 0 unknown.
     fn level(index: []const f32, x: f32) u8 {
         if (std.math.isNan(x)) return 0;
@@ -2594,17 +3034,10 @@ pub const Library = struct {
         try js.write(tag(t, id, 1));
         try js.write(t.items(.year)[id]);
         try js.write(tag(t, id, 3));
-        const voice = t.items(.feels)[id][@intFromEnum(Feel.voice)];
-        if (voice == no_feel) try js.write(null) else try js.write(voice >= 125);
-        const tone = fz.z(t, id, .bright) orelse 0;
-        try js.write(if (tone <= -1) "dark" else if (tone >= 1) "bright" else "");
-        var mood: []const u8 = "";
-        var top: f32 = 1;
-        for ([_]Feel{ .happy, .sad, .aggressive, .relaxed, .party }) |f| if (fz.z(t, id, f)) |x| if (x >= top) {
-            top = x;
-            mood = @tagName(f);
-        };
-        try js.write(mood);
+        const m = moodOf(fz, t, id);
+        if (m.voice == 0) try js.write(null) else try js.write(m.voice == 2);
+        try js.write(toneName(m));
+        try js.write(moodName(m));
         for (t.items(.ends)[id]) |e| if (e > 0) try js.print("{d:.1}", .{e}) else try js.write(null);
         try js.endArray();
     }
@@ -2706,6 +3139,26 @@ pub fn endTempos(beats: []const f64, bpm: f32) [2]f32 {
         o.* = (loc[n / 2 - 1] + loc[n / 2]) / 2;
     }
     return out;
+}
+
+pub const curve_n = 48;
+
+/// `beats`' tempo through the track into `out`: `curve_n` medians of the
+/// tempo over 8 beats (on `bpm`'s octave, as `endTempos`), and the share of
+/// `bpm` the middle 80% of those tempi span; null with too few beats.
+pub fn tempoCurve(gpa: Allocator, beats: []const f32, bpm: f32, out: *[curve_n]f32) !?f32 {
+    const span = 8;
+    if (beats.len < span + 2 * curve_n or bpm <= 0) return null;
+    const loc = try gpa.alloc(f32, beats.len - span);
+    defer gpa.free(loc);
+    for (loc, 0..) |*x, k| x.* = onOctave(60 * span / @max(beats[k + span] - beats[k], 1e-3), bpm);
+    for (out, 0..) |*o, p| {
+        const seg = loc[p * loc.len / curve_n .. (p + 1) * loc.len / curve_n];
+        std.mem.sort(f32, seg, {}, std.sort.asc(f32));
+        o.* = seg[seg.len / 2];
+    }
+    std.mem.sort(f32, loc, {}, std.sort.asc(f32));
+    return (loc[loc.len * 9 / 10] - loc[loc.len / 10]) / bpm;
 }
 
 /// `x` doubled, halved or at 3:2 when that brings it within 8% of `ref`.
@@ -3007,6 +3460,19 @@ test "views: words, keys and styles filter, columns sort, the knobs walk them" {
     try expectView(l, &.{ "Alpha - Deep One", "Beta - Night" });
     try l.query("8a", .i, false);
     try expectView(l, &.{"Alpha - Deep One"});
+    // Words that are one thing only: a tempo range, keys, bars.
+    try l.query("bpm:120-124", .i, false);
+    try expectView(l, &.{"Beta - Night"});
+    try l.query("bpm:126", .i, false);
+    try expectView(l, &.{"Alpha - Deep One"});
+    try l.query("bpm:124-", .i, false);
+    try expectView(l, &.{"Alpha - Deep One"});
+    try l.query("key:7a~", .i, false);
+    try expectView(l, &.{"Alpha - Deep One"});
+    try l.query("key:7a", .i, false);
+    try expectView(l, &.{});
+    try l.query("deep beats:steady", .i, false);
+    try expectView(l, &.{});
     try l.query("\"techno\"", .i, false);
     try expectView(l, &.{ "Beta - Night", "Gamma - Deep Two" });
     try l.query("\"tech\"", .i, false);
@@ -3036,7 +3502,7 @@ test "views: words, keys and styles filter, columns sort, the knobs walk them" {
     var w: Io.Writer = .fixed(&buf);
     try l.window(&w, "", .bpm, false, null, 1, 5, &.{none});
     var want_buf: [512]u8 = undefined;
-    const want = try std.fmt.bufPrint(&want_buf, "{{\"count\":3,\"from\":1,\"rows\":[[{d},1,\"Alpha - Deep One\",126.0,\"8A\",\"A minor\",\"\"],[{d},3,\"Gamma - Deep Two\",null,\"\",\"\",\"Electronic---Techno:0.500;Electronic---Deep House:0.100\"]],\"decks\":[null]}}", .{ id(l, "Alpha - Deep One"), id(l, "Gamma - Deep Two") });
+    const want = try std.fmt.bufPrint(&want_buf, "{{\"count\":3,\"from\":1,\"rows\":[[{d},1,\"Alpha - Deep One\",126.0,\"8A\",\"A minor\",\"\",\"\",\"\"],[{d},3,\"Gamma - Deep Two\",null,\"\",\"\",\"Electronic---Techno:0.500;Electronic---Deep House:0.100\",\"\",\"\"]],\"decks\":[null]}}", .{ id(l, "Alpha - Deep One"), id(l, "Gamma - Deep Two") });
     try testing.expectEqualStrings(want, w.buffered());
 
     // A list: its order and numbers; words and columns apply within it.
@@ -3086,6 +3552,7 @@ test "what is learnt survives a restart" {
     // Too few beats to say where it starts and ends: not looked for again.
     try testing.expectEqual([2]f32{ -1, -1 }, l.tracks.items(.ends)[1]);
     try testing.expectEqual([2]f32{ 0, 0 }, l.tracks.items(.ends)[0]);
+    try testing.expectEqual(@as(u8, 4 | Library.beat_steady), l.tracks.items(.beat)[1]);
     try testing.expectEqual(@as(u32, 2), l.beaten.load(.monotonic));
     try testing.expectEqual(@as(u32, 2), l.sectioned.load(.monotonic));
     try testing.expect(l.flagsOf(1) & Library.Flag.stemmed != 0);
@@ -3157,7 +3624,8 @@ test "sounds like: the closest that mix, each dimension standardized" {
     try testing.expectEqual(@as(u32, 5), l.embedded.load(.monotonic));
     var buf: [512]u8 = undefined;
     var w: Io.Writer = .fixed(&buf);
-    try l.alike(&w, id(l, "ref"), 126, camelotCode("8A"), none, 5);
+    const by_sound = Library.Aspects.initMany(&.{ .sound, .key });
+    try l.alike(&w, id(l, "ref"), 126, camelotCode("8A"), none, 5, by_sound);
     const parsed = try std.json.parseFromSlice([][6]std.json.Value, testing.allocator, w.buffered(), .{});
     defer parsed.deinit();
     const rows = parsed.value;
@@ -3168,7 +3636,7 @@ test "sounds like: the closest that mix, each dimension standardized" {
     try testing.expect(rows[1][4].float < -0.9);
     // Not the track on the other deck.
     w = .fixed(&buf);
-    try l.alike(&w, id(l, "ref"), 126, camelotCode("8A"), id(l, "close"), 1);
+    try l.alike(&w, id(l, "ref"), 126, camelotCode("8A"), id(l, "close"), 1, by_sound);
     try testing.expect(std.mem.indexOf(u8, w.buffered(), "\"far\"") != null);
 }
 

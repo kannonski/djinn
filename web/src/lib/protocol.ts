@@ -154,7 +154,8 @@ export interface PeekJson {
 }
 
 /** [id, number, name, bpm, camelot, key, styles] */
-export type LibRow = [number, number | null, string, number | null, string, string, string];
+/** id, number, name, bpm, camelot, key, styles, mood, tone */
+export type LibRow = [number, number | null, string, number | null, string, string, string, string, string];
 export interface LibWindow {
   count: number;
   from: number;

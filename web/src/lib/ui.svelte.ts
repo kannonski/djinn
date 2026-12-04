@@ -8,11 +8,18 @@ export type Sec = (typeof SECS)[number];
 /** How Live shows the picks above the library. */
 export type PicksLook = 'rows' | 'chips' | 'sections';
 const LOOKS: PicksLook[] = ['rows', 'chips', 'sections'];
+/** What the picks are like the track playing on (Library.Aspect). */
+export const ASPECTS = ['sound', 'bpm', 'key', 'beats', 'style', 'mood', 'energy'] as const;
+export type Aspect = (typeof ASPECTS)[number];
 
 export const ui = $state({
   view: stored<'live' | 'plan'>('djinn-view', 'live', (s) => (s === 'plan' ? 'plan' : 'live')),
   wave: stored<Mode>('djinn-wave', 'stems', (s) => (s === 'freq' ? 'freq' : 'stems')),
   picks: stored<PicksLook>('djinn-picks', 'chips', (s) => (LOOKS.includes(s as PicksLook) ? (s as PicksLook) : 'chips')),
+  match: stored<Aspect[]>('djinn-match', ['sound', 'key'], (s) => {
+    const a = s.split(',').filter((x): x is Aspect => ASPECTS.includes(x as Aspect));
+    return a.length ? a : ['sound', 'key'];
+  }),
   toast: '',
   /** The settings open, on this section. */
   settings: false,
@@ -39,6 +46,14 @@ export function setWave(m: Mode) {
 export function setPicks(p: PicksLook) {
   ui.picks = p;
   store('djinn-picks', p);
+}
+
+/** Aspect `a` in or out of what the picks match on; one stays. */
+export function toggleMatch(a: Aspect) {
+  const m = ui.match.includes(a) ? ui.match.filter((x) => x !== a) : ASPECTS.filter((x) => x === a || ui.match.includes(x));
+  if (!m.length) return;
+  ui.match = m;
+  store('djinn-match', m.join(','));
 }
 
 export function setSec(s: Sec) {

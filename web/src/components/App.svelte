@@ -4,6 +4,7 @@
   import { ui } from '../lib/ui.svelte';
   import ViewBar from './ViewBar.svelte';
   import Settings from './Settings.svelte';
+  import TrackInfo from './TrackInfo.svelte';
   import Zoom from './Zoom.svelte';
   import PlanPanel from './PlanPanel.svelte';
   import Deck from './Deck.svelte';
@@ -25,4 +26,5 @@
   </section>
 </div>
 <Settings />
+<TrackInfo />
 <div id="toast" style:display={ui.toast ? 'block' : 'none'}>{ui.toast}</div>

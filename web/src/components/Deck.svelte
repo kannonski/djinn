@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { DeckId, TrackJson } from '../lib/protocol';
+  import { DECKS, type DeckId, type TrackJson } from '../lib/protocol';
   import { S, pos, send } from '../lib/live.svelte';
   import { barBeat, beatAt, decks, inMeter, secOf, tookUpload } from '../lib/track.svelte';
   import { clamp, keyColor, mmss } from '../lib/util';
@@ -8,10 +8,12 @@
   import Fader from './Fader.svelte';
   import Pads from './Pads.svelte';
   import Next from './Next.svelte';
+  import { openInfo } from '../lib/info.svelte';
 
   let { d }: { d: DeckId } = $props();
   const k = $derived(S()?.decks[d]);
   const t = $derived(decks[d]);
+  const libId = $derived(k?.loaded ? S()?.library?.decks[DECKS.indexOf(d)] : null);
   let upload = $state<string | null>(null);
   let over = $state(false);
 
@@ -131,6 +133,7 @@
   <div class="deck-head">
     <span class="deck-tag">{d.toUpperCase()}</span>
     <div class="tname" class:empty={!k?.loaded && !upload}>{upload ?? (k?.loaded ? k.name : 'load a track')}</div>
+    {#if libId != null && !upload}<button class="ibtn" aria-label="About this track" onclick={() => openInfo(libId)}>i</button>{/if}
     <div class="readout">
       <span class="chip"><b>{k?.bpm ? (k.bpm * (1 + k.pitch)).toFixed(1) : '–'}</b><span class="u">BPM</span></span>
       <span class="chip key"><b style:color={keyColor(k?.camelot)}>{k?.camelot || '–'}</b></span>

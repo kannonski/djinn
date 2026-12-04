@@ -14,8 +14,10 @@
 //!                       a list) filtered and sorted, which the browse knobs then walk
 //!                       (Library.window)
 //!   POST /api/library?i=ID[&deck=a|b]  → cursor to track ID, loaded onto the deck
-//!   GET  /api/library/alike?i=ID&bpm=&key=8A[&not=ID][&n=5]  the n tracks that sound most
-//!                       like ID and mix with it (Library.alike)
+//!   GET  /api/library/alike?i=ID&bpm=&key=8A[&not=ID][&n=5][&on=sound,key]  the n
+//!                       tracks most like ID on those aspects that mix with it
+//!                       (Library.alike, Library.Aspect)
+//!   GET  /api/library/track?i=ID  everything about track ID (Library.info)
 //!   GET  /api/library/peek?i=ID[&wave=1]  track ID as a deck would find it, before
 //!                       it is loaded: its beats, bar 1s and sections, kept ahead; with
 //!                       wave, decoded and analysed for its waveform too
@@ -236,6 +238,7 @@ pub const Server = struct {
         if (get and eql(path, "/api/library")) return s.libraryWindow(req, target[path.len..]);
         if (post and eql(path, "/api/library")) return s.libraryPick(req, target[path.len..]);
         if (get and eql(path, "/api/library/alike")) return s.libraryAlike(req, target[path.len..]);
+        if (get and eql(path, "/api/library/track")) return s.libraryTrack(req, target[path.len..]);
         if (get and eql(path, "/api/library/peek")) return s.libraryPeek(req, target[path.len..]);
         if (get and eql(path, "/api/journey")) return s.journey(req, target[path.len..]);
         if (get and eql(path, "/api/styles")) return s.styles(req);
@@ -1226,9 +1229,26 @@ pub const Server = struct {
         const key = @import("library.zig").camelotCode(queryParam(query, "key") orelse "");
         const not = if (queryParam(query, "not")) |x| std.fmt.parseInt(u32, x, 10) catch lib_none else lib_none;
         const n = if (queryParam(query, "n")) |x| std.math.clamp(std.fmt.parseInt(usize, x, 10) catch 5, 1, 20) else 5;
+        const Lib = @import("library.zig").Library;
+        var on: Lib.Aspects = .initMany(&.{ .sound, .key });
+        if (queryParam(query, "on")) |x| {
+            on = .{};
+            var it = std.mem.splitScalar(u8, x, ',');
+            while (it.next()) |a| if (std.meta.stringToEnum(Lib.Aspect, a)) |v| on.insert(v);
+            if (on.count() == 0) on.insert(.sound);
+        }
         var out: Io.Writer.Allocating = .init(s.gpa);
         defer out.deinit();
-        try lib.alike(&out.writer, i, bpm, key, not, n);
+        try lib.alike(&out.writer, i, bpm, key, not, n, on);
+        try respondJson(req, out.written());
+    }
+
+    fn libraryTrack(s: *Server, req: *Request, query: []const u8) !void {
+        const lib = s.library orelse return text(req, .not_found, "no library");
+        const i = std.fmt.parseInt(u32, queryParam(query, "i") orelse return text(req, .bad_request, "i?"), 10) catch return text(req, .bad_request, "i?");
+        var out: Io.Writer.Allocating = .init(s.gpa);
+        defer out.deinit();
+        try lib.info(&out.writer, i);
         try respondJson(req, out.written());
     }
 

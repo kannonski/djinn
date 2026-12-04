@@ -9,6 +9,8 @@
   import { ui } from '../lib/ui.svelte';
   import { bpmClass, bpmOff, keyMatch, styles } from '../lib/util';
   import Picks from './Picks.svelte';
+  import Filters from './Filters.svelte';
+  import { openInfo } from '../lib/info.svelte';
 
   let box = $state<HTMLDivElement>();
   let body = $state<HTMLTableSectionElement>();
@@ -27,7 +29,7 @@
   const pinFrom = $derived(
     ui.view === 'live' && PK.from && (ui.picks === 'rows' || (ui.picks === 'sections' && !rowsShown(PK.from))) ? PK.from : null,
   );
-  const pins = $derived(pinFrom ? likes[pinFrom].picks.slice(0, 2).map(([id, name, bpm, camelot, , st]): LibRow => [id, null, name, bpm, camelot, '', st]) : []);
+  const pins = $derived(pinFrom ? likes[pinFrom].picks.slice(0, 2).map(([id, name, bpm, camelot, , st]): LibRow => [id, null, name, bpm, camelot, '', st, '', '']) : []);
   const refStyles = $derived(new Set(styles(ref ? LIB.deckRows[ref.j]?.[6] : '').map((s) => s.name)));
   const progress = $derived.by(() => {
     const L = S()?.library;
@@ -100,6 +102,7 @@
     >{r[3] == null ? '…' : r[3] === 0 ? '–' : r[3].toFixed(1)}{#if c.bc && c.off != null}<small>{c.off >= 0 ? '+' : ''}{(c.off * 100).toFixed(1)}%</small>{/if}</td
   >
   <td class={c.kc} title={r[5]}>{r[4]}</td>
+  <td class="md">{r[7]}{#if r[8]}{r[7] ? ' ' : ''}<em>{r[8]}</em>{/if}</td>
   <td>
     {#each styles(r[6]) as s}
       <span
@@ -131,14 +134,15 @@
         }
       }}
     />
+    <Filters />
     <span class="lib-prog">{progress}</span>
   </div>
   <div class="lib-list" bind:this={box} bind:clientHeight={boxH} onscroll={() => (LIB.scrollTop = box!.scrollTop)}>
     <table>
       <thead bind:offsetHeight={headH}>
         <tr>
-          {#each [['i', '#', 'n'], ['name', 'Track', ''], ['bpm', 'BPM', ''], ['key', 'Key', ''], ['style', 'Styles', '']] as [s, label, cls]}
-            <th class={cls} class:sorted={LIB.sort === s} onclick={() => sortBy(s)}>{label}</th>
+          {#each [['i', '#', 'n'], ['name', 'Track', ''], ['bpm', 'BPM', ''], ['key', 'Key', ''], ['', 'Mood', 'md'], ['style', 'Styles', '']] as [s, label, cls]}
+            <th class={cls} class:sorted={s && LIB.sort === s} onclick={() => s && sortBy(s)}>{label}</th>
           {/each}
           <th>Load</th>
         </tr>
@@ -149,7 +153,7 @@
               <td class="n">{j ? '' : `≈ ${pinFrom.toUpperCase()}`}</td>
               <td class="t">{r[2]}</td>
               {@render meta(r)}
-              <td><button class="ld {to}" onclick={(e) => (e.stopPropagation(), loadTrack(r[0], to))}>{to.toUpperCase()}</button></td>
+              <td><button class="ibtn" aria-label="About this track" onclick={(e) => (e.stopPropagation(), openInfo(r[0]))}>i</button><button class="ld {to}" onclick={(e) => (e.stopPropagation(), loadTrack(r[0], to))}>{to.toUpperCase()}</button></td>
             </tr>
           {/each}
         {/if}
@@ -157,7 +161,7 @@
       <tbody bind:this={body}>
         {#if LIB.win && range}
           {@const w = LIB.win}
-          {#if range.lo > 0}<tr class="pad"><td colspan="6" style:height="{range.lo * LIB.H}px"></td></tr>{/if}
+          {#if range.lo > 0}<tr class="pad"><td colspan="7" style:height="{range.lo * LIB.H}px"></td></tr>{/if}
           {#each Array.from({ length: range.hi - range.lo }, (_, i) => range.lo + i) as i (i)}
             {@const r = w.rows[i - w.from]}
             {#if r}
@@ -166,16 +170,17 @@
                 <td class="t">{#each decksOn(r[0]) as d}<span class="tag {d}">{d.toUpperCase()}</span>{/each}{r[2]}</td>
                 {@render meta(r)}
                 <td>
+                  <button class="ibtn" aria-label="About this track" onclick={(e) => (e.stopPropagation(), openInfo(r[0]))}>i</button>
                   <button class="ld a" onclick={(e) => (e.stopPropagation(), tap(e, r[0], 'a'))}>A</button>
                   <button class="ld b" onclick={(e) => (e.stopPropagation(), tap(e, r[0], 'b'))}>B</button>
                   {#if LIB.list != null}<button class="ld rm" title="Take out of this list" onclick={(e) => (e.stopPropagation(), listChange({ op: 'remove', list: LIB.list, track: r[0] }))}>×</button>{/if}
                 </td>
               </tr>
             {:else}
-              <tr class="ph"><td colspan="6"></td></tr>
+              <tr class="ph"><td colspan="7"></td></tr>
             {/if}
           {/each}
-          {#if range.hi < w.count}<tr class="pad"><td colspan="6" style:height="{(w.count - range.hi) * LIB.H}px"></td></tr>{/if}
+          {#if range.hi < w.count}<tr class="pad"><td colspan="7" style:height="{(w.count - range.hi) * LIB.H}px"></td></tr>{/if}
         {/if}
       </tbody>
     </table>

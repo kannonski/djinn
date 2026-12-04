@@ -81,7 +81,7 @@ onState((s) => {
     DECKS.forEach((d, j) => {
       const k = s.decks[d], lk = likes[d], id = L.decks[j], o = L.decks[1 - j];
       const tempo = k.loaded && k.bpm ? k.bpm * (1 + k.pitch) : 0;
-      const key = JSON.stringify([id, tempo.toFixed(1), k.camelot, o]);
+      const key = JSON.stringify([id, tempo.toFixed(1), k.camelot, o, ui.match.join()]);
       const stale = key !== lk.key || (L.embedded !== lk.embedded && performance.now() - lk.at > 5000);
       if (!stale || lk.busy) return;
       Object.assign(lk, { key, embedded: L.embedded, at: performance.now() });
@@ -90,7 +90,7 @@ onState((s) => {
         return;
       }
       lk.busy = true;
-      fetch(`/api/library/alike?i=${id}&bpm=${tempo.toFixed(2)}&key=${k.camelot}&n=16${o != null ? '&not=' + o : ''}`)
+      fetch(`/api/library/alike?i=${id}&bpm=${tempo.toFixed(2)}&key=${k.camelot}&n=16&on=${ui.match.join(',')}${o != null ? '&not=' + o : ''}`)
         .then((r) => (r.ok ? (r.json() as Promise<AlikeRow[]>) : []))
         .then((p) => {
           lk.picks = p;
