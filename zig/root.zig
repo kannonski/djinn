@@ -11,6 +11,7 @@ pub const platter = @import("platter.zig");
 pub const netbeats = @import("netbeats.zig");
 pub const plan = @import("plan.zig");
 pub const resample = @import("resample.zig");
+pub const soxr = @import("soxr.zig");
 pub const stretch = @import("stretch.zig");
 pub const sync = @import("sync.zig");
 pub const ring = @import("ring.zig");

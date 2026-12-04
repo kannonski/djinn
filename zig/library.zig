@@ -860,6 +860,8 @@ pub const Library = struct {
                     const bpm = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
                     // Kept before the hash was: found again, for it.
                     const hex = f.next() orelse continue;
+                    // Found before soxr and float32 products (no "2"): found again.
+                    if (!std.mem.eql(u8, f.next() orelse "", "2")) continue;
                     l.setBeaten(id, bpm, std.fmt.parseInt(u64, hex, 16) catch 0);
                 },
                 'R' => {
@@ -1464,7 +1466,7 @@ pub const Library = struct {
                 const b: Beaten = if (hex) |h| l.beatsOf(dir, h) else .{};
                 const audio_id = if (hex) |h| std.fmt.parseInt(u64, h, 16) catch 0 else 0;
                 l.setBeaten(id, b.bpm, audio_id);
-                l.appendFmt("B\t{d}\t{d:.2}\t{s}\n", .{ id, b.bpm, hex orelse "-" });
+                l.appendFmt("B\t{d}\t{d:.2}\t{s}\t2\n", .{ id, b.bpm, hex orelse "-" });
                 if (hex != null) {
                     // -1: none to be found, so not looked for again.
                     const ends: [2]f32 = if (b.ends[0] > 0) b.ends else .{ -1, -1 };

@@ -1,12 +1,15 @@
 //! Beats and downbeats found by djinn-beats (Beat This!), in seconds, and
-//! the small file it keeps them in: "djbeats1", the number of beats and of
-//! downbeats (u32), then the times (f64), little-endian.
+//! the small file it keeps them in: "djbeats2", the number of beats and of
+//! downbeats (u32), then the times (f64), little-endian. "djbeats1" were
+//! found from audio djinn resampled itself, with MLX's TF32 products: those
+//! are found again.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
-const magic = "djbeats1";
+const magic = "djbeats2";
+const old_magic = "djbeats1";
 
 pub const NetBeats = struct {
     beats: []f64,
@@ -32,14 +35,26 @@ pub fn write(io: Io, dir: Io.Dir, name: []const u8, beats: []const f64, downbeat
     try f.replace(io);
 }
 
-/// Null if there is no such file.
+/// Null if there is no such file, or only an old one.
 pub fn read(gpa: Allocator, io: Io, dir: Io.Dir, name: []const u8) !?NetBeats {
     const bytes = dir.readFileAlloc(io, name, gpa, .limited(1 << 24)) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
     };
     defer gpa.free(bytes);
+    if (bytes.len >= 8 and std.mem.eql(u8, bytes[0..8], old_magic)) return null;
     return try decode(gpa, bytes);
+}
+
+/// Whether `dir`/`name` holds beats found the current way.
+pub fn current(io: Io, dir: Io.Dir, name: []const u8) bool {
+    var f = dir.openFile(io, name, .{}) catch return false;
+    defer f.close(io);
+    var buf: [64]u8 = undefined;
+    var r = f.reader(io, &buf);
+    var head: [8]u8 = undefined;
+    r.interface.readSliceAll(&head) catch return false;
+    return std.mem.eql(u8, &head, magic);
 }
 
 fn decode(gpa: Allocator, bytes: []const u8) !NetBeats {

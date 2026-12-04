@@ -10,6 +10,10 @@
             .url = "git+https://github.com/mackron/miniaudio.git#877ea4a7c2601c7b0f2a44e83dfac42e6470fea6",
             .hash = "N-V-__8AAOYywgAhjsrAElPOjbuG-0yZyujq-XyG4tf353h2",
         },
+        .soxr = .{
+            .url = "https://downloads.sourceforge.net/project/soxr/soxr-0.1.3-Source.tar.xz",
+            .hash = "N-V-__8AAJuBBgAusicCX8Ds8B4RshdO-ChuVyISEtgPO88X",
+        },
         .ffmpeg = .{
             .url = "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
             .hash = "N-V-__8AAMDOlAXQeLpFtYFR0kdOxUWLRkkgNwwS-rWaO3FL",

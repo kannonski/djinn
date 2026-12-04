@@ -673,19 +673,26 @@ djinn-beats --out-dir DIR track.mp3 …  # DIR/<name>.beats (--out FILE for one 
     28% of tracks, fewer than half do, mostly half a bar apart (our bars
     start on madmom's third beat). Which of the two is right is unmeasured.
 
-- Same spectrogram, model, 30 s chunking and peak picking as the authors'
-  `File2Beats` (no DBN). With `MLX_ENABLE_TF32=0` its frame logits match
-  PyTorch's within 0.0006 on GTZAN clips. MLX's default on M5 is TF32
-  matrix products, which move logits by up to 0.2 and change one downbeat
-  hit in GTZAN; that default is kept, about 20% faster.
+- Same resampling to 22050 Hz (libsoxr at "HQ" as python-soxr runs it,
+  built from source: `zig/soxr.zig`), spectrogram, model, 30 s chunking and
+  peak picking as the authors' `File2Beats` (no DBN), and float32 matrix
+  products: djinn-beats turns off TF32, MLX's default on M5, which moves
+  logits by up to 0.2. On 32 tracks, from the same decoded audio, the grid
+  (`useBeats`: tempo, bars, the beats on the kicks) is the authors' on all
+  32; with djinn's own resampler it was on 2, with TF32 on 17. From the
+  files, djinn's MP3 decoder (miniaudio) and theirs (libsndfile's mpg123)
+  differ by a little: 25 grids the same, 3 more but for the tempo's fourth
+  decimal, and 4 a bar or a beat apart, tracks that move with any change
+  (float16 too). Beats found before (`djbeats1`, journal `B` lines without
+  a fifth field `2`) are found again.
 - GTZAN (998 clips, Marchand's beat and downbeat annotations, ±70 ms
   F-measure): beats 0.887, downbeats 0.782, tempo neither halved nor doubled
   83%, as in PyTorch; the analysis above scores 0.754 on beats and 71% on
   tempo, and madmom's downbeat tracker 0.857 / 0.643 / 79%. The checkpoint
   was trained without GTZAN.
-- M5 Pro: 0.48 s a 5-minute track, decoding excluded: the forward pass is
-  compiled and takes one 30 s chunk at a time (0.69 s uncompiled, four at a
-  time; the same beats on 32 tracks). `small0.ckpt` (2 M parameters instead
+- M5 Pro: 0.62 s a 5-minute track, decoding excluded (0.48 with TF32): the
+  forward pass is compiled and takes one 30 s chunk at a time (uncompiled,
+  four at a time, is slower; the same beats on 32 tracks). `small0.ckpt` (2 M parameters instead
   of 20 M) also loads: 0.882 / 0.766 / 83%.
 - MLX's buffer cache is capped at 4 GB (by default it grows to the memory
   limit): a run peaks at 8.3 GB instead of 28, about 9% slower.

@@ -14,6 +14,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     addPffft(b, djinn);
+    addSoxr(b, djinn);
     addMiniaudio(b, djinn);
     addConfig(b, djinn, false);
 
@@ -34,6 +35,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .ReleaseFast,
     });
     addPffft(b, fast);
+    addSoxr(b, fast);
     addMiniaudio(b, fast);
     addConfig(b, fast, false);
     const bench = b.addExecutable(.{
@@ -149,6 +151,7 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
 
     const djinn = b.createModule(.{ .root_source_file = b.path("zig/root.zig"), .target = target, .optimize = .ReleaseFast });
     addPffft(b, djinn);
+    addSoxr(b, djinn);
     addMiniaudio(b, djinn);
     addConfig(b, djinn, true);
     djinn.linkLibrary(bundle_ffmpeg.library(b, target, ffmpeg_dep orelse return));
@@ -311,6 +314,19 @@ fn addPffft(b: *std.Build, mod: *std.Build.Module) void {
         .files = &.{ "pffft.c", "pffft_common.c" },
         .flags = &.{"-D_USE_MATH_DEFINES"},
     });
+}
+
+fn addSoxr(b: *std.Build, mod: *std.Build.Module) void {
+    const dep = b.dependency("soxr", .{});
+    mod.link_libc = true;
+    mod.addIncludePath(b.path("zig/soxr"));
+    mod.addIncludePath(dep.path("soxr-0.1.3-Source/src"));
+    mod.addCSourceFiles(.{
+        .root = dep.path("soxr-0.1.3-Source/src"),
+        .files = &.{ "soxr.c", "data-io.c", "dbesi0.c", "filter.c", "fft4g64.c", "cr.c", "cr32.c", "fft4g32.c", "cr64.c" },
+        .flags = &.{ "-std=gnu89", "-DSOXR_LIB", "-w" },
+    });
+    mod.addCSourceFile(.{ .file = b.path("zig/soxr/soxr_hq.c") });
 }
 
 const ma_flags = [_][]const u8{ "-DMA_NO_ENCODING", "-DMA_NO_GENERATION", "-DMA_NO_RESOURCE_MANAGER", "-DMA_NO_NODE_GRAPH", "-DMA_NO_ENGINE" };

@@ -83,6 +83,8 @@ pub fn main(init: std.process.Init) !void {
         return error.NoWeights;
     };
 
+    // MLX's default TF32 products on M5 alone change the grid of 15 tracks in 32.
+    _ = setenv("MLX_ENABLE_TF32", "0", 1);
     mlx.init();
     // As fast (beats 9% slower), a third of the memory or less.
     mlx.limitCache(4 << 30);
@@ -126,7 +128,7 @@ fn one(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, o: Opts, file: []const u8)
     defer gpa.free(in.mono);
     var id_buf: [32]u8 = undefined;
     const id_name = std.fmt.bufPrint(&id_buf, "{x:0>16}.beats", .{in.id}) catch unreachable;
-    if (o.ids) |dir| if (dir.access(io, id_name, .{})) |_| return w.print("{s}\t{x:0>16}\n", .{ file, in.id }) else |_| {};
+    if (o.ids) |dir| if (djinn.netbeats.current(io, dir, id_name)) return w.print("{s}\t{x:0>16}\n", .{ file, in.id });
     const t0 = Io.Timestamp.now(io, .awake);
     const l = try beatthis.logits(o.model, gpa, in.mono, o.batch);
     defer l.deinit(gpa);
@@ -166,11 +168,13 @@ fn one(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, o: Opts, file: []const u8)
 
 /// Decodes `path` to mono (the channels' mean, as Beat This!) at 22050 Hz;
 /// and its id, as the decks have it.
+extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+
 fn decodeMono22k(gpa: std.mem.Allocator, io: Io, path: []const u8) !struct { mono: []f32, id: u64 } {
     var d = try djinn.decode.file(gpa, io, path);
     defer d.deinit(gpa);
     const id = djinn.marks.trackId(d.samples, d.channels, d.sample_rate);
-    return .{ .mono = try audio.mono(gpa, d.samples, d.channels, d.sample_rate, beatthis.sample_rate), .id = id };
+    return .{ .mono = try audio.monoHq(gpa, d.samples, d.channels, d.sample_rate, beatthis.sample_rate), .id = id };
 }
 
 fn eql(a: []const u8, b: []const u8) bool {
