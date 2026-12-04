@@ -233,12 +233,12 @@ tone (dark or bright, likewise); hidden on a phone.
 Words of the filter that are one thing only: `bpm:120-126` (`bpm:126` is
 within 3%, `bpm:118-` has no top), `key:8a` (`key:8a~` with the keys that
 mix with it), `mood:happy|sad|aggressive|relaxed|party|dark|bright|vocal|inst`,
-`energy:5-7` (1-10) and `beats:steady|drifts|4/4|3/4`; they all have to
-hold. "Filters ▾" by the search writes them from controls, its count the
+`energy:5-7` (1-10), `beats:steady|drifts|4/4|3/4` and `kbps:0-128`
+(`kbps:lossless` for FLAC, WAV, AIFF and ALAC); they all have to hold. "Filters ▾" by the search writes them from controls, its count the
 words in use.
 
 An ⓘ on a deck or a row opens the track's drawer (a sheet on a phone): its
-tempo (start→end when it drifts 1% or more), key, bars (meter, steady or
+bitrate under the title, its tempo (start→end when it drifts 1% or more), key, bars (meter, steady or
 how far its tempo drifts) and its tempo through the track; its Camelot
 neighbours, those it mixes with marked; where it stands in the library on
 each feel (the share of tracks below it, its mood highlighted), its styles
@@ -329,7 +329,7 @@ mood, tone], …], decks}` and makes that view the one the browse knobs walk;
 `GET /api/library/alike?i=ID&bpm=&key=8A[&not=ID][&n=5][&on=sound,bpm,key,beats,style,mood,energy]`
 answers up to n (1-20) `[[id, name, bpm, camelot, likeness, styles], …]`;
 `GET /api/library/track?i=ID` answers the drawer's `{id, name, title, artist,
-album, label, year, bpm, ends, camelot, key, energy, styles: [[label, score]],
+album, label, year, kbps, bpm, ends, camelot, key, energy, styles: [[label, score]],
 feels, ranks, mood, tone, vocal, meter, steady, tempo, drift}` (`ranks`: each
 feel's share of the tracks below it; `tempo`: 48 points through the track;
 `drift`: the share of its tempo the middle 80% of them span);
@@ -399,6 +399,9 @@ atoms; cover art is never read) give title, artist, album, label and year
 (the original release's when tagged); on the 314 tracks of `~/Music`, 305
 have tags, 286 a year, 33 a label. Tracks analysed before either are read
 again for them once, in the background (tags in under a second for 314).
+The bitrate (`tags.kbps`, journal line `K id kbps`, 65535 lossless) is the
+MP3's Xing, Info or VBRI counts, else its frame header, and an MP4's audio
+bytes over its length; on the 314 it is ffprobe's stream rate for all.
 
 Measured against what DJs really played: of 151 analysed mixes
 (`~/claude/tmp/djmix-pilot`), 2,021 transitions between identified tracks,

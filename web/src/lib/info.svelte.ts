@@ -15,6 +15,7 @@ export type TrackInfo = {
   album: string;
   label: string;
   year: number;
+  kbps: number | 'lossless' | null;
   bpm: number | null;
   ends: [number, number] | null;
   camelot: string;
@@ -52,17 +53,17 @@ export function freeDeck(): DeckId {
 // ── filter words ──
 
 /** The kinds a filter word can be of: `mood:` holds three. */
-export type Kind = 'bpm' | 'key' | 'energy' | 'mood' | 'tone' | 'voice' | 'beats' | 'grid';
+export type Kind = 'bpm' | 'key' | 'energy' | 'mood' | 'tone' | 'voice' | 'beats' | 'grid' | 'kbps';
 const MOODS = ['happy', 'sad', 'aggressive', 'relaxed', 'party'];
 const kindOf = (w: string): Kind | null => {
-  const m = /^(bpm|key|energy|mood|beats):(.+)$/i.exec(w);
+  const m = /^(bpm|key|energy|mood|beats|kbps):(.+)$/i.exec(w);
   if (!m) return null;
   const v = m[2].toLowerCase();
   if (m[1] === 'mood') return MOODS.includes(v) ? 'mood' : v === 'dark' || v === 'bright' ? 'tone' : 'voice';
   if (m[1] === 'beats') return v === 'steady' || v === 'drifts' ? 'grid' : 'beats';
   return m[1].toLowerCase() as Kind;
 };
-const PREFIX: Record<Kind, string> = { bpm: 'bpm', key: 'key', energy: 'energy', mood: 'mood', tone: 'mood', voice: 'mood', beats: 'beats', grid: 'beats' };
+const PREFIX: Record<Kind, string> = { bpm: 'bpm', key: 'key', energy: 'energy', mood: 'mood', tone: 'mood', voice: 'mood', beats: 'beats', grid: 'beats', kbps: 'kbps' };
 
 /** The query's words, quoted ones kept whole. */
 export const words = (q: string) => q.match(/"[^"]*"?|\S+/g) ?? [];

@@ -148,9 +148,13 @@ pub const Library = struct {
         /// Beats a bar as the decks find them, | `beat_steady` on a constant
         /// grid; 0 unknown, `beat_none` none to be had.
         beat: u8 = 0,
+        /// Its average bitrate in kb/s (tags.kbps); 0 not read yet.
+        kbps: u16 = 0,
     };
     pub const beat_steady: u8 = 0x80;
     pub const beat_none: u8 = 0xff;
+    pub const kbps_lossless = djinn_tags.kbps_lossless;
+    pub const kbps_unknown = djinn_tags.kbps_unknown;
 
     /// djinn-moods' columns, in order.
     pub const Feel = enum { voice, bright, dance, happy, sad, aggressive, relaxed, party };
@@ -648,6 +652,43 @@ pub const Library = struct {
         l.appendFmt("H\t{d}\t{x:0>16}\n", .{ id, h });
     }
 
+    fn setKbps(l: *Library, id: u32, v: u16) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return;
+        l.tracks.items(.kbps)[id] = v;
+    }
+
+    fn kbpsOf(l: *Library, id: u32) u16 {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        return if (id < l.paths.items.len) l.tracks.items(.kbps)[id] else kbps_unknown;
+    }
+
+    fn readKbps(l: *Library, id: u32) Io.Cancelable!void {
+        const v = djinn_tags.kbps(l.io, l.path(id)) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            // Gone: read when it is back.
+            error.FileNotFound => return,
+            else => kbps_unknown,
+        };
+        l.setKbps(id, v);
+        l.appendFmt("K\t{d}\t{d}\n", .{ id, v });
+    }
+
+    /// Every track's bitrate not read yet: those found before it was kept.
+    fn kbpsWorker(l: *Library) Io.Cancelable!void {
+        var n: usize = 0;
+        const t0 = Io.Timestamp.now(l.io, .awake);
+        var id: u32 = 0;
+        while (id < l.len()) : (id += 1) {
+            if (l.flagsOf(id) & Flag.hidden != 0 or l.kbpsOf(id) != 0) continue;
+            try l.readKbps(id);
+            n += 1;
+        }
+        if (n > 0) log.info("bitrates of {d} tracks read in {d:.0} s", .{ n, @as(f64, @floatFromInt(t0.untilNow(l.io, .awake).toNanoseconds())) / 1e9 });
+    }
+
     /// djinn-moods' probabilities, "0.123\t…" (empty: could not be had).
     fn parseFeels(text: []const u8) [feels_n]u8 {
         var v: [feels_n]u8 = @splat(no_feel);
@@ -754,6 +795,8 @@ pub const Library = struct {
     //   R id start end bars    the tempo its beats start and end at (-1: too
     //                          few), its beats a bar + 128 on a constant
     //                          grid (255: none; missing in older lines)
+    //   K id kbps              its average bitrate (65535 lossless, 65534
+    //                          unknown)
 
     fn replay(l: *Library, data: []const u8) !void {
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -775,6 +818,11 @@ pub const Library = struct {
                     const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
                     const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
                     l.setHash(id, std.fmt.parseInt(u64, rest[tab + 1 ..], 16) catch continue);
+                },
+                'K' => {
+                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
+                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
+                    l.setKbps(id, std.fmt.parseInt(u16, rest[tab + 1 ..], 10) catch continue);
                 },
                 'A' => {
                     var f = std.mem.splitScalar(u8, rest, '\t');
@@ -950,6 +998,7 @@ pub const Library = struct {
             };
         }
         if (tools.styles != null or tools.moods != null) l.tasks.concurrent(l.io, modelWorker, .{ l, tools }) catch |err| log.warn("styles: {t}", .{err});
+        l.tasks.concurrent(l.io, kbpsWorker, .{l}) catch |err| log.warn("bitrates: {t}", .{err});
         if (tools.beats) |p| l.beats_dir = p.dir;
         if (tools.beats != null or tools.sections != null) {
             l.prep = (if (tools.beats != null) Flag.beaten else 0) | (if (tools.sections != null) Flag.sectioned else 0) | (if (tools.stems != null) Flag.stemmed else 0);
@@ -1179,6 +1228,7 @@ pub const Library = struct {
         const gpa = l.gpa;
         if (l.flagsOf(id) & Flag.tagged == 0) l.readTags(id);
         if (l.flagsOf(id) & Flag.hashed == 0) l.hashOne(id);
+        if (l.kbpsOf(id) == 0) try l.readKbps(id);
         if (l.flagsOf(id) & (Flag.analysed | Flag.energized) == Flag.analysed | Flag.energized) return;
         var d = try djinn.decode.file(gpa, l.io, l.path(id));
         defer d.deinit(gpa);
@@ -1632,9 +1682,12 @@ pub const Library = struct {
 
     /// `bpm:120-126` (one tempo: within 3%), `key:8a` (`8a~`: and those
     /// that mix with it), `mood:happy|sad|aggressive|relaxed|party|dark|
-    /// bright|vocal|inst`, `energy:5-7`, `beats:steady|drifts|4/4|3/4`.
+    /// bright|vocal|inst`, `energy:5-7`, `beats:steady|drifts|4/4|3/4`,
+    /// `kbps:0-128` (one bitrate: within 5%; lossless above any;
+    /// `kbps:lossless` only those).
     const Only = union(enum) {
         bpm: [2]f32,
+        kbps: [2]f32,
         key: u8,
         mixes: u8,
         mood: u3,
@@ -1651,6 +1704,12 @@ pub const Library = struct {
             if (std.mem.eql(u8, k, "bpm")) {
                 const r = range(v) orelse return null;
                 return .{ .bpm = if (r[0] == r[1]) .{ r[0] * 0.97, r[0] * 1.03 } else r };
+            }
+            if (std.mem.eql(u8, k, "kbps")) {
+                const inf = std.math.inf(f32);
+                if (std.mem.eql(u8, v, "lossless")) return .{ .kbps = .{ inf, inf } };
+                const r = range(v) orelse return null;
+                return .{ .kbps = if (r[0] == r[1]) .{ r[0] * 0.95, r[0] * 1.05 } else r };
             }
             if (std.mem.eql(u8, k, "energy")) {
                 const r = range(v) orelse return null;
@@ -1694,6 +1753,12 @@ pub const Library = struct {
             const beaten = beat != 0 and beat != beat_none;
             return switch (o) {
                 .bpm => |r| l.flagsOf(id) & Flag.analysed != 0 and t.items(.bpm)[id] >= r[0] and t.items(.bpm)[id] <= r[1],
+                .kbps => |r| blk: {
+                    const v = t.items(.kbps)[id];
+                    if (v == 0 or v == kbps_unknown) break :blk false;
+                    const x: f32 = if (v == kbps_lossless) std.math.inf(f32) else @floatFromInt(v);
+                    break :blk x >= r[0] and x <= r[1];
+                },
                 .key => |k| t.items(.key)[id] == k,
                 .mixes => |k| keysMix(t.items(.key)[id], k),
                 .mood => |x| m.mood == x,
@@ -2091,6 +2156,12 @@ pub const Library = struct {
         }
         try js.objectField("year");
         try js.write(t.items(.year)[id]);
+        try js.objectField("kbps");
+        switch (t.items(.kbps)[id]) {
+            0, kbps_unknown => try js.write(null),
+            kbps_lossless => try js.write("lossless"),
+            else => |v| try js.write(v),
+        }
         try js.objectField("bpm");
         const bpm = t.items(.bpm)[id];
         if (l.flagsOf(id) & Flag.analysed == 0 or bpm <= 0) try js.write(null) else try js.print("{d:.1}", .{bpm});
@@ -3467,6 +3538,17 @@ test "views: words, keys and styles filter, columns sort, the knobs walk them" {
     try expectView(l, &.{"Alpha - Deep One"});
     try l.query("bpm:124-", .i, false);
     try expectView(l, &.{"Alpha - Deep One"});
+    l.setKbps(id(l, "Alpha - Deep One"), 320);
+    l.setKbps(id(l, "Beta - Night"), 131);
+    l.setKbps(id(l, "Gamma - Deep Two"), Library.kbps_lossless);
+    try l.query("kbps:0-128", .i, false);
+    try expectView(l, &.{});
+    try l.query("kbps:128", .i, false);
+    try expectView(l, &.{"Beta - Night"});
+    try l.query("kbps:256-", .i, false);
+    try expectView(l, &.{ "Alpha - Deep One", "Gamma - Deep Two" });
+    try l.query("kbps:lossless", .i, false);
+    try expectView(l, &.{"Gamma - Deep Two"});
     try l.query("key:7a~", .i, false);
     try expectView(l, &.{"Alpha - Deep One"});
     try l.query("key:7a", .i, false);

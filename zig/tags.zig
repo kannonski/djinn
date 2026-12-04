@@ -80,16 +80,166 @@ pub fn audioHash(io: Io, path: []const u8) !u64 {
     return h.final();
 }
 
+pub const kbps_lossless: u16 = 0xffff;
+pub const kbps_unknown: u16 = 0xfffe;
+
+/// The file's average bitrate in kb/s: MPEG audio's from its first frame
+/// and its Xing, Info or VBRI header; MP4's from its mdat over mvhd's
+/// length. `kbps_lossless` for FLAC, WAV, AIFF and ALAC, `kbps_unknown`
+/// when it cannot be told.
+pub fn kbps(io: Io, path: []const u8) !u16 {
+    const f = try Io.Dir.cwd().openFile(io, path, .{});
+    defer f.close(io);
+    var r: Reader = .{ .io = io, .f = f, .len = try f.length(io) };
+    const start = try pastId3(&r, 0);
+    var h: [12]u8 = undefined;
+    if (try r.at(start, &h) < 12) return kbps_unknown;
+    if (std.mem.eql(u8, h[0..4], "fLaC") or std.mem.eql(u8, h[0..4], "RIFF") or std.mem.eql(u8, h[0..4], "FORM")) return kbps_lossless;
+    if (std.mem.eql(u8, h[4..8], "ftyp")) return mp4Kbps(&r, .{ .start = start, .end = r.len });
+    return mpegKbps(&r, try audio(&r));
+}
+
+fn rate(bytes: u64, seconds: f64) u16 {
+    if (seconds <= 0 or bytes == 0) return kbps_unknown;
+    const k = @round(@as(f64, @floatFromInt(bytes)) * 8 / seconds / 1000);
+    return if (k >= 1 and k < kbps_unknown) @intFromFloat(k) else kbps_unknown;
+}
+
+const Frame = struct {
+    kbps: u16,
+    rate: u32,
+    /// Samples a frame.
+    samples: u32,
+    len: u32,
+    /// Where a Layer III frame's Xing or Info header would be.
+    xing: u32,
+
+    fn parse(h: *const [4]u8) ?Frame {
+        if (h[0] != 0xff or h[1] & 0xe0 != 0xe0) return null;
+        const version = h[1] >> 3 & 3; // 0 MPEG-2.5, 2 MPEG-2, 3 MPEG-1
+        const layer = h[1] >> 1 & 3; // 1 III, 2 II, 3 I
+        const bi = h[2] >> 4;
+        const ri = h[2] >> 2 & 3;
+        if (version == 1 or layer == 0 or bi == 0 or bi == 15 or ri == 3) return null;
+        const v1 = version == 3;
+        const tables = [5][15]u16{
+            .{ 0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448 },
+            .{ 0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384 },
+            .{ 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 },
+            .{ 0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256 },
+            .{ 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },
+        };
+        const table: usize = if (v1) @as(usize, 3) - layer else if (layer == 3) 3 else 4;
+        const k = tables[table][bi];
+        const rates = [3]u32{ 44100, 48000, 32000 };
+        const base = rates[ri];
+        const sr = if (v1) base else if (version == 2) base / 2 else base / 4;
+        const samples: u32 = if (layer == 3) 384 else if (layer == 2 or v1) 1152 else 576;
+        const pad: u32 = h[2] >> 1 & 1;
+        const len = if (layer == 3) (12 * @as(u32, k) * 1000 / sr + pad) * 4 else samples / 8 * @as(u32, k) * 1000 / sr + pad;
+        const mono = h[3] >> 6 == 3;
+        const side: u32 = if (v1) (if (mono) 17 else 32) else (if (mono) 9 else 17);
+        return .{ .kbps = k, .rate = sr, .samples = samples, .len = len, .xing = 4 + side };
+    }
+
+    fn seconds(f: Frame, frames: u32) f64 {
+        return @as(f64, @floatFromInt(frames)) * @as(f64, @floatFromInt(f.samples)) / @as(f64, @floatFromInt(f.rate));
+    }
+};
+
+/// The first frame in the audio's first 64 KB that another follows: its
+/// header's bitrate, or the average its Xing or VBRI header gives.
+fn mpegKbps(r: *Reader, a: Span) !u16 {
+    var buf: [4096]u8 = undefined;
+    var p = a.start;
+    const limit = @min(a.end, a.start + (64 << 10));
+    while (p + 4 <= limit) {
+        const n = try r.at(p, &buf);
+        if (n < 4) break;
+        for (0..n - 3) |i| {
+            const fr = Frame.parse(buf[i..][0..4]) orelse continue;
+            const at = p + i;
+            var next: [4]u8 = undefined;
+            const after: ?Frame = if (try r.at(at + fr.len, &next) == 4) Frame.parse(&next) orelse continue else null;
+            var x: [56]u8 = undefined;
+            const got = try r.at(at, &x);
+            if (got >= fr.xing + 16) {
+                const t = x[fr.xing..];
+                if (std.mem.eql(u8, t[0..4], "Info") or std.mem.eql(u8, t[0..4], "Xing")) {
+                    const flags = std.mem.readInt(u32, t[4..8], .big);
+                    if (flags & 1 != 0) {
+                        const bytes: u64 = if (flags & 2 != 0) std.mem.readInt(u32, t[12..16], .big) else a.end - at;
+                        return rate(bytes, fr.seconds(std.mem.readInt(u32, t[8..12], .big)));
+                    }
+                    // LAME may code its tag frame at a lower rate than the music after it.
+                    if (after) |f| return f.kbps;
+                }
+            }
+            if (got >= 54 and std.mem.eql(u8, x[36..40], "VBRI"))
+                return rate(std.mem.readInt(u32, x[46..50], .big), fr.seconds(std.mem.readInt(u32, x[50..54], .big)));
+            return fr.kbps;
+        }
+        p += n - 3;
+    }
+    return kbps_unknown;
+}
+
+/// mdat's bytes over mvhd's length; ALAC is lossless.
+fn mp4Kbps(r: *Reader, whole: Span) !u16 {
+    const moov = try child(r, whole, "moov") orelse return kbps_unknown;
+    const mvhd = try child(r, moov, "mvhd") orelse return kbps_unknown;
+    var h: [32]u8 = undefined;
+    if (try r.at(mvhd.start, &h) < 32) return kbps_unknown;
+    const scale: u64, const length: u64 = if (h[0] == 1)
+        .{ std.mem.readInt(u32, h[20..24], .big), std.mem.readInt(u64, h[24..32], .big) }
+    else
+        .{ std.mem.readInt(u32, h[12..16], .big), std.mem.readInt(u32, h[16..20], .big) };
+    var s = moov;
+    for ([_][]const u8{ "trak", "mdia", "minf", "stbl", "stsd" }) |name| s = try child(r, s, name) orelse return kbps_unknown;
+    var e: [16]u8 = undefined;
+    if (try r.at(s.start, &e) == 16 and std.mem.eql(u8, e[12..16], "alac")) return kbps_lossless;
+    if (scale == 0) return kbps_unknown;
+    const mdat = try mp4Audio(r, whole);
+    if (mdat.start == whole.start) return kbps_unknown;
+    return rate(mdat.end - mdat.start, @as(f64, @floatFromInt(length)) / @as(f64, @floatFromInt(scale)));
+}
+
+/// The first box `name` in `in`: its body.
+fn child(r: *Reader, in: Span, name: []const u8) !?Span {
+    var p = in.start;
+    while (p + 8 <= in.end) {
+        var h: [16]u8 = undefined;
+        if (try r.at(p, h[0..8]) < 8) return null;
+        var size: u64 = std.mem.readInt(u32, h[0..4], .big);
+        var hl: u64 = 8;
+        if (size == 1) {
+            if (try r.at(p + 8, h[8..16]) < 8) return null;
+            size = std.mem.readInt(u64, h[8..16], .big);
+            hl = 16;
+        } else if (size == 0) size = in.end - p;
+        if (size < hl) return null;
+        if (std.mem.eql(u8, h[4..8], name)) return .{ .start = p + hl, .end = @min(p + size, in.end) };
+        p += size;
+    }
+    return null;
+}
+
 const Span = struct { start: u64, end: u64 };
 
-fn audio(r: *Reader) !Span {
-    var s: Span = .{ .start = 0, .end = r.len };
-    var h: [12]u8 = undefined;
-    // ID3v2 tags first (FLAC and MP3), one after another at times.
+/// Past the ID3v2 tags at `from` (FLAC and MP3), one after another at times.
+fn pastId3(r: *Reader, from: u64) !u64 {
+    var p = from;
+    var h: [10]u8 = undefined;
     for (0..4) |_| {
-        if (try r.at(s.start, h[0..10]) < 10 or !std.mem.eql(u8, h[0..3], "ID3")) break;
-        s.start += 10 + syncsafe(h[6..10]) + @as(u64, if (h[5] & 0x10 != 0) 10 else 0);
+        if (try r.at(p, &h) < 10 or !std.mem.eql(u8, h[0..3], "ID3")) break;
+        p += 10 + syncsafe(h[6..10]) + @as(u64, if (h[5] & 0x10 != 0) 10 else 0);
     }
+    return p;
+}
+
+fn audio(r: *Reader) !Span {
+    var s: Span = .{ .start = try pastId3(r, 0), .end = r.len };
+    var h: [12]u8 = undefined;
     if (try r.at(s.start, &h) == 12) {
         if (std.mem.eql(u8, h[0..4], "fLaC")) return flacAudio(r, s);
         if (std.mem.eql(u8, h[4..8], "ftyp")) return mp4Audio(r, s);
@@ -486,4 +636,107 @@ test "the audio hash stays through a retag, and tells other audio apart" {
     try testing.expect(h[0] != h[2]);
     try testing.expectEqual(h[0], h[3]);
     try testing.expectEqual(h[3], h[4]);
+}
+
+test "bitrates: CBR, Info and Xing MP3, MP4 from its boxes, lossless" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPath(testing.io, &buf)];
+    const B = struct {
+        fn frame(list: *std.ArrayList(u8), hdr: [4]u8, len: usize, mark: []const u8, words: []const u32) !void {
+            const at = list.items.len;
+            try list.appendSlice(gpa, &hdr);
+            try list.appendNTimes(gpa, 0, len - 4);
+            if (mark.len > 0) {
+                @memcpy(list.items[at + 36 ..][0..4], mark);
+                for (words, 0..) |x, i| std.mem.writeInt(u32, list.items[at + 40 + 4 * i ..][0..4], x, .big);
+            }
+        }
+        fn box(list: *std.ArrayList(u8), name: []const u8, body: []const u8) !void {
+            var sz: [4]u8 = undefined;
+            std.mem.writeInt(u32, &sz, @intCast(8 + body.len), .big);
+            try list.appendSlice(gpa, &sz);
+            try list.appendSlice(gpa, name);
+            try list.appendSlice(gpa, body);
+        }
+        // ftyp, moov (mvhd: 1000 a second, 10 s; trak … stsd: `codec`), mdat.
+        fn mp4(list: *std.ArrayList(u8), codec: []const u8, audio_bytes: usize) !void {
+            try box(list, "ftyp", "M4A \x00\x00\x00\x00");
+            var mvhd: [32]u8 = @splat(0);
+            std.mem.writeInt(u32, mvhd[12..16], 1000, .big);
+            std.mem.writeInt(u32, mvhd[16..20], 10_000, .big);
+            var inner: std.ArrayList(u8) = .empty;
+            defer inner.deinit(gpa);
+            var stsd: [16]u8 = @splat(0);
+            stsd[7] = 1;
+            @memcpy(stsd[12..16], codec);
+            try box(&inner, "stsd", &stsd);
+            for ([_][]const u8{ "stbl", "minf", "mdia", "trak" }) |name| {
+                var outer: std.ArrayList(u8) = .empty;
+                try box(&outer, name, inner.items);
+                inner.deinit(gpa);
+                inner = outer;
+            }
+            var moov: std.ArrayList(u8) = .empty;
+            defer moov.deinit(gpa);
+            try box(&moov, "mvhd", &mvhd);
+            try moov.appendSlice(gpa, inner.items);
+            try box(list, "moov", moov.items);
+            const audio_body = try gpa.alloc(u8, audio_bytes);
+            defer gpa.free(audio_body);
+            @memset(audio_body, 0x55);
+            try box(list, "mdat", audio_body);
+        }
+    };
+    // MPEG-1 Layer III, 44.1 kHz, stereo: 128 kb/s frames are 417 bytes, 192 kb/s 626.
+    const h128 = [4]u8{ 0xff, 0xfb, 0x90, 0x00 };
+    const h192 = [4]u8{ 0xff, 0xfb, 0xb0, 0x00 };
+    const Case = struct { name: []const u8, want: u16 };
+    const cases = [_]Case{
+        .{ .name = "cbr.mp3", .want = 128 },
+        // A 128 kb/s tag frame in front of 192 kb/s music, with and without counts.
+        .{ .name = "info.mp3", .want = 192 },
+        .{ .name = "info0.mp3", .want = 192 },
+        // 1000 frames are 26.12 s: 626,939 bytes are 192 kb/s.
+        .{ .name = "xing.mp3", .want = 192 },
+        .{ .name = "a.m4a", .want = 128 },
+        .{ .name = "b.m4a", .want = kbps_lossless },
+        .{ .name = "c.flac", .want = kbps_lossless },
+        .{ .name = "d.mp3", .want = kbps_unknown },
+    };
+    for (cases) |c| {
+        var b: std.ArrayList(u8) = .empty;
+        defer b.deinit(gpa);
+        if (std.mem.eql(u8, c.name, "cbr.mp3")) {
+            try b.appendSlice(gpa, "ID3\x03\x00\x00\x00\x00\x00\x00");
+            for (0..3) |_| try B.frame(&b, h128, 417, "", &.{});
+        } else if (std.mem.eql(u8, c.name, "info.mp3")) {
+            try B.frame(&b, h128, 417, "Info", &.{ 3, 100, 62_694 });
+            try B.frame(&b, h192, 626, "", &.{});
+        } else if (std.mem.eql(u8, c.name, "info0.mp3")) {
+            try B.frame(&b, h128, 417, "Info", &.{0});
+            try B.frame(&b, h192, 626, "", &.{});
+        } else if (std.mem.eql(u8, c.name, "xing.mp3")) {
+            try B.frame(&b, h128, 417, "Xing", &.{ 3, 1000, 626_939 });
+            try B.frame(&b, h128, 417, "", &.{});
+        } else if (std.mem.eql(u8, c.name, "a.m4a")) {
+            try B.mp4(&b, "mp4a", 160_000);
+        } else if (std.mem.eql(u8, c.name, "b.m4a")) {
+            try B.mp4(&b, "alac", 1000);
+        } else if (std.mem.eql(u8, c.name, "c.flac")) {
+            try b.appendSlice(gpa, "fLaC\x80\x00\x00\x00");
+            try b.appendNTimes(gpa, 0, 64);
+        } else {
+            try b.appendNTimes(gpa, 0x12, 5000);
+        }
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = c.name, .data = b.items });
+        const p = try std.fs.path.join(gpa, &.{ dir, c.name });
+        defer gpa.free(p);
+        testing.expectEqual(c.want, try kbps(testing.io, p)) catch |err| {
+            std.debug.print("{s}\n", .{c.name});
+            return err;
+        };
+    }
 }

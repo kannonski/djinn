@@ -17,15 +17,16 @@
   // An open end is written "a-" or "0-b".
   const range = (k: Kind) => (wordOf(LIB.q, k) ?? '').split('-').map((x, j) => (j === 0 && x === '0' ? '' : x));
   function setRange(k: Kind, j: 0 | 1, v: string) {
-    const r = range(k);
+    const r = wordOf(LIB.q, k) === 'lossless' ? ['', ''] : range(k);
     r[j] = v.trim();
     const lo = r[0] ?? '', hi = r[1] ?? '';
     set(k, lo && hi ? `${lo}-${hi}` : lo ? `${lo}-` : hi ? `${k === 'energy' ? 1 : 0}-${hi}` : null);
   }
   const key = $derived(wordOf(LIB.q, 'key') ?? '');
+  const lossless = $derived(wordOf(LIB.q, 'kbps') === 'lossless');
   const setKey = (v: string, mix: boolean) => set('key', v.trim() ? v.trim().toLowerCase().replace(/~$/, '') + (mix ? '~' : '') : null);
   function clear() {
-    for (const k of ['bpm', 'key', 'energy', 'mood', 'tone', 'voice', 'beats', 'grid'] as Kind[]) LIB.q = withWord(LIB.q, k, null);
+    for (const k of ['bpm', 'key', 'energy', 'mood', 'tone', 'voice', 'beats', 'grid', 'kbps'] as Kind[]) LIB.q = withWord(LIB.q, k, null);
     libQuery();
   }
   function open(e: MouseEvent) {
@@ -69,6 +70,12 @@
         <span class="frange">
           <input inputmode="numeric" placeholder="1" value={range('energy')[0] ?? ''} onchange={(e) => setRange('energy', 0, e.currentTarget.value)} />–
           <input inputmode="numeric" placeholder="10" value={range('energy')[1] ?? ''} onchange={(e) => setRange('energy', 1, e.currentTarget.value)} />
+        </span>
+        <span class="cl">kb/s</span>
+        <span class="frange">
+          <input inputmode="numeric" placeholder="from" value={lossless ? '' : (range('kbps')[0] ?? '')} onchange={(e) => setRange('kbps', 0, e.currentTarget.value)} />–
+          <input inputmode="numeric" placeholder="to" value={lossless ? '' : (range('kbps')[1] ?? '')} onchange={(e) => setRange('kbps', 1, e.currentTarget.value)} />
+          <button class="sty" class:on={lossless} onclick={() => set('kbps', lossless ? null : 'lossless')}>lossless</button>
         </span>
       </div>
       <button class="sty fclear" disabled={!n} onclick={clear}>Clear the filters</button>

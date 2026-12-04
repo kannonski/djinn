@@ -51,7 +51,7 @@
     <div class="shead">
       <div class="tihd">
         <b>{t ? t.title || t.name : '…'}</b>
-        <span>{t ? [t.artist, t.album, t.year || ''].filter(Boolean).join(' · ') : ''}</span>
+        <span>{t ? [t.artist, t.album, t.year || '', t.kbps === 'lossless' ? 'lossless' : t.kbps ? `${t.kbps} kb/s` : ''].filter(Boolean).join(' · ') : ''}</span>
       </div>
       <button class="sx" aria-label="Close" onclick={closeInfo}>✕</button>
     </div>
