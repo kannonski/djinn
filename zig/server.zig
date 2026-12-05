@@ -370,7 +370,7 @@ pub const Server = struct {
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
-        /// A jump lands at once instead of on the next beat.
+        /// A jump lands at once, on `at` itself, instead of on the next beat.
         now: bool = false,
         secs: ?f32 = null,
         band: ?enum { low, mid, high } = null,
@@ -431,8 +431,8 @@ pub const Server = struct {
             .bar => e.shiftBar(d, std.math.lossyCast(i8, c.value orelse return error.MissingValue)),
             // at: the grid beat that is bar 1 from there on; on false drops it
             .bar_one => e.barOne(d, c.at orelse return error.MissingValue, c.on orelse true),
-            // at: the grid beat to go on from, on the deck's next beat or
-            // now (cued there if stopped); none drops the jump waiting
+            // at: the grid beat to go on from, on the deck's next beat, or
+            // now from it (cued there if stopped); none drops the jump waiting
             .jump => e.barJump(d, c.at, c.now),
             // value: -1 (low-pass closed) to 1 (high-pass open), 0 off
             .filter => deck.setFilter(c.value orelse return error.MissingValue),

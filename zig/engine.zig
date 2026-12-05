@@ -657,9 +657,9 @@ pub const Engine = struct {
     }
 
     /// Playing, the deck goes on from grid beat `to` once it reaches its next
-    /// beat, as far past `to` as that beat is into its bar, or `now` as far
-    /// past it as it is into its bar; stopped, it is cued there. Null drops
-    /// the jump waiting.
+    /// beat, as far past `to` as that beat is into its bar, or `now` from `to`
+    /// itself, as the Rane's hot cues do; stopped, it is cued there. Null
+    /// drops the jump waiting.
     pub fn barJump(e: *Engine, deck: u1, to: ?f64, now: bool) void {
         e.send(.{ .bar_jump = .{ .deck = deck, .to = to, .now = now } });
     }
@@ -868,7 +868,7 @@ pub const Proc = struct {
     left: [2]Left = .{ .{}, .{} },
     /// The jump each deck waits to make: to grid beat `to` from its beat
     /// `at`, the next bar once known.
-    leaps: [2]?struct { to: f64, at: ?f64, now: bool } = .{ null, null },
+    leaps: [2]?struct { to: f64, at: ?f64 } = .{ null, null },
     sr: f64,
     /// The render's clock (ns), when a test sets it.
     test_now: ?i64 = null,
@@ -955,10 +955,10 @@ pub const Proc = struct {
                 p.unrolled[c.deck] = 0;
                 p.previewing[c.deck] = false;
                 if (c.track == null) p.playing[c.deck] = false;
-                p.setLeap(e, c.deck, null, false);
+                p.setLeap(e, c.deck, null);
             },
             .seek => |c| if (p.tracks[c.deck]) |t| {
-                p.setLeap(e, c.deck, null, false);
+                p.setLeap(e, c.deck, null);
                 p.seek(c.deck, t, @min(c.frame, t.frames) << fp_shift);
             },
             .bar_jump => |c| p.barJump(e, c.deck, c.to, c.now),
@@ -1199,19 +1199,19 @@ pub const Proc = struct {
         p.jump(d, at);
     }
 
-    fn setLeap(p: *Proc, e: *Engine, d: u1, to: ?f64, now: bool) void {
-        p.leaps[d] = if (to) |x| .{ .to = x, .at = null, .now = now } else null;
+    fn setLeap(p: *Proc, e: *Engine, d: u1, to: ?f64) void {
+        p.leaps[d] = if (to) |x| .{ .to = x, .at = null } else null;
         e.decks[d].jump_to.store(if (to) |x| @floatCast(x) else std.math.nan(f32), .monotonic);
     }
 
     fn barJump(p: *Proc, e: *Engine, d: u1, to: ?f64, now: bool) void {
-        p.setLeap(e, d, null, false);
+        p.setLeap(e, d, null);
         const t = p.tracks[d] orelse return;
         const beat = to orelse return;
         const g = t.beatGrid();
         if (!g.ok() or !std.math.isFinite(beat)) return;
-        if (p.playing[d] and !p.previewing[d]) return p.setLeap(e, d, beat, now);
         const f = fixed(std.math.clamp(g.frameAt(beat), 0, @as(f64, @floatFromInt(t.frames))));
+        if (p.playing[d] and !p.previewing[d]) return if (now) p.moveTo(d, t, f, false) else p.setLeap(e, d, beat);
         if (p.previewing[d]) {
             p.previewing[d] = false;
             p.setPlaying(d, false);
@@ -1221,15 +1221,14 @@ pub const Proc = struct {
     }
 
     /// Makes deck `d`'s jump in the chunk of `m` frames that reaches its next
-    /// beat (this one, when `now`), landing as far into `to`'s bar as that
-    /// beat is into its own.
+    /// beat, landing as far into `to`'s bar as that beat is into its own.
     fn leapStep(p: *Proc, e: *Engine, d: u1, m: usize) void {
         const l = if (p.leaps[d]) |*x| x else return;
-        const t = p.tracks[d] orelse return p.setLeap(e, d, null, false);
-        if (!p.playing[d] or p.over[d] != 0) return p.setLeap(e, d, null, false);
+        const t = p.tracks[d] orelse return p.setLeap(e, d, null);
+        if (!p.playing[d] or p.over[d] != 0) return p.setLeap(e, d, null);
         const g = t.beatGrid();
         const pos = g.at(p.place(d));
-        if (l.at == null or pos - l.at.? > 0.5) l.at = @floor(pos) + @as(f64, if (l.now) 0 else 1);
+        if (l.at == null or pos - l.at.? > 0.5) l.at = @floor(pos) + 1;
         const at = l.at.?;
         const b = pos - at;
         const ahead = @as(f64, @floatFromInt(m)) * @abs(p.rate_now[d]) / g.period(pos);
@@ -1237,7 +1236,7 @@ pub const Proc = struct {
         const into = if (t.inBar(at)) |bar| @round(bar.at) else 0;
         const to = l.to + into + b;
         const f = g.frameAt(to);
-        p.setLeap(e, d, null, false);
+        p.setLeap(e, d, null);
         if (f < 0 or f >= @as(f64, @floatFromInt(t.frames))) return;
         const dest = wholeFrames(p.heads[d], fixed(f));
         leaveLoop(t, dest);
@@ -3231,7 +3230,7 @@ test "a jump waits for the next beat and lands as far into the target's bar; sto
     try std.testing.expect(!proc.playing[1]);
 }
 
-test "a jump now lands at once, as far into the target's bar and beat; an unloaded deck stops" {
+test "a jump now lands on its beat at once, as a hot cue; an unloaded deck stops" {
     const gpa = std.testing.allocator;
     var e: Engine = .init(gpa, std.testing.io);
     const proc = try Proc.create(gpa, 44100);
@@ -3239,13 +3238,12 @@ test "a jump now lands at once, as far into the target's bar and beat; an unload
     defer e.deinit(proc);
     try planDecks(gpa, &e);
     renderTo(&e, proc, 0, 5.2);
-    const from = gridBeat(proc, 0);
     e.barJump(0, 32, true);
     var y: [512]f32 = undefined;
     proc.render(&e, &y, 2);
     try std.testing.expect(std.math.isNan(e.decks[0].jump_to.load(.monotonic)));
-    // Beat 5 is the bar's second: the second of bar 32's, as far into it.
-    try std.testing.expectApproxEqAbs(33 + (from - 5), gridBeat(proc, 0), 0.05);
+    // One render on from beat 32 itself.
+    try std.testing.expect(gridBeat(proc, 0) >= 32 and gridBeat(proc, 0) < 32.05);
 
     e.unload(0);
     proc.render(&e, &y, 2);

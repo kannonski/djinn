@@ -302,11 +302,13 @@ B comes in on the bar it is cued on, which its pads set, or on the section
 of a pick. Each deck: its name, ⓘ, the tempo, ♪ (key lock), the key, the
 beat counter and ⏏ (`unload`, refused while the deck plays: its marks are
 saved, a load on its way dropped); then its overview, play and its sections
-as pads. A pad jumps at once, as far into the bar and the beat as the deck
-was (`jump` with `now`), or, set in Settings, Display, Pads, on its next
-beat; on a stopped deck it moves the cue. On a 121 BPM track a pad was heard
-28-502 ms after the press on the next beat, 10-47 ms at once. There is no
-pitch fader on the page: tempo comes from sync, a plan or the Rane.
+as pads. A pad goes to its section's start at once, as the Rane's hot cues
+do (`jump` with `now`; without, the deck waits for its next beat and lands
+as far into the bar); on a stopped deck it moves the cue. A mouse fires on
+press, a finger on lifting, as the row scrolls on a phone. On a 121 BPM
+track a pad was heard 28-502 ms after the press when it waited for the next
+beat, 10-47 ms at once. There is no pitch fader on the page: tempo comes
+from sync, a plan or the Rane.
 
 Made for hundreds of thousands of tracks (`zig/library.zig`):
 

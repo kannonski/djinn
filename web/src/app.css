@@ -259,7 +259,6 @@ button.play.on svg { fill: var(--on-acc); }
 .sp canvas, .pc canvas { width: 44px; height: 16px; display: block; pointer-events: none; }
 .sp i, .pc i { font-style: normal; font-size: .66rem; font-weight: 650; line-height: 1.1; color: var(--dim); }
 .sp.on { background: #ffb0201a; border: 1.5px solid var(--acc); }
-.sp.wait { background: #ffb0201a; border: 1.5px dashed var(--acc); }
 .next { display: flex; gap: .4rem; margin-top: .7rem; overflow-x: auto; scrollbar-width: none; }
 .next:empty { display: none; }
 .next .nl { align-self: center; color: var(--dim); font-size: 1rem; }
