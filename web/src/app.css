@@ -32,6 +32,14 @@ body {
 .tspark { width: 150px; height: 20px; }
 .tspark polyline { fill: none; stroke: var(--acc); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; opacity: .85; }
 .tspark circle { fill: var(--acc); }
+.tphase { display: flex; align-items: center; gap: .8rem; height: 30px; padding: 0 .8rem 0 .55rem; border-radius: 8px; background: var(--well); border: 1px solid var(--line); flex: 0 1 auto; min-width: 0; }
+.tphase canvas { display: block; height: 24px; width: min(330px, 36vw); }
+.tphase.boxes canvas { width: min(190px, 30vw); }
+.tphase.needle canvas { width: min(230px, 32vw); }
+.tphase .pv { font-size: .74rem; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tphase .pv b { color: var(--acc); }
+@media (max-width: 600px) { .tphase { padding: 0 .4rem; } .tphase canvas, .tphase.boxes canvas, .tphase.needle canvas { width: 22vw; } .tphase .pv { display: none; } .tphase.ok { border-color: #34d39977; } }
+.tphase .pv.ok b { color: var(--cue); }
 .tclock { font-size: .95rem; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: .02em; padding: 0 .3rem; }
 @media (max-width: 939px) {
   .vbar .tgig, .vbar .tarc, .vbar .tlc em { display: none; }
@@ -200,14 +208,10 @@ button.ibtn:hover { color: var(--ink); border-color: #ffffff70; }
 .tname.empty { color: var(--dim); font-weight: 450; }
 
 .readout { display: flex; gap: .45rem; align-items: center; margin-left: auto; }
-.chip {
-  font-size: .72rem; font-variant-numeric: tabular-nums; padding: .22rem .55rem;
-  border-radius: 8px; background: var(--well); border: 1px solid var(--line); color: var(--dim);
-  display: flex; gap: .35rem; align-items: baseline; white-space: nowrap;
-}
-.chip b { color: var(--ink); font-weight: 700; font-size: .82rem; }
-.chip.key b { font-size: .78rem; }
-.chip .u { font-size: .58rem; letter-spacing: .1em; }
+.big { display: flex; gap: 1rem; align-items: center; padding-right: .5rem; margin-right: .1rem; border-right: 1px solid var(--line); white-space: nowrap; }
+.big > div { display: grid; justify-items: end; line-height: 1; }
+.big b { font-size: 2.3rem; font-weight: 750; letter-spacing: -.025em; font-variant-numeric: tabular-nums; color: var(--ink); }
+.big em { font-style: normal; font-size: .66rem; letter-spacing: .06em; color: var(--dim); margin-top: 3px; text-transform: uppercase; font-variant-numeric: tabular-nums; }
 .dbtn {
   appearance: none; cursor: pointer; flex: none; width: 34px; height: 30px; padding: 0; display: grid; place-items: center;
   border-radius: 8px; border: 1px solid var(--line); background: var(--well); color: var(--dim); touch-action: manipulation;
@@ -268,6 +272,21 @@ button.play.on svg { fill: var(--on-acc); }
 .sp canvas, .pc canvas { width: 44px; height: 16px; display: block; pointer-events: none; }
 .sp i, .pc i { font-style: normal; font-size: .66rem; font-weight: 650; line-height: 1.1; color: var(--dim); }
 .sp.on { background: #ffb0201a; border: 1.5px solid var(--acc); }
+.sp { position: relative; }
+.sp .pn { position: absolute; top: 3px; left: 3px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 4px; background: var(--acc); color: var(--on-acc); font-size: .6rem; font-weight: 800; line-height: 14px; }
+.sp:has(.pn) canvas { width: 38px; margin-left: 14px; }
+.sp.cue { border: 1.5px solid var(--doubt); }
+.sp.cue i { color: var(--doubt); }
+.sp.cue .pn { background: var(--doubt); }
+.smenu { width: min(320px, calc(100vw - 16px)); padding: .45rem; }
+.smenu .smh { padding: .3rem .5rem .45rem; color: var(--dim); font-size: .74rem; }
+.smenu .snames { display: flex; flex-wrap: wrap; gap: .3rem; padding: 0 .35rem .35rem; }
+.smenu .sname { flex: none; width: auto; padding: .3rem .55rem; border: 1px solid var(--line); background: var(--well); color: var(--lab, var(--dim)); font-size: .74rem; font-weight: 600; }
+.smenu .sname.on { background: var(--lab); color: var(--bg); border-color: transparent; }
+.smenu .sname.more { color: var(--dim); }
+.smenu hr { border: 0; border-top: 1px solid var(--line); margin: .3rem .2rem; }
+.smenu small { margin-left: auto; color: var(--dim); font-size: .7rem; }
+.smenu .dim { color: var(--dim); }
 .next { display: flex; gap: .4rem; margin-top: .7rem; overflow-x: auto; scrollbar-width: none; }
 .next:empty { display: none; }
 .next .nl { align-self: center; color: var(--dim); font-size: 1rem; }
@@ -377,6 +396,7 @@ button.play.on svg { fill: var(--on-acc); }
   .deck-head { flex-wrap: wrap; row-gap: .45rem; }
   .deck-head .tname { flex: 1 1 0; }
   .readout { order: 3; flex-basis: 100%; margin-left: 0; }
+  .big b { font-size: 2rem; }
 }
 .lib tbody tr { -webkit-touch-callout: none; }
 .lib tr.pin { cursor: pointer; }

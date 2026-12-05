@@ -8,12 +8,16 @@ export type Sec = (typeof SECS)[number];
 /** How Live shows the picks above the library. */
 export type PicksLook = 'rows' | 'chips' | 'sections';
 const LOOKS: PicksLook[] = ['rows', 'chips', 'sections'];
+/** How the top bar shows deck B's beats against deck A's. */
+export type PhaseLook = 'rows' | 'boxes' | 'needle';
+const PHASES: PhaseLook[] = ['rows', 'boxes', 'needle'];
 /** What the picks are like the track playing on (Library.Aspect). */
 export const ASPECTS = ['sound', 'bpm', 'key', 'beats', 'style', 'mood', 'energy'] as const;
 export type Aspect = (typeof ASPECTS)[number];
 
 export const ui = $state({
   wave: stored<Mode>('djinn-wave', 'stems', (s) => (s === 'freq' ? 'freq' : 'stems')),
+  phase: stored<PhaseLook>('djinn-phase', 'rows', (s) => (PHASES.includes(s as PhaseLook) ? (s as PhaseLook) : 'rows')),
   picks: stored<PicksLook>('djinn-picks', 'chips', (s) => (LOOKS.includes(s as PicksLook) ? (s as PicksLook) : 'chips')),
   match: stored<Aspect[]>('djinn-match', ['sound', 'key'], (s) => {
     const a = s.split(',').filter((x): x is Aspect => ASPECTS.includes(x as Aspect));
@@ -34,6 +38,12 @@ wideQuery.addEventListener('change', (e) => (ui.wide = e.matches));
 export function setWave(m: Mode) {
   ui.wave = m;
   store('djinn-wave', m);
+  redraw();
+}
+
+export function setPhase(p: PhaseLook) {
+  ui.phase = p;
+  store('djinn-phase', p);
   redraw();
 }
 

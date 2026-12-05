@@ -4,6 +4,7 @@
   import { S, live } from '../lib/live.svelte';
   import { ui } from '../lib/ui.svelte';
   import { NIGHT, gigTonight, nightOn } from '../lib/tonight.svelte';
+  import Phase from './Phase.svelte';
 
   const conn = $derived(live.connected ? (S() ? `live · v${S()!.version}` : 'live') : live.epoch ? 'reconnecting' : 'connecting');
   let full = $state(!!document.fullscreenElement);
@@ -36,6 +37,8 @@
       <svg class="tspark" viewBox="0 0 {W} {H}" width={W} height={H} aria-hidden="true"><polyline points={spark.line} /><circle cx={spark.end[0]} cy={spark.end[1]} r="2.6" /></svg>
     </span>
   {/if}
+  <span class="tgap"></span>
+  <Phase />
   <span class="tgap"></span>
   <span class="tclock">{clock}</span>
   <span class="vled" class:on={live.connected} title={conn}></span>

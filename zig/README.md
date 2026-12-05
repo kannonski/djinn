@@ -304,8 +304,8 @@ are kept in `~/.config/djinn/libraries` (`$XDG_CONFIG_HOME/djinn/libraries`),
 the open one first; `~/Music` until one is picked. The output device picked
 in Settings, Audio is kept beside them (`device`) and opened at launch
 unless `--device` says otherwise, or the Rane is plugged in; the system's
-default when it is not plugged in. The waveform, the picks' look and the section open are
-kept by each browser. Picking another is refused
+default when it is not plugged in. The waveform, the picks' look, the phase
+meter's look and the section open are kept by each browser. Picking another is refused
 while a deck plays; djinn then lets everything go (marks saved, the
 controller handed back, its tools stopped), starts again in place on the new
 folder, and the page reloads once it is back, in about a second.
@@ -319,22 +319,33 @@ launch.
 
 Above the waves, the top line: tonight's gig (the gig whose name has today's day/month, such as
 "Rex 19/12"), how long tonight's history has run and its tracks, the energy
-of each (1-10, as journey rows show it), the clock, the link to djinn, full
-screen (where the browser has it) and the settings.
+of each (1-10, as journey rows show it), the phase meter while both decks
+have a track, the clock, the link to djinn, full screen (where the browser
+has it) and the settings. The phase meter shows B's beats against A's, with
+how many ms B's come after (+) or before (−) A's, green within 10 ms; as
+rows of beats scrolling past now (bars taller), the bar's beats as boxes, or
+a needle (Settings, Display).
 
 Under the waves, the transition from the deck playing to the other: cut,
 blend, echo or stems and its length, A's sections still ahead (with the time
 until each) to start on, then ARM (on that bar), now (on the next bar) or ×.
 B comes in on the bar it is cued on, which its pads set, or on the section
-of a pick. Each deck: its name, ⓘ, the tempo, ♪ (key lock), the key, the
-beat counter and ⏏ (`unload`, refused while the deck plays: its marks are
+of a pick. Each deck: its name, ⓘ, the tempo large (its pitch under it),
+the key large (its name under it), ♪ (key lock), the beat counter and ⏏ (`unload`, refused while the deck plays: its marks are
 saved, a load on its way dropped); then its overview, play and its sections
 as pads. A pad goes to its section's start at once, as the Rane's hot cues
 do (`jump` with `now`; without, the deck waits for its next beat and lands
 as far into the bar); on a stopped deck it moves the cue. A mouse fires on
 press, a finger on lifting, as the row scrolls on a phone. On a 121 BPM
 track a pad was heard 28-502 ms after the press when it waited for the next
-beat, 10-47 ms at once. There is no pitch fader on the page: tempo comes
+beat, 10-47 ms at once. The first eight are numbered as the Rane's pads; one
+holding the DJ's own hot cue shows "cue" and plays it (`hotcue`).
+Right-click or a long press edits the sections: a name (club or song
+labels; the one lit again unnames it), merge with the one before or after,
+split at the playhead, or back to the analysis. The edits (`sections` with
+`list`, each start in seconds and a label; no list undoes them) are kept
+with the track in `<library>/.djinn/sections/<id>.mine`, read before those
+found, so they travel to the gig Mac. There is no pitch fader on the page: tempo comes
 from sync, a plan or the Rane.
 
 Made for hundreds of thousands of tracks (`zig/library.zig`):
@@ -548,8 +559,11 @@ driver: the controller is class compliant (USB audio, 14 in and 10 out at
   record to stay on the leader's beats. A motor set from the local beat grid
   swung 1.03-1.26x on beat trackers' stray beats.
 - SHIFT + PARAM ◂/▸ moves bar 1 a beat earlier or later.
-- Pads: eight hot cues (SHIFT clears), an auto loop (4 beats to start, halved
-  or doubled by the loop buttons), acapella and instrumental stems.
+- Pads: eight hot cues, lit in their colour. A pad with no cue of the DJ's
+  goes to that section at once (the page's pads, numbered the same), lit in
+  the section's colour; SHIFT sets a cue there instead, or clears one. An
+  auto loop (4 beats to start, halved or doubled by the loop buttons),
+  acapella and instrumental stems.
 - Each deck's browse knob moves the library's cursor through the rows the
   page shows; pushing it loads that track onto its deck.
 - CFX (note 82) lights or puts out its deck's filter; while lit, the

@@ -13,6 +13,8 @@
   const t = $derived(decks[d]);
   const libId = $derived(k?.loaded ? S()?.library?.decks[DECKS.indexOf(d)] : null);
   let upload = $state<string | null>(null);
+  const pct = (p: number) => `${p < 0 ? '−' : '+'}${Math.abs(p * 100).toFixed(1)}%`;
+  const keyName = (key: string | undefined) => (key || '').replace(/^([A-G])b/, '$1♭').replace('#', '♯');
   let over = $state(false);
 
   // ═══ the beat counter: a dot per beat of the meter, the one playing lit,
@@ -124,11 +126,13 @@
     <div class="tname" class:empty={!k?.loaded && !upload}>{upload ?? (k?.loaded ? k.name : 'load a track')}</div>
     {#if libId != null && !upload}<button class="ibtn" aria-label="About this track" onclick={() => openInfo(libId)}>i</button>{/if}
     <div class="readout">
-      <span class="chip"><b>{k?.bpm ? (k.bpm * (1 + k.pitch)).toFixed(1) : '–'}</b><span class="u">BPM</span></span>
+      <div class="big">
+        <div><b>{k?.bpm ? (k.bpm * (1 + k.pitch)).toFixed(1) : '–'}</b><em>BPM · {pct(k?.pitch ?? 0)}</em></div>
+        <div><b style:color={keyColor(k?.camelot)}>{k?.camelot || '–'}</b><em>{keyName(k?.key)}</em></div>
+      </div>
       <button class="dbtn" class:on={k?.keylock} aria-pressed={!!k?.keylock} aria-label="Key lock" title="Key lock" onclick={() => send({ type: 'keylock', deck: d, on: !k?.keylock })}
         ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" /></svg></button
       >
-      <span class="chip key"><b style:color={keyColor(k?.camelot)}>{k?.camelot || '–'}</b></span>
       <span class="bars" class:odd={counter?.odd} style="--acc:#ffb020" title="Beat of the bar; tap the one that should be 1">
         {#each Array.from({ length: counter?.n ?? 0 }, (_, j) => j) as j}
           <button class:on={counter?.on === j} aria-label="beat {j + 1}: make it bar 1" onclick={() => barOne(j)}></button>

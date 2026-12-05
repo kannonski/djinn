@@ -7,7 +7,7 @@ The words djinn uses on screen and in code. The code name follows when it differ
 - **Track**: a piece of music in the library, with what djinn found in it ahead of time: beats, bars, sections, key, styles.
 - **Bar** and **bar 1**: bars are counted from bar 1. When djinn gets bar 1 wrong, the DJ moves it with the beat counter (`bar_one`, `bar_shift`).
 - **Phrase**: 8 bars counted from bar 1.
-- **Section**: a stretch of a track that starts on a bar, such as an intro, a drop or a breakdown. Its name is shown only when djinn is sure of it.
+- **Section**: a stretch of a track that starts on a bar, such as an intro, a drop or a breakdown. Its name is shown only when djinn is sure of it. The DJ can rename, merge or split them; theirs are kept with the track.
 
 ## Decks
 

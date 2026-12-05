@@ -200,7 +200,8 @@ export const phraseOf = (bar: number) => Math.floor((bar - 1) / 8) * 8 + 1;
 // Each deck's: fetched as the engine says its pieces are ready, the stems
 // pushed as they are split.
 
-const fetched: Record<DeckId, { sections: boolean }> = { a: { sections: false }, b: { sections: false } };
+// The sections_gen each deck's sections were asked for at.
+const fetched: Record<DeckId, { sections: number }> = { a: { sections: -1 }, b: { sections: -1 } };
 export const decks = $state<Record<DeckId, Track | null>>({ a: null, b: null });
 // The engine's track number each record is for.
 const engineTrack: Record<DeckId, number | null> = { a: null, b: null };
@@ -221,15 +222,15 @@ onState((s) => {
       t.bpm = k.bpm;
       t.camelot = k.camelot;
       engineTrack[d] = n;
-      fetched[d] = { sections: false };
+      fetched[d] = { sections: -1 };
       decks[d] = t;
       json<TrackJson>(`/track/${d}`).then((j) => j && engineTrack[d] === n && t.takeAnalysis(j));
     }
     const t = decks[d]!;
     t.takeCount(k);
     if (k.camelot !== t.camelot) t.camelot = k.camelot;
-    if (k.sections === 'ready' && !fetched[d].sections) {
-      fetched[d].sections = true;
+    if (k.sections === 'ready' && fetched[d].sections !== k.sections_gen) {
+      fetched[d].sections = k.sections_gen;
       const n = engineTrack[d];
       json<Section[]>(`/sections/${d}`).then((j) => j && engineTrack[d] === n && t.takeSections(j));
     }

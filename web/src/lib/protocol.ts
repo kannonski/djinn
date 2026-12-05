@@ -21,6 +21,8 @@ export interface DeckState {
   fx: { echo: Fx; reverb: Fx; flanger: Fx; phaser: Fx; gate: Fx };
   stems: Progress;
   sections: Progress;
+  /** Changes when the sections do. */
+  sections_gen: number;
   stem_levels: Record<StemName, number>;
   loaded: boolean;
   /** The engine's number for the track on the deck: changes with each load and once analysed. */
@@ -104,6 +106,9 @@ export type Command =
   | { type: 'keylock'; deck: DeckId; on: boolean }
   | { type: 'bar_one'; deck: DeckId; at: number; on?: false }
   | { type: 'jump'; deck: DeckId; at?: number; now?: boolean }
+  | { type: 'hotcue'; deck: DeckId; value: number }
+  /** The DJ's sections, kept with the track; no list goes back to the analysis'. */
+  | { type: 'sections'; deck: DeckId; list?: { start: number; label: string }[] }
   | { type: 'unload'; deck: DeckId }
   | { type: 'analysis'; pass: Pass; on: boolean }
   | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number }

@@ -31,9 +31,17 @@ pub const Cache = struct {
     /// What starts djinn-sections.
     tool: []const []const u8,
 
-    /// Track `id`'s sections, if found already.
+    /// Track `id`'s sections: the DJ's own (`keepMine`) if any, else those
+    /// found, if found already.
     pub fn read(c: *const Cache, gpa: Allocator, io: Io, id: u64) !?[]Section {
         var buf: [32]u8 = undefined;
+        if (c.dir.readFileAlloc(io, name(&buf, id, ".mine"), gpa, .limited(1 << 20))) |mine| {
+            defer gpa.free(mine);
+            return try parse(gpa, mine);
+        } else |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        }
         const text = c.dir.readFileAlloc(io, name(&buf, id, ".sections"), gpa, .limited(1 << 20)) catch |err| switch (err) {
             error.FileNotFound => return null,
             else => return err,
@@ -42,6 +50,25 @@ pub const Cache = struct {
         // Found before club tracks got their own names: found again.
         if (!std.mem.startsWith(u8, text, "# club ")) return null;
         return try parse(gpa, text);
+    }
+
+    /// The DJ's sections for track `id`, in place of those found and kept
+    /// beside them; null goes back to those found.
+    pub fn keepMine(c: *const Cache, io: Io, id: u64, list: ?[]const Section) !void {
+        var buf: [32]u8 = undefined;
+        const file = name(&buf, id, ".mine");
+        const l = list orelse return c.dir.deleteFile(io, file) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        };
+        var f = try c.dir.createFileAtomic(io, file, .{ .replace = true });
+        defer f.deinit(io);
+        var out: [1024]u8 = undefined;
+        var w = f.file.writer(io, &out);
+        try w.interface.writeAll("# mine\n");
+        for (l) |x| try w.interface.print("{d:.3}\t{s}\t{d:.3}\t{d:.3}\n", .{ x.start, x.label, x.p, x.strength });
+        try w.interface.flush();
+        try f.replace(io);
     }
 
     /// Finds track `id`'s sections from its stems and its audio, `mono` at
@@ -88,6 +115,55 @@ pub const Cache = struct {
     }
 };
 
+/// `label` as kept, if it is one.
+pub fn labelOf(label: []const u8) ?[]const u8 {
+    for (labels) |l| if (std.mem.eql(u8, l, label)) return l;
+    return null;
+}
+
+/// A pad: the grid beat of the bar its section starts on, and its name
+/// where allin1 is sure of it.
+pub const Pad = struct { beat: f64, label: ?[]const u8 = null };
+
+/// The names the page colours (web/src/lib/track.svelte.ts LABEL_INK).
+const named = [_][]const u8{ "intro", "verse", "chorus", "inst", "outro", "break", "bridge", "solo", "buildup", "drop", "breakdown", "cooldown" };
+/// allin1's big changes only; a name only where it is sure.
+const big = 0.1;
+const sure = 0.6;
+
+/// Sections as pads, as the page makes them (track.svelte.ts `pads`): bar 1
+/// (grid beat `first`), then the big changes, each on the bar nearest it
+/// (`bars.near`, seconds to a grid beat), none past the bar the track ends
+/// in (`end`); as many as `out` holds, in order.
+pub fn pads(list: []const Section, bars: anytype, first: f64, end: f64, out: []Pad) []Pad {
+    if (out.len == 0) return out;
+    out[0] = .{ .beat = first };
+    var n: usize = 1;
+    for (list) |x| {
+        const is_sure = x.p >= sure and for (named) |l| {
+            if (std.mem.eql(u8, l, x.label)) break true;
+        } else false;
+        const beat = bars.near(x.start);
+        if (beat <= first + 1e-6) {
+            if (is_sure) out[0].label = x.label;
+            continue;
+        }
+        if (x.strength < big or beat > end + 1e-6 or (std.mem.eql(u8, x.label, "end") and x.p >= sure)) continue;
+        if (for (out[0..n]) |y| {
+            if (@abs(y.beat - beat) < 1e-6) break true;
+        } else false) continue;
+        if (n == out.len) break;
+        out[n] = .{ .beat = beat, .label = if (is_sure) x.label else null };
+        n += 1;
+    }
+    std.mem.sort(Pad, out[0..n], {}, struct {
+        fn lt(_: void, a: Pad, b: Pad) bool {
+            return a.beat < b.beat;
+        }
+    }.lt);
+    return out[0..n];
+}
+
 /// A line each: start, label, probability, strength, tab apart.
 fn parse(gpa: Allocator, text: []const u8) ![]Section {
     var out: std.ArrayList(Section) = .empty;
@@ -119,4 +195,34 @@ test "sections as djinn-sections keeps them" {
     try std.testing.expectEqualStrings("verse", s[1].label);
     try std.testing.expectEqual(@as(f32, 31.25), s[1].start);
     try std.testing.expectApproxEqAbs(@as(f32, 0.418), s[1].strength, 1e-6);
+}
+
+test "sections as pads: bar 1, then the big changes on their nearest bars" {
+    // Bars of 4 beats, 2 s each, bar 1 on beat 0; the track ends in the bar at beat 40.
+    const Bars = struct {
+        pub fn near(_: @This(), secs: f32) f64 {
+            return @round(@as(f64, secs) / 2) * 4;
+        }
+    };
+    const list = [_]Section{
+        .{ .start = 0.1, .label = "intro", .p = 0.9, .strength = 0 },
+        .{ .start = 8.9, .label = "buildup", .p = 0.4, .strength = 0.5 },
+        .{ .start = 12.2, .label = "drop", .p = 0.8, .strength = 0.05 },
+        .{ .start = 16.1, .label = "drop", .p = 0.8, .strength = 0.3 },
+        .{ .start = 16.4, .label = "breakdown", .p = 0.8, .strength = 0.3 },
+        .{ .start = 30, .label = "end", .p = 0.9, .strength = 0.9 },
+        .{ .start = 19, .label = "outro", .p = 0.9, .strength = 0.9 },
+        .{ .start = 23, .label = "outro", .p = 0.9, .strength = 0.9 },
+    };
+    var out: [8]Pad = undefined;
+    const ps = pads(&list, Bars{}, 0, 40, &out);
+    try std.testing.expectEqual(@as(usize, 4), ps.len);
+    try std.testing.expectEqualStrings("intro", ps[0].label.?);
+    try std.testing.expectEqual(@as(f64, 16), ps[1].beat);
+    try std.testing.expect(ps[1].label == null);
+    try std.testing.expectEqualStrings("drop", ps[2].label.?);
+    try std.testing.expectEqual(@as(f64, 32), ps[2].beat);
+    try std.testing.expectEqualStrings("outro", ps[3].label.?);
+    var two: [2]Pad = undefined;
+    try std.testing.expectEqual(@as(usize, 2), pads(&list, Bars{}, 0, 40, &two).len);
 }

@@ -103,8 +103,10 @@ pub const Server = struct {
     deck_locks: [2]Io.Mutex = @splat(.init),
     lists: ?*Lists = null,
     sections: ?sectioncache.Cache = null,
-    /// Each deck's track's sections, as far as known. Under `engine.lock`.
+    /// Each deck's track's sections, as far as known, and how often they
+    /// changed, for the page to ask again. Under `engine.lock`.
     secs: [2]Secs = @splat(.{}),
+    secs_gen: [2]u32 = .{ 0, 0 },
     /// djinn-sections is running.
     finding: std.atomic.Value(bool) = .init(false),
     /// The library folders known (places.zig), and the one opened even if
@@ -371,7 +373,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, plan, plan_cancel, analysis },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, plan, plan_cancel, analysis, sections },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -390,10 +392,15 @@ pub const Server = struct {
         path: ?[]const u8 = null,
         /// What `analysis` starts (`on`) or stops.
         pass: ?Library.Pass = null,
+        /// `sections`: the deck's track's, as the DJ made them; none goes
+        /// back to those found.
+        list: ?[]const Mine = null,
     };
 
+    const Mine = struct { start: f32, label: []const u8 = "" };
+
     fn command(s: *Server, json: []const u8) void {
-        var buf: [4096]u8 = undefined;
+        var buf: [16384]u8 = undefined;
         var fba: std.heap.FixedBufferAllocator = .init(&buf);
         const c = std.json.parseFromSliceLeaky(Command, fba.allocator(), json, .{ .ignore_unknown_fields = true }) catch |err| {
             log.warn("bad command {s}: {t}", .{ json, err });
@@ -459,6 +466,7 @@ pub const Server = struct {
                 };
             },
             .unload => s.unload(d),
+            .sections => try s.editSections(d, c.list),
             // deck: the one coming in; at: the outgoing deck's bar, none
             // for its next; entry: the incoming deck's bar landing there;
             // beats: how long both play
@@ -688,9 +696,74 @@ pub const Server = struct {
             if (t.id != id) break :blk false;
             s.gpa.free(s.secs[d].list);
             s.secs[d] = x;
+            s.secs_gen[d] +%= 1;
             break :blk true;
         };
         if (!placed) s.gpa.free(x.list);
+    }
+
+    /// Deck `d`'s track's sections as the DJ made them, kept with the track;
+    /// null goes back to those found.
+    fn editSections(s: *Server, d: u1, list: ?[]const Mine) !void {
+        const c = if (s.sections) |*c| c else return error.NoSections;
+        const id = blk: {
+            s.engine.lock.lockUncancelable(s.io);
+            defer s.engine.lock.unlock(s.io);
+            const t = s.engine.loaded[d] orelse return error.NoTrack;
+            break :blk t.id;
+        };
+        if (list) |l| {
+            var mine: [64]sectioncache.Section = undefined;
+            if (l.len == 0 or l.len > mine.len) return error.BadSections;
+            for (l, mine[0..l.len]) |x, *m| {
+                const known = sectioncache.labelOf(x.label);
+                // Unnamed: a label the page does not colour.
+                m.* = .{ .start = x.start, .label = known orelse "start", .p = if (known != null) 1 else 0, .strength = 1 };
+            }
+            try c.keepMine(s.io, id, mine[0..l.len]);
+        } else try c.keepMine(s.io, id, null);
+        const fresh = try c.read(s.gpa, s.io, id) orelse return error.NoSections;
+        defer s.gpa.free(fresh);
+        for (0..2) |i| {
+            const copy = s.gpa.dupe(sectioncache.Section, fresh) catch continue;
+            s.setSections(@intCast(i), id, .{ .id = id, .state = .ready, .list = copy });
+        }
+    }
+
+    /// Under `engine.lock`: deck `d`'s sections as pads, as the page shows
+    /// them; as many as `out` holds.
+    pub fn padsLocked(s: *const Server, d: u1, out: []sectioncache.Pad) []sectioncache.Pad {
+        const t = s.engine.loaded[d] orelse return out[0..0];
+        const x = &s.secs[d];
+        if (x.id != t.id or x.state != .ready) return out[0..0];
+        const g = t.beatGrid();
+        if (!g.ok()) return out[0..0];
+        const first = firstBar(t) orelse return out[0..0];
+        const Bars = struct {
+            t: *const djinn.engine.Track,
+            pub fn near(b: @This(), secs: f32) f64 {
+                const beat = b.t.beatGrid().at(@as(f64, secs) * @as(f64, @floatFromInt(b.t.sample_rate)));
+                const bar = b.t.inBar(beat) orelse return beat;
+                const start = beat - bar.at;
+                return if (bar.at >= bar.len / 2) start + bar.len else start;
+            }
+        };
+        const end = g.at(@floatFromInt(t.frames));
+        const last = end - (t.inBar(end) orelse return out[0..0]).at;
+        return sectioncache.pads(x.list, Bars{ .t = t }, first, last, out);
+    }
+
+    /// The grid beat bar 1 starts on, as the page counts bars: back from the
+    /// DJ's first bar 1, else the analysis' first bar moved by the shift.
+    fn firstBar(t: *const djinn.engine.Track) ?f64 {
+        var one: ?f64 = null;
+        for (0..djinn.engine.bar_ones) |i| if (t.barOneBeat(i)) |b| {
+            if (one == null or b < one.?) one = b;
+        };
+        if (one) |o| return @mod(o, @as(f64, @floatFromInt(t.analysis.meter)));
+        const dn = t.analysis.downbeats;
+        if (dn.len < 2) return null;
+        return @as(f64, @floatFromInt(dn[0])) + @as(f64, @floatFromInt(t.marks.bar_shift.load(.monotonic)));
     }
 
     fn sectionsOf(s: *Server, d: u1, id: u64) void {
@@ -798,6 +871,8 @@ pub const Server = struct {
         stems: []const u8,
         /// none, waiting (for the stems), finding, ready or failed
         sections: []const u8,
+        /// Changes when the sections do: the page asks for them again.
+        sections_gen: u32,
         stem_levels: struct { drums: f32, bass: f32, vocals: f32, other: f32 },
         loaded: bool,
         /// Changes with the track or its analysis.
@@ -863,6 +938,7 @@ pub const Server = struct {
                 .fx = fxMsg(k),
                 .stems = if (t) |x| s.stemsState(@intCast(d), x.id) else "none",
                 .sections = if (t) |x| if (s.sections != null and s.secs[d].id == x.id) @tagName(s.secs[d].state) else "none" else "none",
+                .sections_gen = s.secs_gen[d],
                 .stem_levels = .{ .drums = k.stems[0].load(.monotonic), .bass = k.stems[1].load(.monotonic), .vocals = k.stems[2].load(.monotonic), .other = k.stems[3].load(.monotonic) },
                 .loaded = t != null,
                 .track = s.tracks_shown[d].load(.monotonic),

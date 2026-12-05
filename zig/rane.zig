@@ -10,6 +10,7 @@ const djinn = @import("djinn");
 const midi = @import("midi.zig");
 const output = @import("output.zig");
 const Server = @import("server.zig").Server;
+const sectioncache = @import("sectioncache.zig");
 const Library = @import("library.zig").Library;
 const Engine = djinn.engine.Engine;
 const Platter = djinn.platter.Platter;
@@ -28,6 +29,23 @@ const ranges = [_]f32{ 0.08, 0.16, 0.5 };
 const bend = 0.04;
 /// Hot cue colours, Serato's first three then more: 2 bits each of red, green, blue.
 const cue_colours = [8]u8{ 0x30, 0x38, 0x03, 0x3C, 0x0C, 0x33, 0x0F, 0x22 };
+
+/// A section pad's colour, as the page draws its name (LABEL_INK); white
+/// when unnamed.
+fn sectionColour(label: ?[]const u8) u8 {
+    const l = label orelse return 0x2A;
+    const Ink = struct { name: []const u8, rgb: u8 };
+    const inks = [_]Ink{
+        .{ .name = "intro", .rgb = 0x0B },     .{ .name = "outro", .rgb = 0x0B },
+        .{ .name = "verse", .rgb = 0x23 },     .{ .name = "buildup", .rgb = 0x23 },
+        .{ .name = "chorus", .rgb = 0x3C },    .{ .name = "drop", .rgb = 0x3C },
+        .{ .name = "break", .rgb = 0x36 },     .{ .name = "breakdown", .rgb = 0x36 },
+        .{ .name = "inst", .rgb = 0x0D },      .{ .name = "cooldown", .rgb = 0x0D },
+        .{ .name = "bridge", .rgb = 0x38 },    .{ .name = "solo", .rgb = 0x3D },
+    };
+    for (inks) |x| if (std.mem.eql(u8, x.name, l)) return x.rgb;
+    return 0x2A;
+}
 /// The motor's speed command per unit of rate (measured: 8192 ± 2048 is ±0.2).
 const speed_units = 10000.0;
 
@@ -193,7 +211,7 @@ pub const Rane = struct {
             4, 5 => {
                 const d: u1 = @intCast(ch - 4);
                 if (down) switch (m[1]) {
-                    20...27 => if (r.loaded(d)) e.hotCue(d, @intCast(m[1] - 20), r.shift),
+                    20...27 => if (r.loaded(d)) r.pad(d, @intCast(m[1] - 20)),
                     63 => e.loop(d, r.loop_beats[d]),
                     52 => r.resizeLoop(d, 0.5),
                     53 => r.resizeLoop(d, 2),
@@ -207,6 +225,27 @@ pub const Rane = struct {
             },
             else => {},
         }
+    }
+
+    /// A hot cue pad: the DJ's own cue there, else the section of that
+    /// number (`Server.padsLocked`), else a cue set here. SHIFT clears the
+    /// DJ's cue, or sets one over a section.
+    fn pad(r: *Rane, d: u1, slot: u3) void {
+        const e = r.engine;
+        var own = false;
+        var section: ?f64 = null;
+        {
+            e.lock.lockUncancelable(r.io);
+            defer e.lock.unlock(r.io);
+            const t = e.loaded[d] orelse return;
+            own = t.marks.hot[slot].load(.monotonic) != djinn.engine.unset;
+            var buf: [8]sectioncache.Pad = undefined;
+            const ps = r.server.padsLocked(d, &buf);
+            if (slot < ps.len) section = ps[slot].beat;
+        }
+        if (r.shift) return e.hotCue(d, slot, own);
+        if (!own) if (section) |b| return e.barJump(d, b, true);
+        e.hotCue(d, slot, false);
     }
 
     fn loaded(r: *Rane, d: u1) bool {
@@ -309,6 +348,8 @@ pub const Rane = struct {
             }
 
             var hot: [8]bool = @splat(false);
+            var pads: [8]sectioncache.Pad = undefined;
+            var n_pads: usize = 0;
             var at_cue = false;
             var looping = false;
             var has = false;
@@ -318,6 +359,7 @@ pub const Rane = struct {
                 if (e.loaded[d]) |t| {
                     has = true;
                     for (&hot, &t.marks.hot) |*h, *m| h.* = m.load(.monotonic) != djinn.engine.unset;
+                    n_pads = r.server.padsLocked(d, &pads).len;
                     const cue = t.marks.cue.load(.monotonic) >> djinn.engine.fp_shift;
                     at_cue = @abs(@as(i64, @intCast(k.frame())) - @as(i64, @intCast(cue))) < t.sample_rate / 50;
                     looping = t.marks.looping.load(.monotonic);
@@ -337,7 +379,7 @@ pub const Rane = struct {
             r.led(d, 71, if (r.stems[d] == .acapella) 127 else 1);
             r.led(d, 73, if (r.stems[d] == .instrumental) 127 else 1);
             r.led(d, 82, if (r.cfx[d]) 127 else 1);
-            for (hot, 0..) |h, slot| r.led(4 + @as(u8, d), 20 + @as(u8, @intCast(slot)), if (h) cue_colours[slot] else 0);
+            for (hot, 0..) |h, slot| r.led(4 + @as(u8, d), 20 + @as(u8, @intCast(slot)), if (h) cue_colours[slot] else if (slot < n_pads) sectionColour(pads[slot].label) else 0);
             r.led(4 + @as(u8, d), 63, if (looping) 127 else 1);
         }
         r.flush();

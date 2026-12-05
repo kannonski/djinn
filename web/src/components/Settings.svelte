@@ -2,7 +2,7 @@
   // Settings: a drawer on the Mac, a sheet on a phone.
   import { S, live, send } from '../lib/live.svelte';
   import type { Pass } from '../lib/protocol';
-  import { SECS, setPicks, setSec, setWave, toast, ui, type PicksLook, type Sec } from '../lib/ui.svelte';
+  import { SECS, setPhase, setPicks, setSec, setWave, toast, ui, type PhaseLook, type PicksLook, type Sec } from '../lib/ui.svelte';
   import { COL } from '../lib/wave';
   import { qr } from '../lib/qr';
 
@@ -77,7 +77,12 @@
     { id: 'chips', name: 'Chips', rects: [[10, 6, 66, 13, 2], [84, 6, 66, 13, 2], [158, 6, 72, 13, 2], [10, 22, 66, 13, 2], [84, 22, 66, 13, 2], [158, 22, 72, 13, 2]] },
     { id: 'sections', name: 'Sections', rects: [[10, 7, 60, 11, 0], [76, 7, 40, 11, 3], [120, 7, 70, 11, 4], [194, 7, 36, 11, 3], [10, 22, 60, 11, 0], [76, 22, 64, 11, 4], [144, 22, 86, 11, 3]] },
   ];
-  const INK = ['#ffffff40', '#34d39966', '#ffffff24', '#93c5fd55', '#fbbf2455'];
+  const INK = ['#ffffff40', '#34d39966', '#ffffff24', '#93c5fd55', '#fbbf2455', '#ffb020', '#ffb02088', '#4f8cff', '#4f8cff88', '#ececf0'];
+  const PHASES: { id: PhaseLook; name: string; rects: [number, number, number, number, number][] }[] = [
+    { id: 'rows', name: 'Rows', rects: [[30, 7, 3, 12, 5], [56, 9, 2, 8, 6], [82, 9, 2, 8, 6], [108, 9, 2, 8, 6], [134, 7, 3, 12, 5], [160, 9, 2, 8, 6], [186, 9, 2, 8, 6], [212, 9, 2, 8, 6], [36, 22, 3, 12, 7], [62, 24, 2, 8, 8], [88, 24, 2, 8, 8], [114, 24, 2, 8, 8], [140, 22, 3, 12, 7], [166, 24, 2, 8, 8], [192, 24, 2, 8, 8], [218, 24, 2, 8, 8], [24, 4, 2, 32, 9]] },
+    { id: 'boxes', name: 'Boxes', rects: [[10, 7, 52, 11, 2], [66, 7, 52, 11, 5], [122, 7, 52, 11, 2], [178, 7, 52, 11, 2], [10, 22, 52, 11, 2], [66, 22, 52, 11, 2], [74, 22, 44, 11, 7], [122, 22, 10, 11, 7], [132, 22, 42, 11, 2], [178, 22, 52, 11, 2]] },
+    { id: 'needle', name: 'Needle', rects: [[10, 15, 220, 10, 2], [108, 15, 24, 10, 1], [129, 6, 4, 28, 5]] },
+  ];
   const close = () => (ui.settings = false);
   const DISK = 'M4 5h16v14H4z M4 14h16 M16 16.5h.01';
   const L = $derived(S()?.library);
@@ -213,6 +218,16 @@
             <button class="swave" class:on={ui.picks === l.id} onclick={() => setPicks(l.id)}>
               <svg viewBox="0 0 240 40" aria-hidden="true">
                 {#each l.rects as [x, y, w, h, c]}<rect {x} {y} width={w} height={h} rx="3" fill={INK[c]} />{/each}
+              </svg>{l.name}
+            </button>
+          {/each}
+        </div>
+        <h3>Phase meter</h3>
+        <div class="sthree">
+          {#each PHASES as l (l.id)}
+            <button class="swave" class:on={ui.phase === l.id} onclick={() => setPhase(l.id)}>
+              <svg viewBox="0 0 240 40" aria-hidden="true">
+                {#each l.rects as [x, y, w, h, c]}<rect {x} {y} width={w} height={h} rx="1.5" fill={INK[c]} />{/each}
               </svg>{l.name}
             </button>
           {/each}
