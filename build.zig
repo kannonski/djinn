@@ -256,6 +256,7 @@ const bundled_files = [_][]const u8{
     "maest-519l/model.safetensors",
     "maest-519l/config.json",
     "effnet/discogs-effnet-bsdynamic-1.onnx",
+    "effnet/discogs_label_embeddings-effnet-bs64-1.onnx",
 } ++ effnet_heads ++ allin1_folds;
 
 /// As zig/stems/allin1.zig names them.

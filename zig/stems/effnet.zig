@@ -42,8 +42,9 @@ pub const heads = [_]Head{
     .{ .file = "mood_party", .positive = "party" },
 };
 const n_heads = heads.len;
-/// Per patch: the embedding, then each head's two class probabilities.
-const row = embedding_size + 2 * n_heads;
+
+/// Essentia's Discogs label model (same EfficientNet, contrastive on record labels).
+pub const label_file = "discogs_label_embeddings-effnet-bs64-1";
 
 // ── front end ───────────────────────────────────────────
 
@@ -163,15 +164,20 @@ pub const Model = struct {
     heads: [n_heads]onnx.Graph,
     /// Per head, the column of its positive class.
     positive: [n_heads]usize,
+    /// The label model, if there; its 1280-d embedding (before the 512-d
+    /// projection) is taken.
+    label: ?onnx.Graph = null,
+    label_out: []const u8 = "",
     compiled: Forward,
 
     const Forward = mlx.Compiled(Model, forward);
 
-    /// `dir` holds the EffNet graph and the heads, each with its .json.
+    /// `dir` holds the EffNet graph and the heads, each with its .json, and
+    /// maybe the label model.
     pub fn load(gpa: Allocator, io: std.Io, dir: []const u8) !*Model {
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
-        m.ctx = Ctx.init(gpa);
+        m.* = .{ .ctx = Ctx.init(gpa), .net = undefined, .heads = undefined, .positive = undefined, .compiled = undefined };
         errdefer m.ctx.deinit();
         var loaded: usize = 0;
         m.net = try loadGraph(gpa, io, dir, net_file, &m.ctx);
@@ -184,6 +190,12 @@ pub const Model = struct {
             m.heads[i] = try loadGraph(gpa, io, dir, name, &m.ctx);
             loaded += 1;
         }
+        m.label = loadGraph(gpa, io, dir, label_file, &m.ctx) catch |err| switch (err) {
+            error.FileNotFound => null,
+            else => return err,
+        };
+        errdefer if (m.label) |*g| g.deinit();
+        if (m.label) |*g| m.label_out = g.outputOf(.Flatten) orelse return error.BadLabelModel;
         try mlx.eval(m.ctx.owned.items);
         m.compiled = try Forward.init(gpa, m);
         return m;
@@ -194,16 +206,24 @@ pub const Model = struct {
         m.compiled.deinit();
         m.net.deinit();
         for (&m.heads) |*h| h.deinit();
+        if (m.label) |*g| g.deinit();
         m.ctx.deinit();
         gpa.destroy(m);
     }
 
-    /// Patches (B, 128, 96) → per patch the embedding and the heads'
-    /// probabilities, (B, 1280 + 16).
+    /// Floats per patch out of `forward`: the embedding, each head's two
+    /// class probabilities, then the label model's embedding if there.
+    fn width(m: *const Model) usize {
+        return embedding_size + 2 * n_heads + @as(usize, if (m.label != null) embedding_size else 0);
+    }
+
+    /// Patches (B, 128, 96) → (B, width).
     fn forward(m: *Model, ctx: *Ctx, x: Array) mlx.Error!Array {
-        var parts: [1 + n_heads]Array = undefined;
+        var parts: [2 + n_heads]Array = undefined;
         run(&m.net, ctx, x, "embeddings", &parts[0]) catch |e| return mlxError(e);
-        for (&m.heads, parts[1..]) |*h, *p| run(h, ctx, parts[0], "activations", p) catch |e| return mlxError(e);
+        for (&m.heads, parts[1 .. 1 + n_heads]) |*h, *p| run(h, ctx, parts[0], "activations", p) catch |e| return mlxError(e);
+        const g = if (m.label) |*g| g else return ctx.concat(parts[0 .. 1 + n_heads], 1);
+        run(g, ctx, x, m.label_out, &parts[1 + n_heads]) catch |e| return mlxError(e);
         return ctx.concat(&parts, 1);
     }
 };
@@ -239,10 +259,20 @@ fn positiveClass(gpa: Allocator, io: std.Io, dir: []const u8, name: []const u8, 
     return error.BadHead;
 }
 
+/// `v` as float16, little-endian, in base64.
+pub fn writeHalves(w: *std.Io.Writer, v: *const [embedding_size]f32) !void {
+    var half: [embedding_size]f16 = undefined;
+    for (&half, v) |*h, x| h.* = @floatCast(x);
+    var b64: [std.base64.standard.Encoder.calcSize(@sizeOf(@TypeOf(half)))]u8 = undefined;
+    try w.writeAll(std.base64.standard.Encoder.encode(&b64, std.mem.asBytes(&half)));
+}
+
 pub const Scores = struct {
     /// Per head, its positive class's probability averaged over the patches.
     mean: [n_heads]f32,
     embedding: [embedding_size]f32,
+    /// The label model's, averaged as well, if it is there.
+    label: ?[embedding_size]f32 = null,
     patches: usize,
 };
 
@@ -269,8 +299,9 @@ pub const Dump = struct {
 pub fn classify(m: *Model, gpa: Allocator, mel: []const f32, batch: usize, max_patches: usize, dump: ?*Dump) !Scores {
     const starts = try patchStarts(gpa, mel.len / n_mels, max_patches);
     defer gpa.free(starts);
-    var s: Scores = .{ .mean = @splat(0), .embedding = @splat(0), .patches = starts.len };
+    var s: Scores = .{ .mean = @splat(0), .embedding = @splat(0), .label = if (m.label != null) @splat(0) else null, .patches = starts.len };
     if (starts.len == 0) return s;
+    const row = m.width();
     if (dump) |d| try d.starts.appendSlice(gpa, starts);
     // Every pass the same shape, the last one zero-padded: the compiled graph
     // and MLX's buffers are reused rather than remade for each length.
@@ -291,6 +322,9 @@ pub fn classify(m: *Model, gpa: Allocator, mel: []const f32, batch: usize, max_p
             const r = out[k * row ..][0..row];
             for (&s.embedding, r[0..embedding_size]) |*e, v| e.* += v;
             for (&s.mean, m.positive, 0..) |*p, c, h| p.* += r[embedding_size + 2 * h + c];
+            if (s.label) |*lab| for (lab, r[embedding_size + 2 * n_heads ..][0..embedding_size]) |*e, v| {
+                e.* += v;
+            };
         }
         if (dump) |d| try d.rows.appendSlice(gpa, out[0 .. n * row]);
         ctx.release();
@@ -298,6 +332,9 @@ pub fn classify(m: *Model, gpa: Allocator, mel: []const f32, batch: usize, max_p
     const inv = 1 / @as(f32, @floatFromInt(starts.len));
     for (&s.mean) |*p| p.* *= inv;
     for (&s.embedding) |*e| e.* *= inv;
+    if (s.label) |*lab| for (lab) |*e| {
+        e.* *= inv;
+    };
     return s;
 }
 

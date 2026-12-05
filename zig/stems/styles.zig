@@ -35,6 +35,8 @@ const usage =
     \\  --moods N        also print what djinn-moods --patches N would for each
     \\                   track, space-separated ("-": no EffNet models; empty:
     \\                   shorter than a patch)
+    \\  --label          with --moods, then the label model's embedding as
+    \\                   djinn-moods --label prints it (empty without it)
     \\  --dump DIR       also write each file's spectrogram windows, their
     \\                   logits and their embeddings to DIR/<name>.f32
     \\
@@ -57,6 +59,7 @@ pub fn main(init: std.process.Init) !void {
     var top: usize = 5;
     var embed = false;
     var mood_patches: ?usize = null;
+    var label = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -72,6 +75,8 @@ pub fn main(init: std.process.Init) !void {
             embed = true;
         } else if (eql(a, "--moods")) {
             mood_patches = try number(args, &i, 0, 100000);
+        } else if (eql(a, "--label")) {
+            label = true;
         } else if (eql(a, "--top")) {
             top = try number(args, &i, 1, 1000);
         } else if (a.len > 0 and a[0] == '-') {
@@ -144,16 +149,22 @@ pub fn main(init: std.process.Init) !void {
         }
         if (mood_patches) |patches| {
             try w.writeAll("\t");
+            var lab: ?[effnet.embedding_size]f32 = null;
             if (feel) |m| {
                 const mel = try effnet.melFrames(gpa, mono, patches);
                 defer gpa.free(mel);
                 if (effnet.classify(m, gpa, mel, 32, patches, null)) |f| {
                     if (f.patches > 0) for (f.mean, 0..) |p, k| try w.print("{s}{d:.3}", .{ if (k > 0) " " else "", p });
+                    if (f.patches > 0) lab = f.label;
                 } else |err| {
                     std.debug.print("{s}: moods: {t}: {s}\n", .{ file, err, mlx.lastError() });
                     try w.writeAll("-");
                 }
             } else try w.writeAll("-");
+            if (label) {
+                try w.writeAll("\t");
+                if (lab) |*e| try effnet.writeHalves(w, e);
+            }
         }
         try w.print("\t{d:.0}\n", .{ms});
         try w.flush();

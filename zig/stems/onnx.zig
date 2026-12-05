@@ -11,7 +11,9 @@ const Allocator = std.mem.Allocator;
 const Array = mlx.Array;
 const Ctx = mlx.Ctx;
 
-pub const Op = enum { Conv, Sigmoid, Mul, Add, GlobalAveragePool, Unsqueeze, Flatten, Gemm, Identity, MatMul, Relu, Softmax };
+/// Pad and Reshape are only read: `lower` makes them a Conv's pads and a
+/// Flatten.
+pub const Op = enum { Conv, Sigmoid, Mul, Add, GlobalAveragePool, Unsqueeze, Flatten, Gemm, Identity, MatMul, Relu, Softmax, Pad, Reshape };
 
 pub const Node = struct {
     op: Op,
@@ -30,9 +32,10 @@ pub const Node = struct {
     beta: f32 = 1,
 };
 
-/// A float tensor as stored: its shape and little-endian f32 bytes, which
-/// may point into the file.
-pub const Tensor = struct { dims: []const i64, data: []const u8 };
+/// A tensor as stored: its shape and little-endian bytes, which may point
+/// into the file; f32, or i64 for a Pad's pads, an Unsqueeze's axes, a
+/// Reshape's shape.
+pub const Tensor = struct { dims: []const i64, data: []const u8, int64: bool = false };
 
 pub const Graph = struct {
     arena: std.heap.ArenaAllocator,
@@ -68,6 +71,7 @@ pub const Graph = struct {
         };
         var nodes: std.ArrayList(Node) = .empty;
         var inits: std.StringHashMapUnmanaged(Tensor) = .empty;
+        var consts: std.StringHashMapUnmanaged(Tensor) = .empty;
         var inputs: std.ArrayList([]const u8) = .empty;
         var outputs: std.ArrayList([]const u8) = .empty;
         var r: Reader = .{ .b = graph orelse return error.BadOnnx };
@@ -75,15 +79,15 @@ pub const Graph = struct {
             1 => try nodes.append(a, try parseNode(a, f.bytes)),
             5 => {
                 const t = try parseTensor(a, f.bytes);
-                try inits.put(a, t.name, t.tensor);
+                try (if (t.tensor.int64) &consts else &inits).put(a, t.name, t.tensor);
             },
             11 => try inputs.append(a, try valueName(a, f.bytes)),
             12 => try outputs.append(a, try valueName(a, f.bytes)),
             else => {},
         };
-        g.nodes = nodes.items;
+        g.nodes = try lower(a, nodes.items, &consts);
         g.outputs = outputs.items;
-        for (inputs.items) |name| if (!inits.contains(name)) {
+        for (inputs.items) |name| if (!inits.contains(name) and !consts.contains(name)) {
             g.input = name;
             break;
         };
@@ -115,6 +119,12 @@ pub const Graph = struct {
         return g;
     }
 
+    /// The value the first `op` node makes, if there is one.
+    pub fn outputOf(g: *const Graph, op: Op) ?[]const u8 {
+        for (g.nodes) |n| if (n.op == op and n.out.len == 1) return n.out[0];
+        return null;
+    }
+
     /// Runs the graph on `x` (its one input) and puts the values named
     /// `want` in `out`, owned by `ctx`, unevaluated.
     pub fn run(g: *const Graph, ctx: *Ctx, gpa: Allocator, x: Array, want: []const []const u8, out: []Array) !void {
@@ -138,6 +148,58 @@ pub const Graph = struct {
     }
 };
 
+/// TensorFlow's exports (Essentia's bs64 models) as the others are: a
+/// constant zero Pad before a Conv becomes its pads, an Unsqueeze's axes
+/// input its attribute, a Reshape to (B, C) a Flatten.
+fn lower(a: Allocator, nodes: []Node, consts: *const std.StringHashMapUnmanaged(Tensor)) ![]Node {
+    const Padded = struct { from: []const u8, pads: [4]c_int };
+    var padded: std.StringHashMapUnmanaged(Padded) = .empty;
+    var out: std.ArrayList(Node) = .empty;
+    for (nodes) |node| {
+        var n = node;
+        switch (n.op) {
+            .Pad => {
+                if (n.in.len != 2 or n.out.len != 1) return error.BadOnnx;
+                const p = try constInts(consts, n.in[1]);
+                // (N, C, H, W) begins, then ends: only H and W padded.
+                if (p.len != 8 or p[0] != 0 or p[1] != 0 or p[4] != 0 or p[5] != 0) return error.BadOnnx;
+                try padded.put(a, n.out[0], .{ .from = n.in[0], .pads = .{ @intCast(p[2]), @intCast(p[3]), @intCast(p[6]), @intCast(p[7]) } });
+                continue;
+            },
+            .Conv => if (padded.get(n.in[0])) |p| {
+                const in = try a.dupe([]const u8, n.in);
+                in[0] = p.from;
+                n.in = in;
+                for (&n.pads, p.pads) |*x, y| x.* += y;
+            },
+            .Unsqueeze => if (n.in.len == 2) {
+                const axes = try constInts(consts, n.in[1]);
+                if (axes.len > n.axes.len) return error.BadOnnx;
+                @memcpy(n.axes[0..axes.len], axes);
+                n.n_axes = axes.len;
+                n.in = n.in[0..1];
+            },
+            .Reshape => {
+                const shape = if (n.in.len == 2) try constInts(consts, n.in[1]) else return error.BadOnnx;
+                if (shape.len != 2 or shape[1] <= 0) return error.BadOnnx;
+                n.op = .Flatten;
+                n.axis = 1;
+                n.in = n.in[0..1];
+            },
+            else => {},
+        }
+        // A padded value read by anything but a Conv would lose its padding.
+        for (n.in) |name| if (padded.contains(name)) return error.BadOnnx;
+        try out.append(a, n);
+    }
+    return out.items;
+}
+
+fn constInts(consts: *const std.StringHashMapUnmanaged(Tensor), name: []const u8) ![]align(1) const i64 {
+    const t = consts.get(name) orelse return error.BadOnnx;
+    return std.mem.bytesAsSlice(i64, t.data);
+}
+
 fn apply(ctx: *Ctx, n: Node, in: []const Array) !Array {
     const need: usize = switch (n.op) {
         .Mul, .Add, .MatMul => 2,
@@ -146,6 +208,7 @@ fn apply(ctx: *Ctx, n: Node, in: []const Array) !Array {
     };
     if (in.len < need) return error.BadOnnx;
     return switch (n.op) {
+        .Pad, .Reshape => error.BadOnnx,
         .Identity => in[0],
         .Sigmoid => ctx.sigmoid(in[0]),
         .Mul => ctx.mul(in[0], in[1]),
@@ -292,6 +355,14 @@ fn parseNode(a: Allocator, b: []const u8) !Node {
             n.alpha = float orelse return error.BadOnnx;
         } else if (eq(u8, name, "beta")) {
             n.beta = float orelse return error.BadOnnx;
+        } else if (eq(u8, name, "mode")) {
+            // A Pad's: zeros only.
+            var s: []const u8 = "";
+            var sr: Reader = .{ .b = ab };
+            while (try sr.next()) |f| if (f.num == 4) {
+                s = f.bytes;
+            };
+            if (!eq(u8, s, "constant")) return error.BadOnnx;
         } else if (eq(u8, name, "auto_pad")) {
             // NOTSET only: the pads are spelled out.
             var s: []const u8 = "";
@@ -327,15 +398,16 @@ fn parseTensor(a: Allocator, b: []const u8) !Named {
         },
         else => {},
     };
-    if (dtype != 1) {
-        std.log.err("onnx: {s} is not float32", .{name});
+    // float32, or int64 (raw only).
+    if (dtype != 1 and !(dtype == 7 and raw != null)) {
+        std.log.err("onnx: {s} is neither float32 nor int64", .{name});
         return error.BadOnnx;
     }
     const data = raw orelse floats.items;
     var count: i64 = 1;
     for (dims.items) |d| count *= d;
-    if (count * 4 != data.len) return error.BadOnnx;
-    return .{ .name = name, .tensor = .{ .dims = dims.items, .data = data } };
+    if (count * @as(i64, if (dtype == 7) 8 else 4) != data.len) return error.BadOnnx;
+    return .{ .name = name, .tensor = .{ .dims = dims.items, .data = data, .int64 = dtype == 7 } };
 }
 
 fn valueName(a: Allocator, b: []const u8) ![]const u8 {
@@ -357,6 +429,37 @@ test "a node's operator, names and attributes from the wire format" {
     try std.testing.expectEqualStrings("y", n.out[0]);
     try std.testing.expectEqual(@as(c_int, 4), n.group);
     try std.testing.expectEqualSlices(c_int, &.{ 1, 1, 1, 1 }, &n.pads);
+}
+
+test "a Pad becomes its Conv's pads, an Unsqueeze's axes input its attribute, a Reshape a Flatten" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var consts: std.StringHashMapUnmanaged(Tensor) = .empty;
+    const pads = [8]i64{ 0, 0, 2, 1, 0, 0, 2, 1 };
+    const axes = [1]i64{1};
+    const shape = [2]i64{ -1, 1280 };
+    try consts.put(a, "p", .{ .dims = &.{8}, .data = std.mem.asBytes(&pads), .int64 = true });
+    try consts.put(a, "ax", .{ .dims = &.{1}, .data = std.mem.asBytes(&axes), .int64 = true });
+    try consts.put(a, "sh", .{ .dims = &.{2}, .data = std.mem.asBytes(&shape), .int64 = true });
+    var nodes = [_]Node{
+        .{ .op = .Unsqueeze, .in = &.{ "mel", "ax" }, .out = &.{"u"} },
+        .{ .op = .Pad, .in = &.{ "u", "p" }, .out = &.{"up"} },
+        .{ .op = .Conv, .in = &.{ "up", "w" }, .out = &.{"c"} },
+        .{ .op = .GlobalAveragePool, .in = &.{"c"}, .out = &.{"m"} },
+        .{ .op = .Reshape, .in = &.{ "m", "sh" }, .out = &.{"e"} },
+    };
+    const out = try lower(a, &nodes, &consts);
+    try std.testing.expectEqual(@as(usize, 4), out.len);
+    try std.testing.expectEqual(@as(usize, 1), out[0].in.len);
+    try std.testing.expectEqualSlices(i64, &.{1}, out[0].axes[0..out[0].n_axes]);
+    try std.testing.expectEqualStrings("u", out[1].in[0]);
+    try std.testing.expectEqualSlices(c_int, &.{ 2, 1, 2, 1 }, &out[1].pads);
+    try std.testing.expectEqual(Op.Flatten, out[3].op);
+    try std.testing.expectEqual(@as(i64, 1), out[3].axis);
+    // A padded value read other than by a Conv.
+    var bad = [_]Node{ nodes[1], .{ .op = .Relu, .in = &.{"up"}, .out = &.{"r"} } };
+    try std.testing.expectError(error.BadOnnx, lower(a, &bad, &consts));
 }
 
 test "a float tensor's dims and raw bytes" {

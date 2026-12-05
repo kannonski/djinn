@@ -76,6 +76,15 @@ pub const Library = struct {
     /// Guards the map and the per-dimension sums `alike` standardizes with.
     emb_lock: Io.Mutex = .init,
     stats: ?*Stats = null,
+    /// The label model's embeddings (labels.f16), `label_size` float16 at
+    /// id × `label_record`, as `emb_file`; under `emb_lock` too.
+    lab_file: ?Io.File = null,
+    lab_map: []align(std.heap.page_size_min) const u8 = &.{},
+    lab_stats: ?*LabelStats = null,
+    /// Tracks with moods but no label embedding, their moods found again for
+    /// one; and set once the tools turn out to have no label model.
+    relabel: std.DynamicBitSetUnmanaged = .{},
+    no_labels: std.atomic.Value(bool) = .init(false),
     /// The embedded tracks' `Sound`s by id, once `stats` are summed, and the
     /// basis they are made with; guarded by `emb_lock`, as is `jc`.
     sounds: std.ArrayList(Sound) = .empty,
@@ -174,6 +183,8 @@ pub const Library = struct {
         beat: u8 = 0,
         /// Its average bitrate in kb/s (tags.kbps); 0 not read yet.
         kbps: u16 = 0,
+        /// Its label model embedding is in labels.f16.
+        labelled: bool = false,
     };
     pub const beat_steady: u8 = 0x80;
     pub const beat_none: u8 = 0xff;
@@ -300,11 +311,22 @@ pub const Library = struct {
     const record = 2 * embedding_size;
     const embedding_b64 = std.base64.standard.Encoder.calcSize(record);
 
-    const Stats = struct {
-        sum: [embedding_size]f64 = @splat(0),
-        sq: [embedding_size]f64 = @splat(0),
-        count: f64 = 0,
-    };
+    /// Essentia's Discogs label model's embedding (EffNet, contrastive on
+    /// record labels): with the sound, the picks' best second cue (README,
+    /// Journey).
+    pub const label_size = 1280;
+    const label_record = 2 * label_size;
+    const label_b64 = std.base64.standard.Encoder.calcSize(label_record);
+
+    fn StatsOf(comptime n: usize) type {
+        return struct {
+            sum: [n]f64 = @splat(0),
+            sq: [n]f64 = @splat(0),
+            count: f64 = 0,
+        };
+    }
+    const Stats = StatsOf(embedding_size);
+    const LabelStats = StatsOf(label_size);
 
     const exts = [_][]const u8{ ".mp3", ".flac", ".wav", ".aif", ".aiff", ".m4a", ".aac", ".ogg", ".opus", ".alac" };
 
@@ -335,6 +357,10 @@ pub const Library = struct {
         };
         if (l.journal != null) l.emb_file = cwd.createFile(io, epath, .{ .read = true, .truncate = false }) catch null;
         if (l.emb_file == null) l.emb_file = cwd.openFile(io, epath, .{}) catch null;
+        const lpath = try std.fs.path.join(gpa, &.{ cache, "labels.f16" });
+        defer gpa.free(lpath);
+        if (l.journal != null) l.lab_file = cwd.createFile(io, lpath, .{ .read = true, .truncate = false }) catch null;
+        if (l.lab_file == null) l.lab_file = cwd.openFile(io, lpath, .{}) catch null;
 
         const data = cwd.readFileAlloc(io, jpath, gpa, .unlimited) catch |err| switch (err) {
             error.FileNotFound => try gpa.alloc(u8, 0),
@@ -347,8 +373,60 @@ pub const Library = struct {
         l.journal_len = whole;
         if (whole < data.len) if (l.journal) |f| f.setLength(io, whole) catch {};
         if (new_journal) l.import(cache);
+        try l.markRelabel();
         l.recount();
         return l;
+    }
+
+    /// The tracks with moods but no label embedding lose their moods' flag,
+    /// so the moods pass finds both for them.
+    fn markRelabel(l: *Library) !void {
+        if (l.lab_file == null or l.journal == null) return;
+        const t = l.tracks.slice();
+        try l.relabel.resize(l.gpa, t.len, false);
+        // Not those whose moods could not be found: nor could their label.
+        for (t.items(.flags), t.items(.labelled), t.items(.feels), 0..) |*f, lab, v, i| if (!lab and f.* & Flag.mooded != 0 and v[0] != no_feel) {
+            f.* &= ~Flag.mooded;
+            l.relabel.set(i);
+        };
+    }
+
+    /// The tools have no label model: the tracks `markRelabel` took keep the
+    /// moods they had.
+    fn noLabels(l: *Library) void {
+        if (l.no_labels.swap(true, .acq_rel)) return;
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        var it = l.relabel.iterator(.{});
+        while (it.next()) |i| _ = @atomicRmw(u16, l.flagsPtr(@intCast(i)), .Or, Flag.mooded, .acq_rel);
+        log.info("no label model: the picks go by sound and style", .{});
+    }
+
+    /// The label model's embedding of track `id`, base64 float16 as the
+    /// tools print it; empty: the tools have no label model.
+    fn keepLabel(l: *Library, id: u32, b64: []const u8) void {
+        if (b64.len == 0) return l.noLabels();
+        const f = l.lab_file orelse return;
+        if (b64.len != label_b64) return;
+        var e: [label_record]u8 align(8) = undefined;
+        std.base64.standard.Decoder.decode(&e, b64) catch return;
+        f.writePositionalAll(l.io, &e, @as(u64, id) * label_record) catch |err| {
+            log.warn("labels: {t}", .{err});
+            return;
+        };
+        {
+            l.emb_lock.lockUncancelable(l.io);
+            defer l.emb_lock.unlock(l.io);
+            if (l.lab_stats) |s| addStats(s, @as([]const f16, @alignCast(std.mem.bytesAsSlice(f16, &e))));
+        }
+        l.setLabelled(id);
+        l.appendFmt("N\t{d}\n", .{id});
+    }
+
+    fn setLabelled(l: *Library, id: u32) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id < l.paths.items.len) l.tracks.items(.labelled)[id] = true;
     }
 
     /// Into `to`, the folder a library keeps itself in, what `from` (where
@@ -374,6 +452,11 @@ pub const Library = struct {
         defer if (src) |f| f.close(io);
         const dst = try dst_dir.createFile(io, "library.f16", .{ .read = true });
         defer dst.close(io);
+        const lab_src = src_dir.openFile(io, "labels.f16", .{}) catch null;
+        defer if (lab_src) |f| f.close(io);
+        const lab_dst = try dst_dir.createFile(io, "labels.f16", .{ .read = true });
+        defer lab_dst.close(io);
+        var lab_rec: [label_record]u8 = undefined;
         // Old ids to new; none: not under the root, or a path twice.
         var map: std.ArrayList(u32) = .empty;
         defer map.deinit(gpa);
@@ -416,6 +499,13 @@ pub const Library = struct {
                     continue;
                 }
             }
+            if (line[0] == 'N') {
+                // Not copied: found again with the moods.
+                const f = lab_src orelse continue;
+                const n = f.readPositionalAll(io, &lab_rec, @as(u64, old) * label_record) catch continue;
+                if (n < label_record) continue;
+                lab_dst.writePositionalAll(io, &lab_rec, @as(u64, id) * label_record) catch continue;
+            }
             try w.print("{c}\t{d}{s}\n", .{ line[0], id, tail });
         }
         // The journal last: the embeddings it tells of are there first.
@@ -444,6 +534,10 @@ pub const Library = struct {
         if (l.emb_file) |f| f.close(l.io);
         if (l.emb_map.len > 0) std.posix.munmap(l.emb_map);
         if (l.stats) |s| gpa.destroy(s);
+        if (l.lab_file) |f| f.close(l.io);
+        if (l.lab_map.len > 0) std.posix.munmap(l.lab_map);
+        if (l.lab_stats) |s| gpa.destroy(s);
+        l.relabel.deinit(gpa);
         if (l.basis) |b| gpa.destroy(b);
         l.stems_want.deinit(gpa);
         l.stems_have.deinit(gpa);
@@ -937,6 +1031,7 @@ pub const Library = struct {
                     const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
                     l.setFeels(id, parseFeels(if (tab < rest.len) rest[tab + 1 ..] else ""));
                 },
+                'N' => l.setLabelled(std.fmt.parseInt(u32, rest, 10) catch continue),
                 'B' => {
                     var f = std.mem.splitScalar(u8, rest, '\t');
                     const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
@@ -1361,6 +1456,7 @@ pub const Library = struct {
     /// while djinn-moods is there; then djinn-moods on the tracks left without.
     fn modelWorker(l: *Library, tools: Tools) Io.Cancelable!void {
         l.sumEmbeddings() catch |err| log.warn("embeddings: {t}", .{err});
+        l.sumLabels() catch |err| log.warn("labels: {t}", .{err});
         const per_run = 64;
         const gpa = l.gpa;
         var argv: std.ArrayList([]const u8) = .empty;
@@ -1383,7 +1479,7 @@ pub const Library = struct {
             felt.clearRetainingCapacity();
             argv.clearRetainingCapacity();
             argv.appendSlice(gpa, exe) catch return;
-            argv.appendSlice(gpa, if (!both) &.{ "--patches", mood_patches } else if (moods != null) &.{ "--top", "5", "--embed", "--moods", mood_patches } else &.{ "--top", "5", "--embed" }) catch return;
+            argv.appendSlice(gpa, if (!both) &.{ "--patches", mood_patches, "--label" } else if (moods != null) &.{ "--top", "5", "--embed", "--moods", mood_patches, "--label" } else &.{ "--top", "5", "--embed" }) catch return;
             while (batch.items.len < per_run) {
                 const id = (if (both)
                     l.claim(Flag.styled, Flag.claimed_styles, &l.next_styles)
@@ -1451,13 +1547,15 @@ pub const Library = struct {
             error.ReadFailed => return r.err orelse error.ReadFailed,
             else => return err,
         }) |line| {
-            // path, the probabilities, milliseconds
-            var at = std.mem.lastIndexOfScalar(u8, line, '\t') orelse continue;
+            // path, the probabilities, the label embedding, milliseconds
+            const ms = std.mem.lastIndexOfScalar(u8, line, '\t') orelse continue;
+            var at = std.mem.lastIndexOfScalar(u8, line[0..ms], '\t') orelse continue;
             const end = at;
             for (0..feels_n) |_| at = std.mem.lastIndexOfScalar(u8, line[0..at], '\t') orelse break;
             const id = l.find(line[0..at]) orelse continue;
             const j = std.mem.indexOfScalar(u32, batch, id) orelse continue;
             answered.set(j);
+            l.keepLabel(id, line[end + 1 .. ms]);
             l.setFeels(id, parseFeels(line[at + 1 .. end]));
             var out: [128]u8 = undefined;
             l.append(std.fmt.bufPrint(&out, "M\t{d}\t{s}\n", .{ id, line[at + 1 .. end] }) catch continue);
@@ -1830,12 +1928,16 @@ pub const Library = struct {
             error.ReadFailed => return r.err orelse error.ReadFailed,
             else => return err,
         }) |line| {
-            // path, styles, embedding, moods if asked for, milliseconds
+            // path, styles, embedding, moods and the label embedding if asked
+            // for, milliseconds
             var end = std.mem.lastIndexOfScalar(u8, line, '\t') orelse continue;
             var feels: []const u8 = "-";
+            var label: []const u8 = "";
             if (felt != null) {
-                const m = std.mem.lastIndexOfScalar(u8, line[0..end], '\t') orelse continue;
-                feels = line[m + 1 .. end];
+                const b = std.mem.lastIndexOfScalar(u8, line[0..end], '\t') orelse continue;
+                label = line[b + 1 .. end];
+                const m = std.mem.lastIndexOfScalar(u8, line[0..b], '\t') orelse continue;
+                feels = line[m + 1 .. b];
                 end = m;
             }
             const e = std.mem.lastIndexOfScalar(u8, line[0..end], '\t') orelse continue;
@@ -1849,6 +1951,8 @@ pub const Library = struct {
                 var out: [128]u8 = undefined;
                 const tabbed = out[0..@min(feels.len, out.len)];
                 _ = std.mem.replace(u8, feels[0..tabbed.len], " ", "\t", tabbed);
+                // Empty: shorter than a patch.
+                if (feels.len > 0) l.keepLabel(id, label);
                 l.setFeels(id, parseFeels(tabbed));
                 l.appendFmt("M\t{d}{s}{s}\n", .{ id, if (tabbed.len > 0) "\t" else "", tabbed });
             };
@@ -2402,7 +2506,7 @@ pub const Library = struct {
     /// first.
     fn rankAlike(l: *Library, kept: []Cand, ref: u32, bpm: f32, key: u8, not: u32, mix: bool) []Cand {
         var lk: Likeness = undefined;
-        lk.init(l, ref);
+        lk.init(l.stats.?, l.embedding(ref));
         const near = Near.init(l, ref);
         const t = l.tracks.slice();
         var best: Best = .{ .items = kept };
@@ -2414,10 +2518,10 @@ pub const Library = struct {
             if (f & (Flag.embedded | Flag.analysed | Flag.hidden) != Flag.embedded | Flag.analysed) continue;
             const b = t.items(.bpm)[id];
             if (b <= 0 or @abs(bpmOff(b, bpm)) > 0.08 or (mix and !keysMix(t.items(.key)[id], key))) continue;
-            const sim = if (near) |*nr| nr.of(l, id) orelse lk.of(l, id) else lk.of(l, id);
+            const sim = if (near) |*nr| nr.of(l, id) orelse lk.of(l.embedding(id)) else lk.of(l.embedding(id));
             best.offer(.{ .id = id, .score = sim, .embedded = true });
         }
-        for (best.items[0..best.n]) |*c| c.score = lk.of(l, c.id);
+        for (best.items[0..best.n]) |*c| c.score = lk.of(l.embedding(c.id));
         return best.sorted();
     }
 
@@ -2578,7 +2682,7 @@ pub const Library = struct {
         };
         if (k == 0) return kept[0..0];
         var lk: Likeness = undefined;
-        if (sound) lk.init(l, ref);
+        if (sound) lk.init(l.stats.?, l.embedding(ref));
         const near = if (sound) Near.init(l, ref) else null;
         var zr: [feels_n]?f32 = undefined;
         for (&zr, 0..) |*z, f| z.* = jc.fz.z(t, ref, @enumFromInt(f));
@@ -2598,7 +2702,7 @@ pub const Library = struct {
             if (on.contains(.key) and !keysMix(t.items(.key)[id], key)) continue;
             try ids.append(gpa, id);
             for (used[0..k]) |a| try raw.append(gpa, switch (a) {
-                .sound => if (near) |*nr| nr.of(l, id) orelse lk.of(l, id) else lk.of(l, id),
+                .sound => if (near) |*nr| nr.of(l, id) orelse lk.of(l.embedding(id)) else lk.of(l.embedding(id)),
                 else => l.aspectScore(t, jc, &zr, a, ref, id, bpm, key),
             });
         }
@@ -2630,7 +2734,7 @@ pub const Library = struct {
             for (top) |*c| {
                 var z: f32 = 0;
                 for (used[0..k], 0..) |a, j| {
-                    const x = if (a == .sound) lk.of(l, c.id) else l.aspectScore(t, jc, &zr, a, ref, c.id, bpm, key);
+                    const x = if (a == .sound) lk.of(l.embedding(c.id)) else l.aspectScore(t, jc, &zr, a, ref, c.id, bpm, key);
                     z += (x - mu[j]) * inv[j];
                 }
                 c.score = z;
@@ -2640,7 +2744,7 @@ pub const Library = struct {
         // The score shown: the aspects' mean.
         for (top) |*c| {
             var s: f32 = 0;
-            for (used[0..k]) |a| s += if (a == .sound) @max(lk.of(l, c.id), 0) else l.aspectScore(t, jc, &zr, a, ref, c.id, bpm, key);
+            for (used[0..k]) |a| s += if (a == .sound) @max(lk.of(l.embedding(c.id)), 0) else l.aspectScore(t, jc, &zr, a, ref, c.id, bpm, key);
             c.score = s / @as(f32, @floatFromInt(k));
         }
         return top;
@@ -2695,50 +2799,54 @@ pub const Library = struct {
     }
 
     /// The cosine of an embedding with one track's, each dimension
-    /// standardized over the library; the embeddings mapped.
-    const Likeness = struct {
-        centre: [embedding_size]f32 align(64),
-        scale: [embedding_size]f32 align(64),
-        r: [embedding_size]f32 align(64),
-        rr: f32,
+    /// standardized over the library.
+    fn LikenessOf(comptime n: usize) type {
+        return struct {
+            centre: [n]f32 align(64),
+            scale: [n]f32 align(64),
+            r: [n]f32 align(64),
+            rr: f32,
 
-        fn init(lk: *Likeness, l: *const Library, ref: u32) void {
-            const s = l.stats.?;
-            for (&lk.centre, &lk.scale, s.sum, s.sq) |*c, *k, a, b| {
-                const mu = a / s.count;
-                c.* = @floatCast(mu);
-                k.* = @floatCast(1 / @sqrt(@max(b / s.count - mu * mu, 1e-12)));
-            }
-            for (&lk.r, l.embedding(ref), lk.centre, lk.scale) |*x, e, c, k| x.* = (e - c) * k;
-            lk.rr = 0;
-            for (lk.r) |x| lk.rr += x * x;
-        }
+            const Lk = @This();
 
-        /// Track `id`'s embedding, standardized, of length 1.
-        fn unit(lk: *const Likeness, l: *const Library, id: u32, out: *[embedding_size]f32) void {
-            var nn: f32 = 0;
-            for (out, l.embedding(id), lk.centre, lk.scale) |*o, e, c, k| {
-                o.* = (e - c) * k;
-                nn += o.* * o.*;
+            fn init(lk: *Lk, s: *const StatsOf(n), ref: []const f16) void {
+                for (&lk.centre, &lk.scale, s.sum, s.sq) |*c, *k, a, b| {
+                    const mu = a / s.count;
+                    c.* = @floatCast(mu);
+                    k.* = @floatCast(1 / @sqrt(@max(b / s.count - mu * mu, 1e-12)));
+                }
+                for (&lk.r, ref[0..n], lk.centre, lk.scale) |*x, e, c, k| x.* = (e - c) * k;
+                lk.rr = 0;
+                for (lk.r) |x| lk.rr += x * x;
             }
-            const inv = 1 / @sqrt(@max(nn, 1e-12));
-            for (out) |*o| o.* *= inv;
-        }
 
-        fn of(lk: *const Likeness, l: *const Library, id: u32) f32 {
-            const x = l.embedding(id);
-            var dot: V = @splat(0);
-            var nn: V = @splat(0);
-            var k: usize = 0;
-            while (k < embedding_size) : (k += 16) {
-                const xv: V = @floatCast(@as(@Vector(16, f16), x[k..][0..16].*));
-                const z = (xv - @as(V, lk.centre[k..][0..16].*)) * @as(V, lk.scale[k..][0..16].*);
-                dot += z * @as(V, lk.r[k..][0..16].*);
-                nn += z * z;
+            /// Embedding `x`, standardized, of length 1.
+            fn unit(lk: *const Lk, x: []const f16, out: *[n]f32) void {
+                var nn: f32 = 0;
+                for (out, x[0..n], lk.centre, lk.scale) |*o, e, c, k| {
+                    o.* = (e - c) * k;
+                    nn += o.* * o.*;
+                }
+                const inv = 1 / @sqrt(@max(nn, 1e-12));
+                for (out) |*o| o.* *= inv;
             }
-            return @reduce(.Add, dot) / @sqrt(@max(@reduce(.Add, nn) * lk.rr, 1e-12));
-        }
-    };
+
+            fn of(lk: *const Lk, x: []const f16) f32 {
+                var dot: V = @splat(0);
+                var nn: V = @splat(0);
+                var k: usize = 0;
+                while (k < n) : (k += 16) {
+                    const xv: V = @floatCast(@as(@Vector(16, f16), x[k..][0..16].*));
+                    const z = (xv - @as(V, lk.centre[k..][0..16].*)) * @as(V, lk.scale[k..][0..16].*);
+                    dot += z * @as(V, lk.r[k..][0..16].*);
+                    nn += z * z;
+                }
+                return @reduce(.Add, dot) / @sqrt(@max(@reduce(.Add, nn) * lk.rr, 1e-12));
+            }
+        };
+    }
+    const Likeness = LikenessOf(embedding_size);
+    const LabelLikeness = LikenessOf(label_size);
 
     /// A track's sound in 64 numbers: its embedding standardized as 3,077
     /// reference tracks' (DJ mixes', ~/Music) and put on their 64 main axes.
@@ -2870,12 +2978,11 @@ pub const Library = struct {
     /// What DJs weigh going from one track to the next, in logits, fitted on
     /// 2,021 transitions of 151 real mixes (README, Journey): sound most,
     /// then style and tempo; the same energy and a compatible key next to
-    /// nothing.
-    const learned = struct {
-        const sound: f32 = 6.4;
-        const tempo: f32 = -14;
-        const style: f32 = 2.5;
-    };
+    /// nothing. With the label model's likeness, the sound's weight is
+    /// shared with it, and tempo and style count half as much.
+    const Weights = struct { sound: f32, label: f32, tempo: f32, style: f32 };
+    const learned: Weights = .{ .sound = 6.4, .label = 0, .tempo = -14, .style = 2.5 };
+    const learned_labels: Weights = .{ .sound = 3.4, .label = 3.2, .tempo = -6, .style = 1.3 };
     /// A track with no styles yet, as alike as two tracks in tempo usually are.
     const unknown_style: f32 = 0.3;
     /// On top, how hard an intent pushes the energy, the tempo it aims at
@@ -2928,14 +3035,28 @@ pub const Library = struct {
             try l.mapEmbeddings();
             mapped = true;
             if ((@as(usize, ref) + 1) * record <= l.emb_map.len) {
-                lk.init(l, ref);
+                lk.init(l.stats.?, l.embedding(ref));
                 likeable = true;
             }
         }
         const map_n = if (likeable) l.emb_map.len / record else 0;
         const near: ?Near = if (likeable) Near.init(l, ref) else null;
+        const llk = try gpa.create(LabelLikeness);
+        defer gpa.destroy(llk);
+        var lab_mapped = false;
+        defer if (lab_mapped) l.unmapLabels();
+        var labelled = false;
+        if (likeable and t.items(.labelled)[ref] and l.lab_stats != null and l.lab_stats.?.count > 1) {
+            try l.mapLabels();
+            lab_mapped = true;
+            if ((@as(usize, ref) + 1) * label_record <= l.lab_map.len) {
+                llk.init(l.lab_stats.?, l.labelOf(ref));
+                labelled = true;
+            }
+        }
+        const lab_n = if (labelled) l.lab_map.len / label_record else 0;
 
-        const sc: Scorer = .{ .t = t, .jc = jc, .course = course, .aim = aimOf(course.go), .ref = ref, .played = &played };
+        const sc: Scorer = .{ .t = t, .jc = jc, .course = course, .aim = aimOf(course.go), .ref = ref, .played = &played, .w = if (labelled) learned_labels else learned };
         // Mixed out where it ends, the next one in where it starts.
         const rbpm = tempoAt(t, ref, 1);
         const kept = try gpa.alloc(Cand, if (near != null or !likeable) @min(keep, count) else count);
@@ -2952,17 +3073,19 @@ pub const Library = struct {
             const off = bpmOff(tempoAt(t, id, 0), rbpm);
             if (@abs(off) > 0.08) continue;
             const embedded = f & Flag.embedded != 0 and id < map_n;
-            const sim: f32 = if (!embedded) 0 else if (near) |*nr| nr.of(l, id) orelse lk.of(l, id) else lk.of(l, id);
-            best.offer(.{ .id = id, .score = sc.score(id, off, sim, false), .embedded = embedded });
+            const sim: f32 = if (!embedded) 0 else if (near) |*nr| nr.of(l, id) orelse lk.of(l.embedding(id)) else lk.of(l.embedding(id));
+            // The label's likeness, as the sound's till the best are scored again.
+            best.offer(.{ .id = id, .score = sc.score(id, off, sim, sim, false), .embedded = embedded });
         };
         for (best.items[0..best.n]) |*c| {
-            const sim: f32 = if (c.embedded) lk.of(l, c.id) else 0;
-            c.score = sc.score(c.id, bpmOff(tempoAt(t, c.id, 0), rbpm), sim, true);
+            const sim: f32 = if (c.embedded) lk.of(l.embedding(c.id)) else 0;
+            const lab = if (c.id < lab_n and t.items(.labelled)[c.id]) llk.of(l.labelOf(c.id)) else sim;
+            c.score = sc.score(c.id, bpmOff(tempoAt(t, c.id, 0), rbpm), sim, lab, true);
         }
         const ranked = best.sorted();
         const picks = try gpa.alloc(Cand, @min(n, ranked.len));
         defer gpa.free(picks);
-        try l.diverse(lk, likeable, ranked[0..@min(ranked.len, 64)], picks);
+        try l.diverse(lk, likeable, sc.w, ranked[0..@min(ranked.len, 64)], picks);
 
         try w.writeAll("{\"root\":");
         try l.journeyRow(w, t, jc, ref);
@@ -3045,10 +3168,12 @@ pub const Library = struct {
         aim: Aim,
         ref: u32,
         played: *const std.DynamicBitSetUnmanaged,
+        w: Weights,
 
-        /// Track `id`'s, `off` from the tempo, `sim` its sound's likeness;
-        /// `full`: the same song's and artist's too (their tags are slower).
-        fn score(sc: *const Scorer, id: u32, off: f32, sim: f32, comptime full: bool) f32 {
+        /// Track `id`'s, `off` from the tempo, `sim` its sound's likeness and
+        /// `lab` its label's; `full`: the same song's and artist's too (their
+        /// tags are slower).
+        fn score(sc: *const Scorer, id: u32, off: f32, sim: f32, lab: f32, comptime full: bool) f32 {
             const t = sc.t;
             const ref = sc.ref;
             const aim = sc.aim;
@@ -3066,13 +3191,14 @@ pub const Library = struct {
                 break :move std.math.clamp(1 - @abs(d - aim.de) / 0.6, -1, 1);
             };
             const style = styleCos(t, ref, id);
-            var sum = learned.tempo * @abs(off - aim.off) + aim.energy * energy;
+            const w = sc.w;
+            var sum = w.tempo * @abs(off - aim.off) + aim.energy * energy;
             // Nor the tempo much the other way.
             if (aim.off * off < 0 and @abs(off) > 0.02) sum -= 1;
             if (course.go == .@"switch") {
-                sum += 0.5 * learned.sound * sim + 0.8 - 1.6 * style;
+                sum += 0.5 * (w.sound * sim + w.label * lab) + 0.8 - 1.6 * style;
             } else {
-                sum += learned.sound * sim + learned.style * style;
+                sum += w.sound * sim + w.label * lab + w.style * style;
             }
             if (course.key == .mix) sum += @as(f32, if (keysMix(t.items(.key)[id], t.items(.key)[ref])) 1 else -1);
             const voice = t.items(.feels)[id][@intFromEnum(Feel.voice)];
@@ -3204,13 +3330,13 @@ pub const Library = struct {
 
     /// The best of `best` (sorted) into `out`, each next one paying for how
     /// much it sounds like one already in: no five takes of one record.
-    fn diverse(l: *Library, lk: *const Likeness, likeable: bool, best: []const Cand, out: []Cand) !void {
+    fn diverse(l: *Library, lk: *const Likeness, likeable: bool, w: Weights, best: []const Cand, out: []Cand) !void {
         if (out.len == 0) return;
         if (!likeable) return @memcpy(out, best[0..out.len]);
         const gpa = l.gpa;
         const units = try gpa.alloc([embedding_size]f32, best.len);
         defer gpa.free(units);
-        for (best, units) |c, *u| if (c.embedded) lk.unit(l, c.id, u);
+        for (best, units) |c, *u| if (c.embedded) lk.unit(l.embedding(c.id), u);
         const taken = try gpa.alloc(bool, best.len);
         defer gpa.free(taken);
         @memset(taken, false);
@@ -3224,7 +3350,7 @@ pub const Library = struct {
                 if (c.embedded) for (chosen[0..j]) |q| {
                     if (best[q].embedded) near = @max(near, dotUnits(&units[i], &units[q]));
                 };
-                const sc = c.score - 0.5 * learned.sound * near;
+                const sc = c.score - 0.5 * (w.sound + w.label) * near;
                 if (sc > top) {
                     top = sc;
                     at = i;
@@ -3509,7 +3635,61 @@ pub const Library = struct {
         if (s.count > 0) log.info("{d} embeddings summed in {d} ms", .{ s.count, @divTrunc(t0.untilNow(io, .awake).toNanoseconds(), std.time.ns_per_ms) });
     }
 
-    fn addStats(s: *Stats, e: []const f16) void {
+    fn labelOf(l: *const Library, id: u32) []const f16 {
+        return @alignCast(std.mem.bytesAsSlice(f16, l.lab_map[@as(usize, id) * label_record ..][0..label_record]));
+    }
+
+    /// Maps labels.f16; the caller holds `emb_lock`.
+    fn mapLabels(l: *Library) !void {
+        const f = l.lab_file orelse return;
+        const size: usize = @intCast(try f.length(l.io));
+        if (size <= l.lab_map.len) return;
+        l.unmapLabels();
+        if (size == 0) return;
+        l.lab_map = try std.posix.mmap(null, size, .{ .READ = true }, .{ .TYPE = .SHARED }, f.handle, 0);
+    }
+
+    fn unmapLabels(l: *Library) void {
+        if (l.lab_map.len > 0) std.posix.munmap(l.lab_map);
+        l.lab_map = &.{};
+    }
+
+    /// `sumEmbeddings`' sums, of the label embeddings.
+    fn sumLabels(l: *Library) !void {
+        const io = l.io;
+        const gpa = l.gpa;
+        const s = try gpa.create(LabelStats);
+        errdefer gpa.destroy(s);
+        s.* = .{};
+        var have: std.DynamicBitSetUnmanaged = .{};
+        defer have.deinit(gpa);
+        {
+            l.lock.lockSharedUncancelable(io);
+            defer l.lock.unlockShared(io);
+            const labelled = l.tracks.items(.labelled);
+            have = try .initEmpty(gpa, labelled.len);
+            for (labelled, 0..) |x, i| if (x) have.set(i);
+        }
+        if (l.lab_file) |f| {
+            const per: usize = 256;
+            const buf = try gpa.alignedAlloc(u8, .@"64", per * label_record);
+            defer gpa.free(buf);
+            var at: usize = 0;
+            while (at < have.bit_length) : (at += per) {
+                const n: usize = @min(per, have.bit_length - at);
+                const got = try f.readPositionalAll(io, buf[0 .. n * label_record], @as(u64, at) * label_record);
+                for (0..@min(n, got / label_record)) |j| if (have.isSet(at + j)) {
+                    addStats(s, @as([]const f16, @alignCast(std.mem.bytesAsSlice(f16, buf[j * label_record ..][0..label_record]))));
+                };
+            }
+        }
+        l.emb_lock.lockUncancelable(io);
+        defer l.emb_lock.unlock(io);
+        if (l.lab_stats) |old| gpa.destroy(old);
+        l.lab_stats = s;
+    }
+
+    fn addStats(s: anytype, e: []const f16) void {
         s.count += 1;
         for (&s.sum, &s.sq, e) |*a, *b, x| {
             const v: f64 = x;
@@ -4022,6 +4202,44 @@ test "what is learnt survives a restart" {
     try testing.expectEqual(@as(f64, 1), l.stats.?.count);
     try l.mapEmbeddings();
     try testing.expectEqualSlices(u8, &e, std.mem.sliceAsBytes(l.embedding(1)));
+}
+
+test "label embeddings are kept; moods without one are found again, unless there is no label model" {
+    var t = try TestLib.init(&.{ "music/a.mp3", "music/b.mp3", "music/c.mp3" });
+    defer t.deinit();
+    var e: [Library.label_record]u8 = undefined;
+    for (std.mem.bytesAsSlice(f16, &e), 0..) |*x, k| x.* = @floatFromInt(k % 5);
+    var b64: [Library.label_b64]u8 = undefined;
+    _ = std.base64.standard.Encoder.encode(&b64, &e);
+    const feels = "0.1\t0.2\t0.3\t0.4\t0.5\t0.6\t0.7\t0.8";
+    {
+        const l = try t.open();
+        defer l.deinit();
+        try l.scan();
+        for ([_]u32{ 0, 1 }) |id| {
+            l.setFeels(id, Library.parseFeels(feels));
+            l.appendFmt("M\t{d}\t{s}\n", .{ id, feels });
+        }
+        l.keepLabel(1, &b64);
+        // Its moods not found: nor would its label be.
+        l.setFeels(2, @splat(Library.no_feel));
+        l.appendFmt("M\t{d}\n", .{2});
+    }
+    const l = try t.open();
+    defer l.deinit();
+    try testing.expect(!l.tracks.items(.labelled)[0]);
+    try testing.expect(l.tracks.items(.labelled)[1]);
+    try testing.expect(l.flagsOf(0) & Library.Flag.mooded == 0);
+    try testing.expect(l.flagsOf(1) & Library.Flag.mooded != 0);
+    try testing.expect(l.flagsOf(2) & Library.Flag.mooded != 0);
+    try l.sumLabels();
+    try testing.expectEqual(@as(f64, 1), l.lab_stats.?.count);
+    try l.mapLabels();
+    defer l.unmapLabels();
+    try testing.expectEqualSlices(u8, &e, std.mem.sliceAsBytes(l.labelOf(1)));
+    // Tools without the label model print none: the moods stay as they were.
+    l.keepLabel(0, "");
+    try testing.expect(l.flagsOf(0) & Library.Flag.mooded != 0);
 }
 
 test "the tempo a track starts and ends at, on its own tempo's octave" {

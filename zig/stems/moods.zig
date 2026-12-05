@@ -30,6 +30,9 @@ const usage =
     \\                   as Essentia (default: 0)
     \\  --embed          also print each track's embedding (1280 float16,
     \\                   little-endian, base64) before ms
+    \\  --label          then the label model's (discogs_label_embeddings-
+    \\                   effnet-bs64-1.onnx in the weights), as --embed; empty
+    \\                   without it
     \\  --dump DIR       also write each file's 16 kHz samples, log-mel frames,
     \\                   patch starts and per-patch outputs to
     \\                   DIR/<name>.{pcm,mel,starts,out}
@@ -53,6 +56,7 @@ pub fn main(init: std.process.Init) !void {
     var batch: usize = 32;
     var max_patches: usize = 0;
     var embed = false;
+    var label = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -66,6 +70,8 @@ pub fn main(init: std.process.Init) !void {
             max_patches = try number(args, &i, 0, 100000);
         } else if (eql(a, "--embed")) {
             embed = true;
+        } else if (eql(a, "--label")) {
+            label = true;
         } else if (a.len > 0 and a[0] == '-') {
             return usageError();
         } else {
@@ -108,10 +114,12 @@ pub fn main(init: std.process.Init) !void {
         try w.print("{s}", .{file});
         for (s.mean) |p| try w.print("\t{d:.3}", .{p});
         if (embed) {
-            var half: [effnet.embedding_size]f16 = undefined;
-            for (&half, s.embedding) |*h, x| h.* = @floatCast(x);
-            var b64: [std.base64.standard.Encoder.calcSize(@sizeOf(@TypeOf(half)))]u8 = undefined;
-            try w.print("\t{s}", .{std.base64.standard.Encoder.encode(&b64, std.mem.asBytes(&half))});
+            try w.writeByte('\t');
+            try effnet.writeHalves(w, &s.embedding);
+        }
+        if (label) {
+            try w.writeByte('\t');
+            if (s.label) |*e| try effnet.writeHalves(w, e);
         }
         try w.print("\t{d:.0}\n", .{ms});
         try w.flush();
@@ -150,6 +158,8 @@ pub fn weightsDir(init: std.process.Init, arena: std.mem.Allocator, given: ?[]co
     std.debug.print("  curl -fL --create-dirs -o ~/.cache/djinn/{s}/{s}.onnx {s}/feature-extractors/discogs-effnet/{s}.onnx\n", .{ weights_dir, effnet.net_file, models_url, effnet.net_file });
     for (effnet.heads) |h| std.debug.print("  curl -fL -o ~/.cache/djinn/{s}/{s}-discogs-effnet-1.onnx {s}/classification-heads/{s}/{s}-discogs-effnet-1.onnx\n", .{ weights_dir, h.file, models_url, h.file, h.file });
     std.debug.print("  (and each .json beside its .onnx)\n", .{});
+    std.debug.print("And for the journey's picks, the label model (19 MB):\n", .{});
+    std.debug.print("  curl -fL -o ~/.cache/djinn/{s}/{s}.onnx {s}/feature-extractors/discogs-effnet/{s}.onnx\n", .{ weights_dir, effnet.label_file, models_url, effnet.label_file });
     return error.NoWeights;
 }
 

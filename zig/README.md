@@ -440,7 +440,10 @@ weigh going from one track to the next, fitted on the real transitions below
 track (6.4 × the sounds-like cosine), its tempo (−14 × how far off), how alike
 their styles are (2.5 × the cosine of their best three styles' scores, 0.3
 for a track not styled yet); the same energy and a compatible key weigh next
-to nothing there. Style as shared or not (+0.55, −0.65) found fewer. On top, the intent pushes the energy (in −1..1: kept
+to nothing there. With the label model's likeness of the two (below), the
+weights are sound 3.4, label 3.2, tempo −6 and style 1.3: the sound's weight
+shared, tempo and style counting half as much; a pick with no label yet
+counts its sound's likeness for it. Style as shared or not (+0.55, −0.65) found fewer. On top, the intent pushes the energy (in −1..1: kept
 within half a standard deviation for Hold, up or down by 0.4 for Lift and
 Ease, the library's top for Peak, never the other way), aims the tempo 2% up
 or down, costs 1 when it goes more than 2% the other way; Switch halves the
@@ -485,10 +488,11 @@ the real next track ranked among all 2,763 tracks of the mixes:
 | sound, tempo within 8%, compatible key first | 3.7% | 6.7% | 483 |
 | learned weights, the tracks within 8%, style shared or not (cross-validated by mix) | 5.7% | 10.7% | 199 |
 | learned weights, the tracks within 8%, style likeness (cross-validated by mix) | 6.4% | 12.4% | 168 |
-| `/api/journey`, Hold (10.2% with style shared or not) | 6.5% | 11.6% | |
-| `/api/journey`, Hold, key mix (7.2%) | 4.7% | 8.2% | |
-| `/api/journey`, Lift / Peak / Ease (6.4-7.5%) | 3.7-5.0% | 7.2-8.2% | |
-| `/api/journey`, Switch | 1.0% | 2.0% | |
+| the same and the label model's likeness (cross-validated by mix) | 7.5% | 13.8% | 133 |
+| `/api/journey`, Hold (11.6% without the label model) | 7.1% | 12.9% | |
+| `/api/journey`, Hold, key mix (8.2%) | 5.3% | 8.5% | |
+| `/api/journey`, Lift / Peak / Ease (7.2-8.2%) | 4.1-5.1% | 8.2-9.2% | |
+| `/api/journey`, Switch (2.0%) | 1.5% | 3.1% | |
 
 These DJs (house and disco, 1988-2020) hardly mix in key: 26% of their next
 tracks are in a compatible key, against 21% by chance; 87% are within 8% of
@@ -853,6 +857,26 @@ djinn-moods track.mp3 ...              # path, voice, bright, dance, happy, sad,
                                        # aggressive, relaxed, party, ms (tabs)
 djinn-moods --patches 64 track.mp3 ... # at most 64 patches a track
 djinn-moods --embed track.mp3 ...      # also the embedding, base64 float16
+```
+
+The journey also takes Essentia's Discogs label model
+(`discogs_label_embeddings-effnet-bs64-1`, the same EfficientNet trained
+contrastively so that tracks of one record label sit together), run on the
+same patches in the same pass: `--label` prints its 1280-d embedding (before
+the 512-d projection) after the moods, base64 float16, empty without the
+model. `zig/stems/onnx.zig` folds its zero Pads into the convolutions and
+reads its Reshape as a Flatten. djinn keeps them in `labels.f16` beside
+`library.f16` (journal `N id`); tracks with moods but no label have their
+moods found again once, with it. On the pilot's transitions, of Essentia's
+three contrastive models (artist, label, both), the artist and both models
+pick best alone (13.3% and 13.8% in the top 12, MAEST 10.8%), but added to
+djinn's score the label model gains most (12.4% to 13.8%, McNemar p=0.007,
+69 transitions won and 40 lost); two together gain no more.
+
+```sh
+m=discogs_label_embeddings-effnet-bs64-1
+curl -fL -o ~/.cache/djinn/effnet/$m.onnx $base/feature-extractors/discogs-effnet/$m.onnx  # 19 MB
+djinn-moods --label track.mp3 ...      # also the label embedding
 ```
 
 - Columns are each head's positive class, found by name in its .json:
