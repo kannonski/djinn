@@ -105,8 +105,8 @@ Differences from the Rust engine:
   instead of 19%), no DJ's set worse. Songs keep Beat This's: there
   Raveform's lose bars. Audio cues (chords, bass, kicks, timbre, loudness)
   and Beat This's own margins each lost bars or gained none out of sample.
-  Sections kept before this have no downbeats, and a deck takes them at its
-  next load.
+  A club track's sections kept before this are found again (a song's are
+  left), and a deck takes them at its next load.
 - The beats it follows are moved onto the kicks at load (a low-band
   envelope of the mix, run beside the analysis, no extra load time): beat
   tracking puts them 13-39 ms before the kicks' starts on many tracks. On

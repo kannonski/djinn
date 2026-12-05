@@ -376,13 +376,19 @@ const Collect = struct {
     }
 };
 
-/// Found before club tracks got their own names: found again.
+/// Found before club tracks got their own names, or a club track's before
+/// the downbeats were kept: found again. A song's downbeats go unused
+/// (netbeats.readPeaks).
 fn isKept(io: Io, dir: Io.Dir, name: []const u8) bool {
-    var buf: [8]u8 = undefined;
+    var buf: [64]u8 = undefined;
     const f = dir.openFile(io, name, .{}) catch return false;
     defer f.close(io);
     const n = f.readPositionalAll(io, &buf, 0) catch return false;
-    return std.mem.startsWith(u8, buf[0..n], "# club ");
+    const head = "# club ";
+    const line = std.mem.indexOfScalar(u8, buf[0..n], '\n') orelse return false;
+    if (!std.mem.startsWith(u8, buf[0..line], head)) return false;
+    const club = std.fmt.parseFloat(f32, buf[head.len..line]) catch return false;
+    return club < 0.5 or std.mem.startsWith(u8, buf[line + 1 .. n], "# downbeats");
 }
 
 /// As stemcache.zig keeps them: its magic, frames, the loudest sample, then
