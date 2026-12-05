@@ -31,6 +31,8 @@ extern "c" fn CFStringCreateWithCString(alloc: ?*anyopaque, s: [*:0]const u8, en
 extern "c" fn CFStringGetCString(s: CFStringRef, buf: [*]u8, size: c_long, encoding: u32) u8;
 extern "c" fn CFRelease(x: *const anyopaque) void;
 extern "c" fn mach_absolute_time() u64;
+extern "c" fn CFRunLoopRunInMode(mode: CFStringRef, seconds: f64, return_after_source: u8) i32;
+extern "c" const kCFRunLoopDefaultMode: CFStringRef;
 extern "c" fn mach_timebase_info(info: *extern struct { numer: u32, denom: u32 }) c_int;
 const utf8: u32 = 0x08000100;
 
@@ -143,6 +145,39 @@ pub const Device = struct {
             i += len;
         }
     }
+};
+
+/// Devices plugged in or out after the process started reach it only
+/// through a client with a notify proc, on the run loop of the thread that
+/// made the process's first client: open this first, then `wait` on that
+/// thread.
+pub const Watch = struct {
+    client: Ref = 0,
+
+    pub fn open() !Watch {
+        var w: Watch = .{};
+        const cname = CFStringCreateWithCString(null, "djinn watch", utf8) orelse return error.Midi;
+        defer CFRelease(cname);
+        if (MIDIClientCreate(cname, @ptrCast(&notified), null, &w.client) != 0) return error.Midi;
+        return w;
+    }
+
+    pub fn close(w: *Watch) void {
+        _ = MIDIClientDispose(w.client);
+    }
+
+    /// Runs the thread's run loop for up to `seconds`.
+    pub fn wait(_: *const Watch, seconds: f64) void {
+        _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 0);
+    }
+
+    /// A source and a destination whose names contain `name` are there.
+    pub fn has(_: *const Watch, name: []const u8) bool {
+        return find(MIDIGetNumberOfSources, MIDIGetSource, name) != null and
+            find(MIDIGetNumberOfDestinations, MIDIGetDestination, name) != null;
+    }
+
+    fn notified(_: *const anyopaque, _: ?*anyopaque) callconv(.c) void {}
 };
 
 fn find(count: *const fn () callconv(.c) ItemCount, get: *const fn (ItemCount) callconv(.c) Ref, name: []const u8) ?Ref {

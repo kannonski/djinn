@@ -39,6 +39,7 @@ pub const Info = extern struct {
     }
 };
 
+extern fn djinn_out_follow() void;
 extern fn djinn_out_list(cb: ListFn, user: ?*anyopaque) c_int;
 extern fn djinn_out_open(cfg: *const Config, render: RenderFn, user: ?*anyopaque, out: **Handle) c_int;
 extern fn djinn_out_info_get(o: *Handle, info: *Info) void;
@@ -55,6 +56,25 @@ pub fn errorText(r: c_int) []const u8 {
 pub const Device = struct { name: []const u8, default: bool };
 
 /// Calls `f(ctx, device)` for each playback device.
+/// Devices plugged in after launch show in `list` from now on, app or not.
+pub fn follow() void {
+    djinn_out_follow();
+}
+
+/// A playback device's name contains `name`, ignoring case.
+pub fn has(name: []const u8) bool {
+    const Find = struct {
+        name: []const u8,
+        found: bool = false,
+        fn f(x: *@This(), d: Device) void {
+            if (std.ascii.findIgnoreCase(d.name, x.name) != null) x.found = true;
+        }
+    };
+    var x: Find = .{ .name = name };
+    _ = list(&x, Find.f);
+    return x.found;
+}
+
 pub fn list(ctx: anytype, comptime f: fn (@TypeOf(ctx), Device) void) c_int {
     const S = struct {
         fn cb(user: ?*anyopaque, name: [*:0]const u8, is_default: c_int) callconv(.c) void {
@@ -149,16 +169,18 @@ pub const Output = struct {
         }
     }
 
-    /// Moves playback to another device (null: the default one), falling
-    /// back to the default if it cannot be opened. Decks keep playing; loaded
-    /// tracks are resampled if the rate changes.
-    pub fn switchDevice(o: *Output, device: ?[]const u8) !void {
+    /// Moves playback to another device (null: the default one) with
+    /// `period` frames a period (0: miniaudio's), falling back to the
+    /// default if it cannot be opened. Decks keep playing; loaded tracks are
+    /// resampled if the rate changes.
+    pub fn switchDevice(o: *Output, device: ?[]const u8, period: u32) !void {
         o.lock.lockUncancelable(o.io);
         defer o.lock.unlock(o.io);
         if (o.handle) |h| djinn_out_close(h);
         o.handle = null;
         var cfg = o.cfg;
         cfg.device = if (device) |d| o.keepDevice(d) else null;
+        cfg.period_frames = period;
         _ = o.openHandle(cfg) catch |err| {
             if (cfg.device == null) return err;
             cfg.device = null;

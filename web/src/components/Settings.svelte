@@ -42,10 +42,15 @@
     setTimeout(loadDevs, 600);
   }
   $effect(() => {
+    if (ui.settings) loadPlaces();
+  });
+  // Again when the output moves: the Rane taking it or letting it go.
+  const device = $derived(S()?.device);
+  $effect(() => {
     if (!ui.settings) return;
+    void device;
     loadInfo();
     loadDevs();
-    loadPlaces();
   });
   async function loadPlaces() {
     const r = await fetch('/api/places').catch(() => null);

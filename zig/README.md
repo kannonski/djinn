@@ -303,8 +303,8 @@ isn't, and "Other folder…" (a folder dialog on the Mac djinn runs on). They
 are kept in `~/.config/djinn/libraries` (`$XDG_CONFIG_HOME/djinn/libraries`),
 the open one first; `~/Music` until one is picked. The output device picked
 in Settings, Audio is kept beside them (`device`) and opened at launch
-unless `--device` or `--rane` says otherwise; the system's default when it
-is not plugged in. The waveform, the picks' look and the section open are
+unless `--device` says otherwise, or the Rane is plugged in; the system's
+default when it is not plugged in. The waveform, the picks' look and the section open are
 kept by each browser. Picking another is refused
 while a deck plays; djinn then lets everything go (marks saved, the
 controller handed back, its tools stopped), starts again in place on the new
@@ -499,7 +499,16 @@ sad aggressive relaxed party`.
 
 ## Controller mode (macOS)
 
-`djinn --rane`: a Rane ONE MKII plays the decks (`zig/rane.zig`). Its
+A Rane ONE MKII plays the decks while it is plugged in (`zig/rane.zig`),
+unless djinn runs with `--no-rane`. Plugged in, before or after djinn
+starts, its sound card becomes the output (128-frame periods) and djinn takes
+control of it; unplugged, the decks pause and the output goes back to the one
+before. Quitting hands it back, from the menu bar as well. A process only
+hears of a MIDI device plugged in after it started through a client with a
+notify proc whose thread runs its run loop (`midi.Watch`; measured: no
+other way saw it), and of a sound card only once the HAL runs its
+notifications on its own thread (`output.follow`), as only an app runs the
+main thread's run loop. Its
 protocol is Serato DJ Pro's, read off the wire with MIDI Monitor's spy
 driver: the controller is class compliant (USB audio, 14 in and 10 out at
 48 kHz, plus USB MIDI, no HID), so everything is MIDI, through CoreMIDI

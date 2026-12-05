@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#if defined(__APPLE__)
+#include <CoreAudio/CoreAudio.h>
+#endif
 #if defined(__linux__)
 #include <pthread.h>
 #include <sched.h>
@@ -100,6 +103,16 @@ static int contains_ci(const char* hay, const char* needle) {
         if (i == n) return 1;
     }
     return n == 0;
+}
+
+// The HAL hears of devices plugged in on the main thread's run loop unless
+// told otherwise, and only an app runs one there: on its own thread instead.
+void djinn_out_follow(void) {
+#if defined(__APPLE__)
+    CFRunLoopRef none = NULL;
+    AudioObjectPropertyAddress a = { kAudioHardwarePropertyRunLoop, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    AudioObjectSetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, sizeof none, &none);
+#endif
 }
 
 int djinn_out_list(djinn_list_fn cb, void* user) {

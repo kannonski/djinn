@@ -381,6 +381,7 @@ fn addMiniaudio(b: *std.Build, mod: *std.Build.Module) void {
     if (mod.resolved_target.?.result.os.tag == .macos) {
         mod.addCSourceFile(.{ .file = b.path("zig/at_length.c") });
         mod.linkFramework("AudioToolbox", .{});
+        mod.linkFramework("CoreAudio", .{});
         mod.linkFramework("CoreFoundation", .{});
     }
     if (mod.resolved_target.?.result.os.tag == .linux) {

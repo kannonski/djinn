@@ -86,8 +86,8 @@ pub const Server = struct {
     library: ?*Library = null,
     /// The page by this computer's name on the LAN (`<host>.local`).
     address: []const u8 = "",
-    /// The controller djinn drives, if any.
-    controller: ?[]const u8 = null,
+    /// The controller djinn drives, while it does.
+    controller: std.atomic.Value(?[*:0]const u8) = .init(null),
     /// The library track each deck holds, if it holds one.
     lib_ids: [2]std.atomic.Value(u32) = @splat(.init(lib_none)),
     /// What the library knows of the track streaming onto each deck, shown
@@ -1463,7 +1463,7 @@ pub const Server = struct {
             .library = if (s.library) |l| l.root else null,
             .address = url,
             .name = s.address,
-            .controller = s.controller,
+            .controller = if (s.controller.load(.monotonic)) |c| std.mem.span(c) else null,
         });
         try respondJson(req, body.written());
     }
@@ -1494,7 +1494,7 @@ pub const Server = struct {
             return text(req, .bad_request, "expected {\"device\": name}");
         const name = if (json.device) |n| if (n.len > 0) n else null else null;
         log.info("switching output to {s}", .{name orelse "the default device"});
-        s.out.switchDevice(name) catch |err| return text(req, .internal_server_error, @errorName(err));
+        s.out.switchDevice(name, s.out.cfg.period_frames) catch |err| return text(req, .internal_server_error, @errorName(err));
         // Opened as asked, it is the next launch's too; the default otherwise.
         if (s.config_dir) |d| config.write(s.io, d, "device", if (s.out.cfg.device != null) name else null) catch |err| log.warn("output device not kept: {t}", .{err});
         try req.respond("", .{ .status = .accepted });

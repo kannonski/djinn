@@ -5,7 +5,7 @@ const std = @import("std");
 const djinn = @import("djinn");
 const output = @import("output.zig");
 const Server = @import("server.zig").Server;
-const Rane = @import("rane.zig").Rane;
+const Watcher = @import("rane.zig").Watcher;
 const Library = @import("library.zig").Library;
 const Lists = @import("lists.zig").Lists;
 const places = @import("places.zig");
@@ -32,9 +32,10 @@ const usage =
     \\                   djinn-beats (zig build beats) when missing (default:
     \\                   the library's .djinn/beats); the analysis' beats when
     \\                   it fails
-    \\  --rane           controller mode: a Rane ONE MKII plays the decks, each on
-    \\                   its own outputs (1-2, 3-4) for its mixer; the output
-    \\                   defaults to it, 128-frame periods
+    \\  --no-rane        leave a Rane ONE MKII alone; otherwise, once plugged in,
+    \\                   it plays the decks, each on its own outputs (1-2, 3-4)
+    \\                   for its mixer, and unplugged, the decks pause and the
+    \\                   output goes back
     \\  --keep-stems     ahead, also keep each track's stems in the stems folder
     \\                   (about 150 MB a track; the oldest go past 20 GB)
     \\
@@ -47,7 +48,7 @@ const usage =
     \\
 ;
 
-/// Set by SIGINT or SIGTERM in controller mode.
+/// Set by SIGINT or SIGTERM while the Rane is watched for.
 var interrupted: std.atomic.Value(bool) = .init(false);
 
 fn onSignal(_: std.posix.SIG) callconv(.c) void {
@@ -100,7 +101,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     }
     var marks_set = false;
     var beats_set = false;
-    var rane = false;
+    var rane = true;
     var keep_stems = false;
     const config_dir = try config.dir(arena, init.environ_map);
     const places_file = try places.file(arena, config_dir);
@@ -112,8 +113,8 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        if (eql(a, "--rane")) {
-            rane = true;
+        if (eql(a, "--no-rane")) {
+            rane = false;
         } else if (eql(a, "--keep-stems")) {
             keep_stems = true;
         } else if (eql(a, "--list-devices")) {
@@ -150,10 +151,6 @@ fn play(init: std.process.Init, bundled: bool) !bool {
         }
     }
 
-    if (rane) {
-        if (cfg.device == null) cfg.device = @import("rane.zig").name;
-        if (cfg.period_frames == 0) cfg.period_frames = 128;
-    }
     const saved_device = if (cfg.device != null) null else if (config_dir) |d| config.read(arena, io, d, "device") catch null else null;
     if (saved_device) |d| cfg.device = (try arena.dupeSentinel(u8, d, 0)).ptr;
 
@@ -205,7 +202,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     defer if (library) |l| l.deinit();
     var lists: ?*Lists = null;
     defer if (lists) |ls| ls.deinit();
-    var controller: Rane = .{ .gpa = gpa, .io = io, .engine = &engine, .server = &server, .library = null, .interrupted = &interrupted };
+    var controller: Watcher = .{ .gpa = gpa, .io = io, .engine = &engine, .server = &server, .interrupted = &interrupted };
     if (library_path) |p| if (kept) |cache| {
         library = Library.open(gpa, io, p, cache) catch |err| blk: {
             std.log.warn("library {s}: {t}", .{ p, err });
@@ -243,12 +240,11 @@ fn play(init: std.process.Init, bundled: bool) !bool {
         std.posix.sigaction(.TERM, &act, null);
         try controller.start();
     }
-    defer if (rane) controller.stop();
+    defer controller.stop();
     var host_buf: [std.posix.HOST_NAME_MAX]u8 = undefined;
     const host = std.posix.gethostname(&host_buf) catch "localhost";
     // macOS and Avahi answer for <hostname>.local on the LAN.
     server.address = try std.fmt.allocPrint(init.arena.allocator(), "http://{s}{s}:{d}", .{ host, if (std.mem.findScalar(u8, host, '.') == null) ".local" else "", port });
-    if (rane) server.controller = @import("rane.zig").name;
     var ip_buf: [15]u8 = undefined;
     if (@import("lan.zig").address(&ip_buf)) |ip|
         std.log.info("control plane: http://{s}:{d} ({s})", .{ ip, port, server.address })
