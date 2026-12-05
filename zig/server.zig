@@ -395,6 +395,8 @@ pub const Server = struct {
         /// `sections`: the deck's track's, as the DJ made them; none goes
         /// back to those found.
         list: ?[]const Mine = null,
+        /// `sections`: the deck's track as the page saw it (`DeckState.track`).
+        track: ?u32 = null,
     };
 
     const Mine = struct { start: f32, label: []const u8 = "" };
@@ -466,7 +468,7 @@ pub const Server = struct {
                 };
             },
             .unload => s.unload(d),
-            .sections => try s.editSections(d, c.list),
+            .sections => try s.editSections(d, c.track, c.list),
             // deck: the one coming in; at: the outgoing deck's bar, none
             // for its next; entry: the incoming deck's bar landing there;
             // beats: how long both play
@@ -703,15 +705,19 @@ pub const Server = struct {
     }
 
     /// Deck `d`'s track's sections as the DJ made them, kept with the track;
-    /// null goes back to those found.
-    fn editSections(s: *Server, d: u1, list: ?[]const Mine) !void {
+    /// null goes back to those found. Refused when deck `d` has loaded
+    /// another track since the page saw track number `seen`.
+    fn editSections(s: *Server, d: u1, seen: ?u32, list: ?[]const Mine) !void {
         const c = if (s.sections) |*c| c else return error.NoSections;
         const id = blk: {
             s.engine.lock.lockUncancelable(s.io);
             defer s.engine.lock.unlock(s.io);
             const t = s.engine.loaded[d] orelse return error.NoTrack;
+            if (seen) |n| if (n != s.tracks_shown[d].load(.monotonic)) return error.TrackChanged;
             break :blk t.id;
         };
+        // Still streaming in: no id to keep them under yet.
+        if (id == 0) return error.NoTrack;
         if (list) |l| {
             var mine: [64]sectioncache.Section = undefined;
             if (l.len == 0 or l.len > mine.len) return error.BadSections;

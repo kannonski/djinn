@@ -40,12 +40,14 @@
     if (t?.gridOk && x.pad) send({ type: 'jump', deck: d, at: barBeat(t, x.pad.bar), now: true });
   }
 
-  let touched: Slot | null = null;
+  // By key: the slots are made anew with each state message.
+  const keyOf = (x: Slot) => (x.cue ? `c${x.i}` : `p${x.pad?.bar}`);
+  let touched: string | null = null;
   let held = 0;
   function down(e: PointerEvent, x: Slot) {
     if (e.button > 0) return;
     if (e.pointerType !== 'touch') return fire(x);
-    touched = x;
+    touched = keyOf(x);
     clearTimeout(held);
     const el = e.currentTarget as HTMLElement;
     held = window.setTimeout(() => {
@@ -55,13 +57,18 @@
   }
   function up(x: Slot) {
     clearTimeout(held);
-    if (touched === x) fire(x);
+    if (touched === keyOf(x)) fire(x);
     touched = null;
   }
 
   // ═══ editing ═══
   // Under the pad, or over it in the lower half of the window.
   let menu = $state<{ i: number; left: number; top: number | null; bottom: number | null; songs: boolean } | null>(null);
+  const shownAs = $derived(`${k?.track}:${k?.sections_gen}`);
+  $effect(() => {
+    void shownAs;
+    menu = null;
+  });
 
   function open(el: HTMLElement, i: number) {
     const r = el.getBoundingClientRect(), w = Math.min(320, innerWidth - 16), low = r.top > innerHeight / 2;
@@ -83,10 +90,10 @@
 
   function edit(change: (list: { bar: number; label: string }[]) => void) {
     const tr = t;
-    if (!pads || !tr?.gridOk) return;
+    if (!pads || !tr?.gridOk || !k) return;
     const list = pads.map((p) => ({ bar: p.bar, label: p.name }));
     change(list);
-    send({ type: 'sections', deck: d, list: list.map((x) => ({ start: secOf(tr, barBeat(tr, x.bar)), label: x.label })) });
+    send({ type: 'sections', deck: d, track: k.track, list: list.map((x) => ({ start: secOf(tr, barBeat(tr, x.bar)), label: x.label })) });
     menu = null;
   }
   const rename = (i: number, name: string) => edit((l) => (l[i].label = l[i].label === name ? '' : name));
@@ -100,7 +107,7 @@
     });
   }
   function reset() {
-    send({ type: 'sections', deck: d });
+    if (k) send({ type: 'sections', deck: d, track: k.track });
     menu = null;
   }
 
@@ -120,7 +127,7 @@
 />
 
 <div class="spads">
-  {#each slots as x (x.cue ? `c${x.i}` : `p${x.pad?.bar}`)}
+  {#each slots as x (keyOf(x))}
     {@const p = x.pad}
     <button
       class="pbtn sp"

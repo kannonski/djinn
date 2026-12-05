@@ -108,7 +108,7 @@ export type Command =
   | { type: 'jump'; deck: DeckId; at?: number; now?: boolean }
   | { type: 'hotcue'; deck: DeckId; value: number }
   /** The DJ's sections, kept with the track; no list goes back to the analysis'. */
-  | { type: 'sections'; deck: DeckId; list?: { start: number; label: string }[] }
+  | { type: 'sections'; deck: DeckId; track: number; list?: { start: number; label: string }[] }
   | { type: 'unload'; deck: DeckId }
   | { type: 'analysis'; pass: Pass; on: boolean }
   | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number }
