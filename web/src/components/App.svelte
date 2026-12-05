@@ -27,4 +27,4 @@
 </div>
 <Settings />
 <TrackInfo />
-<div id="toast" style:display={ui.toast ? 'block' : 'none'}>{ui.toast}</div>
+<div id="toast" class:ok={ui.toastOk} style:display={ui.toast ? 'block' : 'none'}>{ui.toast}</div>

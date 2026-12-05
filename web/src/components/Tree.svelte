@@ -1,6 +1,7 @@
 <script lang="ts">
   import { S } from '../lib/live.svelte';
   import { LIB, TREE, deleteTap, listChange, listName, showList, toggleFolder } from '../lib/library.svelte';
+  import { toast } from '../lib/ui.svelte';
   import { JY, jyShow } from '../lib/journey.svelte';
   import type { List, ListKind } from '../lib/protocol';
 
@@ -14,6 +15,12 @@
   // Right-click on a gig or crate.
   let menu = $state<{ x: List; left: number; top: number } | null>(null);
   const STEMS = 'M3 6h18M3 10h14M3 14h10M3 18h6';
+  const OUT = 'M12 15V3 M7 8l5-5 5 5 M5 13v7h14v-7';
+  async function toSerato(x: List) {
+    menu = null;
+    const r = await listChange({ op: 'serato', list: x.id });
+    if (r.ok || r.status === 409) toast(await r.text(), r.ok);
+  }
 
   function edit(kind: string, id: number | null, value: string) {
     TREE.edit = { kind, id };
@@ -69,7 +76,7 @@
     oncontextmenu={(e) => {
       if (x.kind === 'history' || !TREE.keeps) return;
       e.preventDefault();
-      menu = { x, left: Math.min(e.clientX, innerWidth - 220), top: Math.min(e.clientY, innerHeight - 60) };
+      menu = { x, left: Math.min(e.clientX, innerWidth - 220), top: Math.min(e.clientY, innerHeight - 100) };
     }}
   >
     {#if TREE.edit?.id === x.id}
@@ -102,6 +109,7 @@
         menu = null;
       }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={STEMS} /></svg>{x.stems == null ? 'Separate stems' : 'Stop separating stems'}</button
     >
+    <button role="menuitem" onclick={() => toSerato(x)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={OUT} /></svg>Send to Serato</button>
   </div>
 {/if}
 

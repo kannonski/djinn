@@ -35,7 +35,10 @@
 //!   POST /api/places    {"path"} or {"choose": true}: that folder becomes the
 //!                       library; djinn starts again on it ({"restart"})
 //!   GET  /api/lists     gigs, crates and histories (Lists.json)
-//!   POST /api/lists     {"op": new|rename|delete|add|remove, "list", "kind", "name", "track"}
+//!   POST /api/lists     {"op": new|rename|delete|add|remove|stems|serato, "list", "kind", "name", "track"}
+//!   GET  /api/words?t=  the crate those words make (words.zig, Library.plan);
+//!                       `GET /api/library?plan=1` lists it
+//!   POST /api/words/keep {"name"}  that crate kept: {"id"}
 //!   GET  /*             the web app, embedded at build time
 
 const std = @import("std");
@@ -47,11 +50,13 @@ const streamload = @import("streamload.zig");
 const beatcache = @import("beatcache.zig");
 const sectioncache = @import("sectioncache.zig");
 const Library = @import("library.zig").Library;
+const words_mod = @import("words.zig");
 const places = @import("places.zig");
 const config = @import("config.zig");
 const lan = @import("lan.zig");
 const lib_none = @import("library.zig").none;
 const Lists = @import("lists.zig").Lists;
+const serato = @import("serato.zig");
 const web_files = @import("web").files;
 const Io = std.Io;
 const http = std.http;
@@ -117,6 +122,11 @@ pub const Server = struct {
     library_root: ?[]const u8 = null,
     home: ?[]const u8 = null,
     port: u16 = 0,
+    /// The crate words made last (`/api/words`), till kept: the list with
+    /// `plan=1`. Under `plan_lock`.
+    plan_ids: std.ArrayList(u32) = .empty,
+    plan_gen: u64 = 0,
+    plan_lock: Io.Mutex = .init,
     /// Another library was picked: `serve` returns for djinn to start again.
     restart: std.atomic.Value(bool) = .init(false),
 
@@ -188,6 +198,7 @@ pub const Server = struct {
         if (s.beats) |c| c.dir.close(s.io);
         if (s.sections) |c| c.dir.close(s.io);
         for (s.secs) |x| s.gpa.free(x.list);
+        s.plan_ids.deinit(s.gpa);
         s.gpa.free(s.index_html);
     }
 
@@ -249,6 +260,8 @@ pub const Server = struct {
         if (get and eql(path, "/api/library/track")) return s.libraryTrack(req, target[path.len..]);
         if (get and eql(path, "/api/library/peek")) return s.libraryPeek(req, target[path.len..]);
         if (get and eql(path, "/api/journey")) return s.journey(req, target[path.len..]);
+        if (get and eql(path, "/api/words")) return s.words(req, target[path.len..]);
+        if (post and eql(path, "/api/words/keep")) return s.wordsKeep(req);
         if (get and eql(path, "/api/styles")) return s.styles(req);
         if (get and eql(path, "/api/tonight")) return s.tonight(req);
         if (get and eql(path, "/api/places")) return s.placesGet(req);
@@ -1103,7 +1116,12 @@ pub const Server = struct {
         const n = std.fmt.parseInt(usize, queryParam(query, "n") orelse "100", 10) catch return text(req, .bad_request, "n?");
         var members: std.ArrayList(u32) = .empty;
         defer members.deinit(s.gpa);
-        const scope: ?Library.Scope = if (queryParam(query, "list")) |x| blk: {
+        const scope: ?Library.Scope = if (eql(queryParam(query, "plan") orelse "", "1")) blk: {
+            s.plan_lock.lockUncancelable(s.io);
+            defer s.plan_lock.unlock(s.io);
+            try members.appendSlice(s.gpa, s.plan_ids.items);
+            break :blk .{ .key = 1 << 63 | s.plan_gen, .ids = members.items };
+        } else if (queryParam(query, "list")) |x| blk: {
             const lists = s.lists orelse return text(req, .not_found, "no lists");
             const id = std.fmt.parseInt(u32, x, 10) catch return text(req, .bad_request, "list?");
             const key = try lists.members(id, s.gpa, &members) orelse return text(req, .not_found, "no such list");
@@ -1133,7 +1151,7 @@ pub const Server = struct {
         var fba_buf: [4096]u8 = undefined;
         var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
         const c = std.json.parseFromSliceLeaky(struct {
-            op: enum { new, rename, delete, add, remove, stems },
+            op: enum { new, rename, delete, add, remove, stems, serato },
             list: ?u32 = null,
             kind: ?@import("lists.zig").Kind = null,
             name: ?[]const u8 = null,
@@ -1154,6 +1172,7 @@ pub const Server = struct {
                 return text(req, .conflict, "already there"),
             .remove => lists.drop(list, c.track orelse return text(req, .bad_request, missing)) catch |err| return listError(req, err),
             .stems => lists.setStems(list, c.on) catch |err| return listError(req, err),
+            .serato => return s.toSerato(req, lists, list),
         }
         try text(req, .ok, "ok");
     }
@@ -1221,6 +1240,150 @@ pub const Server = struct {
         defer out.deinit();
         try lib.journey(&out.writer, i, course, not.items, std.math.clamp(n, 1, 12));
         try respondJson(req, out.written());
+    }
+
+    /// GET /api/words?t=TEXT: the crate the words make, as `words.zig`
+    /// reads them and `Library.plan` orders it: {name, n, vocals, key,
+    /// unread, parts: [{styles, query, go, pool, loose, picks}], picks: [row, …]}.
+    fn words(s: *Server, req: *Request, query: []const u8) !void {
+        const lib = s.library orelse return text(req, .not_found, "no library");
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const raw = try a.dupe(u8, queryParam(query, "t") orelse "");
+        std.mem.replaceScalar(u8, raw, '+', ' ');
+        const said = std.Uri.percentDecodeInPlace(raw);
+        const sw = try lib.styleWords(a);
+        const folded = try a.alloc([]const u8, sw.len);
+        for (folded, sw) |*f, x| f.* = x[0];
+        const read = try words_mod.read(a, said, folded);
+        const parts = try a.alloc(Library.Part, read.parts.len);
+        for (parts, read.parts, 0..) |*p, wp, k| {
+            const n = read.n / read.parts.len + @intFromBool(k < read.n % read.parts.len);
+            p.* = .{ .query = wp.query, .styles = wp.styles, .n = n, .arc = try arcOf(a, wp.go, n) };
+        }
+        var not: std.ArrayList(u32) = .empty;
+        for (&s.lib_ids) |*x| {
+            const id = x.load(.monotonic);
+            if (id != lib_none) try not.append(a, id);
+        }
+        var played: std.ArrayList(u32) = .empty;
+        if (s.lists) |ls| {
+            const now = Io.Clock.real.now(s.io);
+            _ = try ls.tonight(@intCast(@divFloor(now.nanoseconds, std.time.ns_per_s)), a, &not);
+            if (read.fresh != .any) try ls.everPlayed(a, &played);
+        }
+        var ids: std.ArrayList(u32) = .empty;
+        defer ids.deinit(lib.gpa);
+        const got = try a.alloc(Library.PartOut, parts.len);
+        @memset(got, .{});
+        try lib.plan(&ids, .{ .parts = parts, .key = read.key, .vocals = read.vocals, .fresh = read.fresh, .played = played.items }, not.items, got);
+        {
+            s.plan_lock.lockUncancelable(s.io);
+            defer s.plan_lock.unlock(s.io);
+            s.plan_ids.clearRetainingCapacity();
+            try s.plan_ids.appendSlice(s.gpa, ids.items);
+            s.plan_gen += 1;
+        }
+
+        var out: Io.Writer.Allocating = .init(a);
+        var js: std.json.Stringify = .{ .writer = &out.writer };
+        try js.beginObject();
+        try js.objectField("name");
+        try js.write(read.name);
+        try js.objectField("n");
+        try js.write(read.n);
+        try js.objectField("vocals");
+        try js.write(@tagName(read.vocals));
+        try js.objectField("key");
+        try js.write(@tagName(read.key));
+        try js.objectField("unread");
+        try js.write(read.unread);
+        try js.objectField("parts");
+        try js.beginArray();
+        for (read.parts, got) |wp, g| {
+            try js.beginObject();
+            try js.objectField("styles");
+            try js.beginArray();
+            for (wp.styles) |st| for (sw) |x| if (std.mem.eql(u8, x[0], st)) {
+                try js.write(x[1]);
+                break;
+            };
+            try js.endArray();
+            try js.objectField("query");
+            try js.write(wp.query);
+            try js.objectField("go");
+            try js.write(@tagName(wp.go));
+            try js.objectField("pool");
+            try js.write(g.pool);
+            try js.objectField("loose");
+            try js.write(g.loose);
+            try js.objectField("picks");
+            try js.write(g.picks);
+            try js.endObject();
+        }
+        try js.endArray();
+        try js.objectField("picks");
+        try js.beginWriteRaw();
+        try lib.rowsJson(&out.writer, ids.items);
+        js.endWriteRaw();
+        try js.endObject();
+        try respondJson(req, out.written());
+    }
+
+    /// POST /api/words/keep {"name"}: the crate the words made last, kept
+    /// as a crate by that name: {"id"}.
+    fn wordsKeep(s: *Server, req: *Request) !void {
+        const lists = s.lists orelse return text(req, .not_found, "no lists");
+        var buf: [1024]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        var body_buf: [1024]u8 = undefined;
+        var body: Io.Writer = .fixed(&body_buf);
+        _ = r.streamRemaining(&body) catch return text(req, .payload_too_large, "body too large");
+        var fba_buf: [2048]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
+        const c = std.json.parseFromSliceLeaky(struct { name: []const u8 }, fba.allocator(), body.buffered(), .{ .ignore_unknown_fields = true }) catch return text(req, .bad_request, "name?");
+        var ids: std.ArrayList(u32) = .empty;
+        defer ids.deinit(s.gpa);
+        {
+            s.plan_lock.lockUncancelable(s.io);
+            defer s.plan_lock.unlock(s.io);
+            try ids.appendSlice(s.gpa, s.plan_ids.items);
+        }
+        if (ids.items.len == 0) return text(req, .bad_request, "no crate to keep");
+        const id = lists.create(.crate, c.name) catch |err| return listError(req, err);
+        _ = lists.addAll(id, ids.items) catch |err| return listError(req, err);
+        var b: [32]u8 = undefined;
+        return respondJson(req, try std.fmt.bufPrint(&b, "{{\"id\":{d}}}", .{id}));
+    }
+
+    /// The list as a Serato crate on each drive its tracks are on (serato.zig).
+    fn toSerato(s: *Server, req: *Request, lists: *Lists, id: u32) !void {
+        const lib = s.library orelse return text(req, .not_found, "no library");
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var ids: std.ArrayList(u32) = .empty;
+        const name = try lists.named(id, a, &ids) orelse return text(req, .not_found, "no such list");
+        if (ids.items.len == 0) return text(req, .bad_request, "an empty list");
+        const paths = try a.alloc([]const u8, ids.items.len);
+        for (paths, ids.items) |*p, t| p.* = try a.dupe(u8, lib.path(t));
+        const crate = try serato.safeName(a, name);
+        var drives = serato.write(s.gpa, s.io, s.home orelse "", "/Volumes/", crate, paths) catch |err| return text(req, .conflict, switch (err) {
+            error.CrateExists => "Serato has a crate by that name already",
+            error.BadName => "a name Serato cannot keep",
+            else => @errorName(err),
+        });
+        defer serato.freeDrives(s.gpa, &drives);
+        var out: Io.Writer.Allocating = .init(a);
+        for (drives.items) |d| if (d.tracks > 0) {
+            const rest = if (std.mem.startsWith(u8, d.serato, "/Volumes/")) d.serato["/Volumes/".len..] else "";
+            const at = if (rest.len > 0) rest[0 .. std.mem.indexOfScalar(u8, rest, '/') orelse rest.len] else "Mac";
+            try out.writer.print("{s}{s} {d}", .{ if (out.written().len > 0) ", " else "Serato: ", at, d.tracks });
+        };
+        if (out.written().len == 0) return text(req, .conflict, "no Serato library on those drives");
+        log.info("serato crate \"{s}\": {s}", .{ crate, out.written() });
+        try text(req, .ok, out.written());
     }
 
     fn placesGet(s: *Server, req: *Request) !void {
@@ -1731,6 +1894,17 @@ fn headerParam(head: []const u8, key: []const u8) ?[]const u8 {
 }
 
 /// `key`'s value in "?a=1&b=2".
+/// A part's moves: lifting or easing a notch every third track, so an
+/// hour's warm-up does not reach the top by its fourth.
+fn arcOf(a: std.mem.Allocator, go: Library.Go, n: usize) ![]const Library.Go {
+    const arc = try a.alloc(Library.Go, @max(n, 1));
+    for (arc, 0..) |*x, i| x.* = switch (go) {
+        .lift, .ease => if (i % 3 == 0) go else .hold,
+        else => go,
+    };
+    return arc;
+}
+
 fn queryParam(query: []const u8, key: []const u8) ?[]const u8 {
     var it = std.mem.tokenizeAny(u8, query, "?&");
     while (it.next()) |kv| {

@@ -360,6 +360,19 @@ button.play.on svg { fill: var(--on-acc); }
 }
 .lib-head > input:focus { border-color: #ffffff30; }
 .lib-prog { color: var(--dim); font-size: .7rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wmake { flex: none; width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--line); background: var(--well); color: var(--dim); font-size: 1rem; cursor: pointer; }
+.wmake:hover, .wmake.on { color: var(--acc); border-color: #ffb02066; }
+.wbar { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .45rem; font-size: .76rem; }
+.wpart { font-weight: 600; color: var(--ink); }
+.wto { color: var(--dim); }
+.wq { padding: 0 .5rem; border-radius: 999px; border: 1px solid #ffffff24; color: var(--dim); line-height: 1.6; }
+.wq.loose, .wun { text-decoration: line-through; opacity: .55; }
+.wun { color: var(--dim); }
+.wspark { flex: none; }
+.wspark polyline { fill: none; stroke: var(--acc); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.wkeep { padding: .3rem .9rem; border-radius: 8px; border: 0; background: var(--acc); color: #1a1205; font: inherit; font-weight: 700; font-size: .76rem; cursor: pointer; }
+.wx { width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--line); background: none; color: var(--dim); font-size: 1rem; cursor: pointer; }
+.wx:hover { color: var(--ink); }
 .lib-list { position: relative; height: max(260px, calc(100dvh - 450px)); overflow-y: auto; margin: 0 -.7rem; }
 .lib table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .lib thead { position: sticky; top: 0; z-index: 1; }
@@ -538,6 +551,7 @@ button.ld {
 }
 button.ld.a:hover, button.ld.b:hover { color: var(--acc); border-color: var(--acc); }
 #toast { position: fixed; bottom: 1.2rem; left: 50%; transform: translateX(-50%); z-index: 60; background: #7f1d1d; padding: .55rem .9rem; border-radius: 10px; display: none; }
+#toast.ok { background: var(--raised); border: 1px solid #ffffff24; }
 
 
 /* ── under the waves: the next transition ── */

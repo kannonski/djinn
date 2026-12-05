@@ -334,6 +334,8 @@ test {
     _ = @import("lists.zig");
     _ = @import("tags.zig");
     _ = @import("sectioncache.zig");
+    _ = @import("serato.zig");
+    _ = @import("words.zig");
 }
 
 /// malloc for small blocks, the OS's pages for large ones: macOS malloc keeps

@@ -24,6 +24,7 @@ export const ui = $state({
     return a.length ? a : ['sound', 'key'];
   }),
   toast: '',
+  toastOk: false,
   /** The settings open, on this section. */
   settings: false,
   sec: stored<Sec>('djinn-sec', 'audio', (s) => (SECS.includes(s as Sec) ? (s as Sec) : 'audio')),
@@ -66,8 +67,10 @@ export function setSec(s: Sec) {
 }
 
 let toastTimer = 0;
-export function toast(msg: string) {
+/** `ok`: news, not a failure. */
+export function toast(msg: string, ok = false) {
   ui.toast = msg;
+  ui.toastOk = ok;
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => (ui.toast = ''), 2500);
 }

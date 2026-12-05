@@ -3,7 +3,8 @@
   import { DECKS, other } from '../lib/protocol';
   import type { LibRow } from '../lib/protocol';
   import { S } from '../lib/live.svelte';
-  import { LIB, libFetch, libQuery, listChange, loadTrack, reference, shown } from '../lib/library.svelte';
+  import { LIB, keepCrate, leavePlan, libFetch, libQuery, listChange, loadTrack, reference, shown, wordsCrate } from '../lib/library.svelte';
+  import { JY, jyShow } from '../lib/journey.svelte';
   import { DRAG, dragArm } from '../lib/drag';
   import { PK, likes, rowsShown } from '../lib/next.svelte';
   import { ui } from '../lib/ui.svelte';
@@ -39,7 +40,7 @@
       (L.scanning ? 'scanning · ' : '') +
       (L.analysed < n ? `analysing ${L.analysed}/${n}` : L.styled < n ? `styles ${L.styled}/${n}` :
         L.beats != null && L.beats < n ? `beats ${L.beats}/${n}` : L.sections != null && L.sections < n ? `sections ${L.sections}/${n}` :
-        LIB.list != null || c === n ? `${c} track${c === 1 ? '' : 's'}` : `${c} of ${n}`) +
+        LIB.list != null || LIB.plan || c === n ? `${c} track${c === 1 ? '' : 's'}` : `${c} of ${n}`) +
       (L.missing ? ` · ${L.missing} missing` : '')
     );
   });
@@ -89,6 +90,26 @@
     LIB.q = LIB.q === f ? '' : f;
     libQuery();
   }
+  const GO = { hold: '', lift: ' ↗', peak: ' ▲', ease: ' ↘', switch: ' ⇄' };
+  /** A part's search words as said: "dark", "1990s", "126 bpm". */
+  const said = (q: string) =>
+    q.split(' ').filter(Boolean).map((w) => {
+      const [k, v] = w.split(':');
+      if (k === 'year') return /^\d{4}-\d{4}$/.test(v) && v.slice(3, 4) === '0' && +v.slice(5) - +v.slice(0, 4) === 9 ? v.slice(0, 4) + 's' : v;
+      if (k === 'bpm') return v + ' bpm';
+      return v ?? w;
+    });
+  const SW = 90, SH = 18;
+  const spark = $derived.by(() => {
+    const e = LIB.plan?.energy.filter((x) => x > 0) ?? [];
+    if (e.length < 2) return '';
+    return e.map((v, k) => `${(2 + (k * (SW - 4)) / (e.length - 1)).toFixed(1)},${(SH - 2 - ((v - 1) * (SH - 4)) / 9).toFixed(1)}`).join(' ');
+  });
+  function make() {
+    if (JY.on) jyShow(false);
+    wordsCrate();
+  }
+
   function sortBy(s: string) {
     LIB.desc = LIB.sort === s ? !LIB.desc : false;
     LIB.sort = s;
@@ -129,14 +150,33 @@
       oninput={libQuery}
       onkeydown={(e) => {
         if (e.key === 'Escape') {
+          if (LIB.plan) return leavePlan();
           LIB.q = '';
           libQuery();
         }
       }}
     />
+    {#if LIB.q.trim()}<button class="wmake" class:on={!!LIB.plan} aria-label="A crate from these words" title="A crate from these words" onclick={make}>✦</button>{/if}
     <Filters />
     <span class="lib-prog">{progress}</span>
   </div>
+  {#if LIB.plan}
+    {@const P = LIB.plan}
+    <div class="wbar">
+      {#each P.parts as p, k}
+        {#if k}<span class="wto">→</span>{/if}
+        <span class="wpart" title="{p.picks} of {p.pool}">{p.styles.join(' · ') || '♫'}{GO[p.go]}</span>
+        {#each said(p.query) as q}<span class="wq" class:loose={p.loose}>{q}</span>{/each}
+      {/each}
+      {#if P.vocals !== 'any'}<span class="wq">{P.vocals === 'inst' ? 'instrumental' : 'vocal'}</span>{/if}
+      {#if P.key === 'mix'}<span class="wq">keys mix</span>{/if}
+      {#each P.unread as u}<span class="wun">{u}</span>{/each}
+      <span class="tgap"></span>
+      {#if spark}<svg class="wspark" viewBox="0 0 {SW} {SH}" width={SW} height={SH} aria-hidden="true"><polyline points={spark} /></svg>{/if}
+      <button class="wkeep" onclick={keepCrate}>Keep</button>
+      <button class="wx" aria-label="Back to the library" onclick={leavePlan}>×</button>
+    </div>
+  {/if}
   <div class="lib-list" bind:this={box} bind:clientHeight={boxH} onscroll={() => (LIB.scrollTop = box!.scrollTop)}>
     <table>
       <thead bind:offsetHeight={headH}>

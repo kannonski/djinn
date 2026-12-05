@@ -259,6 +259,23 @@ pub const Lists = struct {
         return true;
     }
 
+    /// Adds `tracks` at the end, in order, those the list has aside; how
+    /// many it took.
+    pub fn addAll(ls: *Lists, id: u32, tracks: []const u32) !usize {
+        for (tracks) |t| if (t >= ls.lib.len()) return error.NoSuchTrack;
+        ls.lock.lockUncancelable(ls.io);
+        defer ls.lock.unlock(ls.io);
+        const x = try ls.mine(id);
+        var n: usize = 0;
+        for (tracks) |t| {
+            if (std.mem.indexOfScalar(u32, x.tracks.items, t) != null) continue;
+            try x.tracks.append(ls.gpa, t);
+            n += 1;
+        }
+        try ls.changed();
+        return n;
+    }
+
     /// Takes `track` out of the list, from histories too.
     pub fn drop(ls: *Lists, id: u32, track: u32) !void {
         ls.lock.lockUncancelable(ls.io);
@@ -277,6 +294,16 @@ pub const Lists = struct {
         const x = ls.find(id) orelse return null;
         try out.appendSlice(gpa, x.tracks.items);
         return ls.gen.load(.monotonic) << 24 | id;
+    }
+
+    /// The list's name and its tracks into `out`, `a`'s; null if there is
+    /// no such list.
+    pub fn named(ls: *Lists, id: u32, a: Allocator, out: *std.ArrayList(u32)) !?[]u8 {
+        ls.lock.lockUncancelable(ls.io);
+        defer ls.lock.unlock(ls.io);
+        const x = ls.find(id) orelse return null;
+        try out.appendSlice(a, x.tracks.items);
+        return try a.dupe(u8, x.name);
     }
 
     /// Appends every track any history holds to `out`.

@@ -170,6 +170,24 @@ export interface PeekJson {
 /** [id, number, name, bpm, camelot, key, styles] */
 /** id, number, name, bpm, camelot, key, styles, mood, tone */
 export type LibRow = [number, number | null, string, number | null, string, string, string, string, string];
+/** A crate from words (GET /api/words): what was read, and its picks' energies. */
+export interface WordsPart {
+  styles: string[];
+  query: string;
+  go: 'hold' | 'lift' | 'peak' | 'ease' | 'switch';
+  pool: number;
+  loose: boolean;
+  picks: number;
+}
+export interface WordsJson {
+  name: string;
+  n: number;
+  vocals: 'any' | 'vocal' | 'inst';
+  key: 'any' | 'mix';
+  unread: string[];
+  parts: WordsPart[];
+  picks: [number, string, number, string, number, ...unknown[]][];
+}
 export interface LibWindow {
   count: number;
   from: number;

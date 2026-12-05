@@ -254,7 +254,8 @@ tone (dark or bright, likewise); hidden on a phone.
 Words of the filter that are one thing only: `bpm:120-126` (`bpm:126` is
 within 3%, `bpm:118-` has no top), `key:8a` (`key:8a~` with the keys that
 mix with it), `mood:happy|sad|aggressive|relaxed|party|dark|bright|vocal|inst`,
-`energy:5-7` (1-10), `beats:steady|drifts|4/4|3/4` and `kbps:0-128`
+`energy:5-7` (1-10), `beats:steady|drifts|4/4|3/4`, `year:1990-1999`
+(`year:2010-` has no end; tracks without a year never match) and `kbps:0-128`
 (`kbps:lossless` for FLAC, WAV, AIFF and ALAC); they all have to hold. "Filters ▾" by the search writes them from controls, its count the
 words in use.
 
@@ -296,6 +297,29 @@ decks split already, into the library's `.djinn/stems`, which the decks look
 in first and never empty, so they go with the folder to another Mac. The
 row shows how many are done, then the stems sign in green. 4 to 7 s and
 100 to 200 MB a track (M5 Pro).
+
+"Send to Serato", in the same menu, writes the list as a crate in Serato
+DJ (`zig/serato.zig`): `_Serato_/Subcrates/<name>.crate` on each drive its
+tracks are on that has a Serato library (`~/Music/_Serato_` for the Mac's
+own), each path from that drive's root; never over one already there.
+Serato shows it once it starts again.
+
+A crate from words: the search box's words, ✦, and the list shows the
+crate they make, Keep keeps it (`zig/words.zig`, `Library.plan`). "1 h
+warm-up, deep house into minimal, mostly instrumental" is two parts, Deep
+House then Minimal, both lifting, 12 tracks, instrumental ones first. The
+words read, in English or French: the library's styles (any of those
+named), parts ("into", "then", "->", "puis", "from … to"), the way the
+energy goes (warm-up ↗, peak ▲, closing ↘), moods (`mood:`), decades and
+years (`year:`), `126 bpm`, how long (5 minutes a track, 12 tracks
+unsaid), instrumental or vocal, keys that mix, never played. The words it
+did not read show struck out; so do a part's moods or years when they
+left fewer tracks than it needs, and were dropped. The first track is the
+first part's at a tempo many of them share, its energy low in the part to
+lift, high to ease; each next one the journey's pick among the part's
+tracks from the one before, lifting or easing a notch every third track;
+a part's first, when none is within 8% of the last, where its own tracks
+start. 6 to 21 ms on the pilot's 2,763 tracks.
 
 The folder is picked in Settings, Library: the one open, the ones opened
 before with their tracks then, `~/Music`, "not connected" for a disk that

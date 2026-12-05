@@ -1,7 +1,7 @@
 // The library: the engine filters and sorts; the list holds only the rows
 // it shows, fetched as it scrolls, so a library of any size stays light.
 // And the tree beside it: the library, its history, gigs and crates.
-import type { DeckId, LibRow, LibWindow, List, ListsJson } from './protocol';
+import type { DeckId, LibRow, LibWindow, List, ListsJson, WordsJson } from './protocol';
 import { DECKS } from './protocol';
 import { S, live, onState } from './live.svelte';
 import { toast } from './ui.svelte';
@@ -10,6 +10,8 @@ import { store, stored } from './util';
 export const LIB = $state({
   /** The list shown (a gig, crate or history), null for the whole library. */
   list: null as number | null,
+  /** A crate made from the search box's words, shown till kept or left. */
+  plan: null as (Omit<WordsJson, 'picks'> & { gen: number; energy: number[] }) | null,
   q: '',
   sort: 'i',
   desc: false,
@@ -28,7 +30,7 @@ export const LIB = $state({
 });
 
 let busy = false, again = false, gen = -1, fetchedAt = 0, cursorSeen: number | null | undefined = undefined;
-const key = () => JSON.stringify([LIB.list, LIB.q, LIB.sort, LIB.desc]);
+const key = () => JSON.stringify([LIB.list, LIB.plan?.gen, LIB.q, LIB.sort, LIB.desc]);
 
 /** The rows the list shows: [first, how many]. */
 export const shown = (): [number, number] => [Math.max(0, Math.floor(LIB.scrollTop / LIB.H)), Math.ceil(LIB.viewH / LIB.H) + 1];
@@ -40,7 +42,8 @@ export function libFetch() {
   busy = true;
   again = false;
   fetchedAt = performance.now();
-  fetch(`/api/library?q=${encodeURIComponent(LIB.q)}&sort=${LIB.sort}&desc=${+LIB.desc}&from=${from}&n=${n + 80}${LIB.list != null ? '&list=' + LIB.list : ''}`)
+  const scope = LIB.plan ? '&plan=1' : LIB.list != null ? '&list=' + LIB.list : '';
+  fetch(`/api/library?q=${LIB.plan ? '' : encodeURIComponent(LIB.q)}&sort=${LIB.sort}&desc=${+LIB.desc}&from=${from}&n=${n + 80}${scope}`)
     .then((r) => r.json() as Promise<LibWindow>)
     .then((j) => {
       if (k !== key()) return;
@@ -59,6 +62,36 @@ export function libQuery() {
   LIB.scrollTop = 0;
   LIB.reveal = 0;
   libFetch();
+}
+
+// ═══ crates from words ═════════════════════════════
+let planGen = 0;
+/** The search box's words as a crate, shown in the list. */
+export async function wordsCrate() {
+  const t = LIB.q.trim();
+  if (!t) return;
+  const r = await fetch(`/api/words?t=${encodeURIComponent(t)}`);
+  if (!r.ok) return toast(await r.text());
+  const { picks, ...j } = (await r.json()) as WordsJson;
+  LIB.list = null;
+  LIB.plan = { ...j, gen: ++planGen, energy: picks.map((x) => x[4]) };
+  libQuery();
+}
+export function leavePlan() {
+  if (!LIB.plan) return;
+  LIB.plan = null;
+  libQuery();
+}
+/** The crate shown, kept by the words' name; then shown as kept. */
+export async function keepCrate() {
+  if (!LIB.plan) return;
+  const r = await fetch('/api/words/keep', { method: 'POST', body: JSON.stringify({ name: LIB.plan.name }) });
+  if (!r.ok) return toast(await r.text());
+  const { id } = (await r.json()) as { id: number };
+  LIB.plan = null;
+  LIB.q = '';
+  LIB.list = id;
+  libQuery();
 }
 
 export async function loadTrack(id: number, d?: DeckId) {
@@ -122,7 +155,8 @@ export function toggleFolder(kind: string) {
   store('djinn.shut', JSON.stringify(TREE.shut));
 }
 export function showList(id: number | null) {
-  if (LIB.list === id) return;
+  if (LIB.list === id && !LIB.plan) return;
+  LIB.plan = null;
   LIB.list = id;
   libQuery();
 }

@@ -2084,9 +2084,11 @@ pub const Library = struct {
     /// that mix with it), `mood:happy|sad|aggressive|relaxed|party|dark|
     /// bright|vocal|inst`, `energy:5-7`, `beats:steady|drifts|4/4|3/4`,
     /// `kbps:0-128` (one bitrate: within 5%; lossless above any;
-    /// `kbps:lossless` only those).
+    /// `kbps:lossless` only those), `year:1990-1999` (`year:1990-`: and
+    /// after).
     const Only = union(enum) {
         bpm: [2]f32,
+        year: [2]f32,
         kbps: [2]f32,
         key: u8,
         mixes: u8,
@@ -2111,6 +2113,7 @@ pub const Library = struct {
                 const r = range(v) orelse return null;
                 return .{ .kbps = if (r[0] == r[1]) .{ r[0] * 0.95, r[0] * 1.05 } else r };
             }
+            if (std.mem.eql(u8, k, "year")) return .{ .year = range(v) orelse return null };
             if (std.mem.eql(u8, k, "energy")) {
                 const r = range(v) orelse return null;
                 return .{ .energy = .{ @intFromFloat(std.math.clamp(r[0], 0, 10)), @intFromFloat(std.math.clamp(r[1], 0, 10)) } };
@@ -2158,6 +2161,10 @@ pub const Library = struct {
                     if (v == 0 or v == kbps_unknown) break :blk false;
                     const x: f32 = if (v == kbps_lossless) std.math.inf(f32) else @floatFromInt(v);
                     break :blk x >= r[0] and x <= r[1];
+                },
+                .year => |r| blk: {
+                    const y: f32 = @floatFromInt(t.items(.year)[id]);
+                    break :blk y > 0 and y >= r[0] and y <= r[1];
                 },
                 .key => |k| t.items(.key)[id] == k,
                 .mixes => |k| keysMix(t.items(.key)[id], k),
@@ -2967,6 +2974,8 @@ pub const Library = struct {
         style: u16 = no_style,
         /// Tracks played (in a history) before: for `fresh`.
         played: []const u32 = &.{},
+        /// Only these tracks.
+        only: ?*const std.DynamicBitSetUnmanaged = null,
     };
     /// `peak`: towards the library's most energetic; `switch`: another style.
     pub const Go = enum { hold, lift, peak, ease, @"switch" };
@@ -3009,13 +3018,27 @@ pub const Library = struct {
     /// or "", the tempo it starts and ends at (null: unknown)]. Tempi are
     /// compared from where `ref` ends to where each starts.
     pub fn journey(l: *Library, w: *Io.Writer, ref: u32, course: Course, not: []const u32, n: usize) !void {
+        return l.journeyTo(.{ .json = w }, ref, course, not, n);
+    }
+
+    /// `journey`'s picks, their ids.
+    pub fn journeyIds(l: *Library, out: *std.ArrayList(u32), ref: u32, course: Course, not: []const u32, n: usize) !void {
+        return l.journeyTo(.{ .ids = out }, ref, course, not, n);
+    }
+
+    const JourneyOut = union(enum) { json: *Io.Writer, ids: *std.ArrayList(u32) };
+
+    fn journeyTo(l: *Library, out: JourneyOut, ref: u32, course: Course, not: []const u32, n: usize) !void {
         const io = l.io;
         const gpa = l.gpa;
         l.emb_lock.lockUncancelable(io);
         defer l.emb_lock.unlock(io);
         l.lock.lockSharedUncancelable(io);
         defer l.lock.unlockShared(io);
-        if (ref >= l.paths.items.len) return w.writeAll("{\"root\":null,\"picks\":[]}");
+        if (ref >= l.paths.items.len) return switch (out) {
+            .json => |w| w.writeAll("{\"root\":null,\"picks\":[]}"),
+            .ids => {},
+        };
         const t = l.tracks.slice();
         const count = l.paths.items.len;
         const jc = try l.journeyCache(t, course.go == .peak);
@@ -3070,6 +3093,7 @@ pub const Library = struct {
             if (f & (Flag.analysed | Flag.hidden) != Flag.analysed) continue;
             if (t.items(.bpm)[id] <= 0) continue;
             if (course.style != no_style and !hasStyle(t.items(.styles)[id], t.items(.scores)[id], course.style)) continue;
+            if (course.only) |o| if (id >= o.bit_length or !o.isSet(id)) continue;
             const off = bpmOff(tempoAt(t, id, 0), rbpm);
             if (@abs(off) > 0.08) continue;
             const embedded = f & Flag.embedded != 0 and id < map_n;
@@ -3087,6 +3111,13 @@ pub const Library = struct {
         defer gpa.free(picks);
         try l.diverse(lk, likeable, sc.w, ranked[0..@min(ranked.len, 64)], picks);
 
+        const w = switch (out) {
+            .json => |x| x,
+            .ids => |ids| {
+                for (picks) |c| try ids.append(gpa, c.id);
+                return;
+            },
+        };
         try w.writeAll("{\"root\":");
         try l.journeyRow(w, t, jc, ref);
         try w.writeAll(",\"picks\":[");
@@ -3095,6 +3126,227 @@ pub const Library = struct {
             try l.journeyRow(w, t, jc, c.id);
         }
         try w.writeAll("]}");
+    }
+
+    // ── crates from words ───────────────────────────────
+
+    /// A crate to make, part after part: each part's tracks those the
+    /// search box finds, in an order to mix them in.
+    pub const Plan = struct {
+        parts: []const Part,
+        key: KeyMove = .any,
+        vocals: Vocals = .any,
+        fresh: Fresh = .any,
+        played: []const u32 = &.{},
+        /// The first track; none: the first part's where its arc starts.
+        start: ?u32 = null,
+    };
+
+    pub const Part = struct {
+        /// Search words, all holding; dropped when they leave fewer tracks
+        /// than `n`.
+        query: []const u8 = "",
+        /// Any of these styles (as the search box quotes one); none: any.
+        styles: []const []const u8 = &.{},
+        n: usize = 15,
+        /// Spread evenly over the part: lift, hold, peak, ease warms up,
+        /// peaks, then comes down.
+        arc: []const Go = &.{.hold},
+    };
+
+    /// How a part went: how many tracks it had to pick from, whether its
+    /// query was dropped for too few, how many it took.
+    pub const PartOut = struct { pool: usize = 0, loose: bool = false, picks: usize = 0 };
+
+    /// `p`'s tracks into `out`, none of `not`, each the journey's pick from
+    /// the one before among its part's tracks; a part's first, when none
+    /// of those is within 8% of the last, where its pool starts. A part
+    /// ends early when that happens inside it. `got`: one a part.
+    pub fn plan(l: *Library, out: *std.ArrayList(u32), p: Plan, not: []const u32, got: []PartOut) !void {
+        const gpa = l.gpa;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var taken: std.DynamicBitSetUnmanaged = try .initEmpty(a, l.len());
+        for (not) |id| if (id < taken.bit_length) taken.set(id);
+        if (p.start) |s| if (s < taken.bit_length) {
+            try out.append(gpa, s);
+            taken.set(s);
+        };
+        for (p.parts, got) |part, *g| {
+            var pool = try l.partPool(a, part.query, part.styles);
+            if (part.query.len > 0 and pool.count() < part.n) {
+                pool = try l.partPool(a, "", part.styles);
+                g.loose = true;
+            }
+            var it = taken.iterator(.{});
+            while (it.next()) |i| pool.unset(i);
+            g.pool = pool.count();
+            const arc: []const Go = if (part.arc.len == 0) &.{.hold} else part.arc;
+            var course: Course = .{ .key = p.key, .vocals = p.vocals, .fresh = p.fresh, .played = p.played, .only = &pool };
+            while (g.picks < part.n) {
+                course.go = arc[g.picks * arc.len / part.n];
+                const before = out.items.len;
+                if (out.items.len > 0) try l.journeyIds(out, out.getLast(), course, &.{}, 1);
+                if (out.items.len == before) {
+                    if (g.picks > 0) break;
+                    const first = (try l.opener(&pool, course.go)) orelse break;
+                    try out.append(gpa, first);
+                }
+                taken.set(out.getLast());
+                pool.unset(out.getLast());
+                g.picks += 1;
+            }
+        }
+    }
+
+    /// The tracks matching `words` and any of `styles`.
+    fn partPool(l: *Library, a: Allocator, words: []const u8, styles: []const []const u8) !std.DynamicBitSetUnmanaged {
+        if (styles.len == 0) {
+            var m = try l.matching(words);
+            defer m.deinit(l.gpa);
+            return m.clone(a);
+        }
+        var pool: std.DynamicBitSetUnmanaged = try .initEmpty(a, l.len());
+        for (styles) |st| {
+            var m = try l.matching(try std.fmt.allocPrint(a, "{s} \"{s}\"", .{ words, st }));
+            defer m.deinit(l.gpa);
+            pool.setUnion(m);
+        }
+        return pool;
+    }
+
+    /// JSON [row, …] for `ids`, rows as `journey`'s.
+    pub fn rowsJson(l: *Library, w: *Io.Writer, ids: []const u32) !void {
+        l.emb_lock.lockUncancelable(l.io);
+        defer l.emb_lock.unlock(l.io);
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        const t = l.tracks.slice();
+        const jc = try l.journeyCache(t, false);
+        try w.writeByte('[');
+        for (ids, 0..) |id, j| {
+            if (j > 0) try w.writeByte(',');
+            if (id < l.paths.items.len) try l.journeyRow(w, t, jc, id) else try w.writeAll("null");
+        }
+        try w.writeByte(']');
+    }
+
+    /// The styles the shown tracks have: their short names, folded and as
+    /// shown, once each.
+    pub fn styleWords(l: *Library, a: Allocator) ![]const [2][]const u8 {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        const t = l.tracks.slice();
+        const had = try a.alloc(bool, l.labels.items.len);
+        @memset(had, false);
+        for (0..l.paths.items.len) |i| {
+            const id: u32 = @intCast(i);
+            if (l.flagsOf(id) & (Flag.analysed | Flag.hidden) != Flag.analysed) continue;
+            for (t.items(.styles)[id], t.items(.scores)[id]) |st, k| {
+                if (st != no_style and k >= min_score and st < had.len) had[st] = true;
+            }
+        }
+        var out: std.ArrayList([2][]const u8) = .empty;
+        for (l.labels.items, had) |label, h| if (h) {
+            const shown = try a.dupe(u8, styleName(label));
+            var f: std.ArrayList(u8) = .empty;
+            try fold(a, &f, shown);
+            for (out.items) |x| {
+                if (std.mem.eql(u8, x[0], f.items)) break;
+            } else try out.append(a, .{ f.items, shown });
+        };
+        return out.items;
+    }
+
+    /// The shown tracks matching every word of `q` as the search box reads them.
+    fn matching(l: *Library, q: []const u8) !std.DynamicBitSetUnmanaged {
+        l.query_lock.lockUncancelable(l.io);
+        defer l.query_lock.unlock(l.io);
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        try l.orders();
+        try l.foldTags();
+        const t = l.tracks.slice();
+        try l.listTraits(t);
+        var arena: std.heap.ArenaAllocator = .init(l.gpa);
+        defer arena.deinit();
+        const words = try l.matchers(arena.allocator(), q);
+        var set: std.DynamicBitSetUnmanaged = try .initEmpty(l.gpa, l.paths.items.len);
+        for (0..l.paths.items.len) |i| {
+            const id: u32 = @intCast(i);
+            if (l.flagsOf(id) & Flag.hidden != 0) continue;
+            for (words) |*m| {
+                if (!m.matches(l, t, id)) break;
+            } else set.set(id);
+        }
+        return set;
+    }
+
+    /// The pool's track to start from: at a tempo many of them are near (so
+    /// the chain goes on), its energy low in the pool to lift or peak, high
+    /// to ease, else middling.
+    fn opener(l: *Library, pool: *const std.DynamicBitSetUnmanaged, go: Go) !?u32 {
+        const gpa = l.gpa;
+        l.emb_lock.lockUncancelable(l.io);
+        defer l.emb_lock.unlock(l.io);
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        const t = l.tracks.slice();
+        const jc = try l.journeyCache(t, false);
+        const Seed = struct { id: u32, bpm: f32, energy: f32, near: u32 = 0, rank: f32 = 0.5 };
+        var seeds: std.ArrayList(Seed) = .empty;
+        defer seeds.deinit(gpa);
+        var it = pool.iterator(.{});
+        while (it.next()) |i| {
+            const id: u32 = @intCast(i);
+            if (l.flagsOf(id) & Flag.analysed == 0) continue;
+            const b = tempoAt(t, id, 0);
+            if (b <= 0) continue;
+            try seeds.append(gpa, .{ .id = id, .bpm = l.shownBpm(b), .energy = jc.index.items[id] });
+        }
+        if (seeds.items.len == 0) return null;
+        const s = seeds.items;
+        std.mem.sort(Seed, s, {}, struct {
+            fn less(_: void, a: Seed, b: Seed) bool {
+                return a.bpm < b.bpm or (a.bpm == b.bpm and a.id < b.id);
+            }
+        }.less);
+        // How many within 4%, both ways.
+        var lo: usize = 0;
+        var hi: usize = 0;
+        var most: u32 = 1;
+        for (s) |*x| {
+            while (s[lo].bpm < x.bpm * 0.96) lo += 1;
+            while (hi < s.len and s[hi].bpm <= x.bpm * 1.04) hi += 1;
+            x.near = @intCast(hi - lo);
+            most = @max(most, x.near);
+        }
+        // Each one's energy as a share of the pool's below it.
+        var known: std.ArrayList(f32) = .empty;
+        defer known.deinit(gpa);
+        for (s) |x| if (!std.math.isNan(x.energy)) try known.append(gpa, x.energy);
+        std.sort.pdq(f32, known.items, {}, std.sort.asc(f32));
+        const nk: f32 = @floatFromInt(@max(known.items.len, 1));
+        for (s) |*x| if (!std.math.isNan(x.energy)) {
+            x.rank = @as(f32, @floatFromInt(std.sort.lowerBound(f32, known.items, x.energy, orderF32))) / nk;
+        };
+        const aim: f32 = switch (go) {
+            .lift, .peak => 0.15,
+            .ease => 0.85,
+            .hold, .@"switch" => 0.5,
+        };
+        var best: ?Seed = null;
+        var best_score: f32 = -std.math.inf(f32);
+        for (s) |x| {
+            const off = if (std.math.isNan(x.energy)) 0.5 else @abs(x.rank - aim);
+            const score = @as(f32, @floatFromInt(x.near)) / @as(f32, @floatFromInt(most)) - 2 * off;
+            if (score > best_score or (score == best_score and x.id < best.?.id)) {
+                best = x;
+                best_score = score;
+            }
+        }
+        return best.?.id;
     }
 
     /// The style labelled `label` ("Family---Style"), if a track has had it.
