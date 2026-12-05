@@ -116,8 +116,9 @@
     const w = JSON.parse(s);
     return Array.isArray(w) && w.length === COLS && w.every((x) => typeof x === 'number' && x > 0) ? w : null;
   }));
-  // Side: a narrow column, its own widths.
-  const W = $derived(ui.wide && ui.layout !== 'side' ? widths : null);
+  // Side: a narrow column with one hidden, as the rows make them.
+  const sizable = $derived(ui.wide && ui.layout !== 'side');
+  const W = $derived(sizable ? widths : null);
   let head = $state<HTMLTableRowElement>();
   function grab(e: PointerEvent, k: number) {
     e.preventDefault();
@@ -217,7 +218,7 @@
         <tr bind:this={head}>
           {#each [['i', '#', 'n'], ['name', 'Track', ''], ['bpm', 'BPM', ''], ['key', 'Key', ''], ['', 'Mood', 'md'], ['style', 'Styles', ''], ['', 'Load', '']] as [s, label, cls], k (k)}
             <th class={cls} class:sorted={s && LIB.sort === s} onclick={() => s && sortBy(s)}
-              >{label}{#if W}<span class="grip" role="button" tabindex="-1" aria-label="Column width" onpointerdown={(e) => grab(e, k)} onclick={(e) => e.stopPropagation()} ondblclick={unsize} onkeydown={() => {}}></span>{/if}</th
+              >{label}{#if sizable}<span class="grip" role="button" tabindex="-1" aria-label="Column width" onpointerdown={(e) => grab(e, k)} onclick={(e) => e.stopPropagation()} ondblclick={unsize} onkeydown={() => {}}></span>{/if}</th
             >
           {/each}
           {#if W}<th class="fill"></th>{/if}
