@@ -172,6 +172,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     }
 
     var engine: djinn.engine.Engine = .init(gpa, io);
+    for (&engine.decks) |*k| k.keylock.store(true, .monotonic);
     const out = output.Output.open(gpa, io, &engine, cfg) catch |err| blk: {
         const d = saved_device orelse return err;
         std.log.warn("{s}, picked in Settings, is not there: the default output", .{d});

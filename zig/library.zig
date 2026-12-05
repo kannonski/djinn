@@ -3083,14 +3083,14 @@ pub const Library = struct {
     fn aimOf(go: Go) Aim {
         return switch (go) {
             .hold => .{ .energy = 0.5, .off = 0, .de = 0 },
-            .lift => .{ .energy = 1.5, .off = 0.02, .de = 0.4 },
+            .lift => .{ .energy = 1.5, .off = 0.02, .de = 0.8 },
             .peak => .{ .energy = 2, .off = 0.02, .de = 0 },
-            .ease => .{ .energy = 1.5, .off = -0.02, .de = -0.4 },
+            .ease => .{ .energy = 1.5, .off = -0.02, .de = -0.8 },
             .@"switch" => .{ .energy = 0.3, .off = 0, .de = 0 },
         };
     }
 
-    /// Up to `n` tracks to go to from `ref` on `course`: within 8% of its
+    /// Up to `n` tracks to go to from `ref` on `course`: within 12% of its
     /// tempo (half and double time too), not in `not`, each scored on how
     /// it sounds, its tempo, energy, style, key, vocals and freshness, as
     /// much as the course makes each count, and each unlike the ones before
@@ -3178,7 +3178,7 @@ pub const Library = struct {
             if (course.style != no_style and !hasStyle(t.items(.styles)[id], t.items(.scores)[id], course.style)) continue;
             if (course.only) |o| if (id >= o.bit_length or !o.isSet(id)) continue;
             const off = bpmOff(tempoAt(t, id, 0), rbpm);
-            if (@abs(off) > 0.08) continue;
+            if (@abs(off) > 0.12) continue;
             const embedded = f & Flag.embedded != 0 and id < map_n;
             const sim: f32 = if (!embedded) 0 else if (near) |*nr| nr.of(l, id) orelse lk.of(l.embedding(id)) else lk.of(l.embedding(id));
             // The label's likeness, as the sound's till the best are scored again.
@@ -3246,7 +3246,7 @@ pub const Library = struct {
 
     /// `p`'s tracks into `out`, none of `not`, each the journey's pick from
     /// the one before among its part's tracks; a part's first, when none
-    /// of those is within 8% of the last, where its pool starts. A part
+    /// of those is within 12% of the last, where its pool starts. A part
     /// ends early when that happens inside it. `got`: one a part.
     pub fn plan(l: *Library, out: *std.ArrayList(u32), p: Plan, not: []const u32, got: []PartOut) !void {
         const gpa = l.gpa;
@@ -3759,55 +3759,51 @@ pub const Library = struct {
     const TrackSlice = std.MultiArrayList(Track).Slice;
 
     /// Each track's energy in standard deviations from the library's mean
-    /// (nan: unknown): the mean of its measures' z-scores, tempo among them
-    /// (folded into 80-160), as the DJ-mix study made it. The caller holds
+    /// (nan: unknown): its tempo's z-score (folded into 80-160) plus its
+    /// aggressiveness' (djinn-moods; none yet counts as the mean). Of the
+    /// measures djinn has, the two DJs keep steadiest from one track to the
+    /// next and raise most over a set (README, Journey). The caller holds
     /// `lock` shared.
     fn energyIndex(l: *Library, t: TrackSlice, index: []f32) void {
         const n = index.len;
         @memset(index, std.math.nan(f32));
-        var sum: [5]f64 = @splat(0);
-        var sq: [5]f64 = @splat(0);
+        var sum: f64 = 0;
+        var sq: f64 = 0;
         var count: f64 = 0;
         for (0..n) |i| {
-            const v = l.measures(t, @intCast(i)) orelse continue;
-            for (v, &sum, &sq) |x, *a, *b| {
-                a.* += x;
-                b.* += x * x;
-            }
+            const b = l.foldedBpm(t, @intCast(i)) orelse continue;
+            sum += b;
+            sq += b * b;
             count += 1;
         }
         if (count < 2) return;
-        var mu: [5]f64 = undefined;
-        var k: [5]f64 = undefined;
-        for (&mu, &k, sum, sq) |*m, *kk, a, b| {
-            m.* = a / count;
-            kk.* = 1 / @sqrt(@max(b / count - m.* * m.*, 1e-12));
-        }
+        const mu = sum / count;
+        const k = 1 / @sqrt(@max(sq / count - mu * mu, 1e-12));
+        const fz = l.feelNorm(t);
         var isum: f64 = 0;
         var isq: f64 = 0;
         for (0..n) |i| {
-            const v = l.measures(t, @intCast(i)) orelse continue;
-            var z: f64 = 0;
-            for (v, mu, k) |x, m, kk| z += (x - m) * kk;
-            z /= 5;
+            const id: u32 = @intCast(i);
+            const b = l.foldedBpm(t, id) orelse continue;
+            const z = (b - mu) * k + (fz.z(t, id, .aggressive) orelse 0);
             index[i] = @floatCast(z);
             isum += z;
             isq += z * z;
         }
         const im = isum / count;
         const isd: f32 = @floatCast(@sqrt(@max(isq / count - im * im, 1e-12)));
-        for (index) |*x| x.* = (x.* - @as(f32, @floatCast(im))) / isd;
+        for (index) |*x| if (!std.math.isNan(x.*)) {
+            x.* = (x.* - @as(f32, @floatCast(im))) / isd;
+        };
     }
 
-    fn measures(l: *Library, t: TrackSlice, id: u32) ?[5]f64 {
-        const f = l.flagsOf(id);
-        if (f & (Flag.analysed | Flag.energized | Flag.hidden) != Flag.analysed | Flag.energized) return null;
-        const e = t.items(.energy)[id];
+    fn foldedBpm(l: *Library, t: TrackSlice, id: u32) ?f64 {
+        if (l.flagsOf(id) & (Flag.analysed | Flag.hidden) != Flag.analysed) return null;
         var bpm: f64 = t.items(.bpm)[id];
-        if (e.flux <= 0 or bpm <= 0) return null;
+        if (bpm <= 0) return null;
         while (bpm >= 160) bpm /= 2;
         while (bpm < 80) bpm *= 2;
-        return .{ bpm, e.flux, e.kick, e.low, e.high };
+        return bpm;
     }
 
     /// Track `id`'s mood: the most of `mood_feels` a spread or more above the

@@ -90,6 +90,8 @@ Differences from the Rust engine:
   at -O3 against -O2: 69 dB). A key-locked deck costs about 51 ns a frame
   (the C++ with its own FFT: 116); `zig build bench`, with key lock on for
   most of it, mixes at 65 ns a frame instead of 39 (Rust: 47).
+  Both decks start with key lock on: at 0 % pitch its output is the
+  track's own (102 dB below it on tones and clicks).
 - Sync is new (`zig/sync.zig`; commands `sync` and `handover`). A synced
   deck follows the other one's beats, not a tempo: each 256-frame chunk it
   plays at the rate that puts it on the leader's beat at the chunk's end,
@@ -471,7 +473,7 @@ Clicking a pick goes on from it, the way so far as a trail beside them (click
 back along it); A/B or a drag loads one. The choices and the mode are
 remembered by the browser.
 
-Picks are within 8% of the tempo (half and double time too), never on a deck,
+Picks are within 12% of the tempo (half and double time too), never on a deck,
 in tonight's history or already on the trail. The tempo is where the mix
 happens: the track's end against each pick's start, the median tempo over 8
 beats of the last and first 64 of djinn-beats' beats (each put on the
@@ -490,20 +492,35 @@ to nothing there. With the label model's likeness of the two (below), the
 weights are sound 3.4, label 3.2, tempo −6 and style 1.3: the sound's weight
 shared, tempo and style counting half as much; a pick with no label yet
 counts its sound's likeness for it. Style as shared or not (+0.55, −0.65) found fewer. On top, the intent pushes the energy (in −1..1: kept
-within half a standard deviation for Hold, up or down by 0.4 for Lift and
-Ease, the library's top for Peak, never the other way), aims the tempo 2% up
-or down, costs 1 when it goes more than 2% the other way; Switch halves the
+within half a standard deviation for Hold, up or down by 0.8 for Lift and
+Ease, as the DJs' own lifts and drops go (median 0.85), the library's top for
+Peak, never the other way), aims the tempo 2% up or down, costs 1 when it goes more than 2% the other way; Switch halves the
 sound and turns the style round. A compatible key, vocals or freshness asked
 for add or take up to 1. Each next pick pays for how much it sounds like one
 already picked, so five takes of one record never fill a column. Another
 version of the same song (same artist, same title before brackets) sinks, and
 the same artist twice running a little.
 
-Energy is the DJ-mix study's index: the mean of the z-scores, over the
-library, of tempo (folded into 80-160), onset strength, kick drive (rises
-below 150 Hz) and the shares of power below 150 Hz and above 4 kHz, measured
-in the analysis' onset pass (`Analysis.energy`), loudness aside; shown 1-10 by
-tenths of the library. An ear check of it only partly agreed.
+Energy is a track's tempo (folded into 80-160) and its aggressiveness
+(djinn-moods), each as z-scores over the library, summed and standardized
+again; a track not mooded yet counts as averagely aggressive. Shown 1-10 by
+tenths of the library. Of the measures djinn has, these two are the ones the
+pilot's DJs keep steadiest from a track to the next (the median step 0.48 of
+a random next track's) and raise most over a set (Spearman with the place in
+the mix +0.17). The index before, the DJ-mix study's (tempo, onset strength,
+kick drive, power below 150 Hz and above 4 kHz from the onset pass), moved
+0.79 as much as a random step and +0.08 over a set, its kick and highs next
+to chance (0.90, 0.85): on the transitions where the DJs went up, Lift found
+their next track less often than Hold did (5.8% against 8.4% in the top 12).
+With this one, the picks go where DJs go: on the 464 lifts (up 0.5 or more
+on it) Lift finds 18.3% against Hold's 5.6%, on the 435 drops Ease 20.5%
+against 6.9%, on the 545 steady ones Hold 28.4%, on the 353 changes of style
+(cosine under 0.25) Switch 10.5% against 2.5%
+(`~/claude/tmp/journey/intents`).
+
+The 12%: 12.7% of the DJs' next tracks are more than 8% off (8.1% more than
+12%), and with key lock on such a jump keeps the key; the tempo's weight
+keeps 97% of Hold's picks within 8% all the same.
 
 Vocals, tone, danceability and moods come from djinn-moods' model (see
 below), which djinn-styles runs in the background on the audio it has
@@ -535,10 +552,10 @@ the real next track ranked among all 2,763 tracks of the mixes:
 | learned weights, the tracks within 8%, style shared or not (cross-validated by mix) | 5.7% | 10.7% | 199 |
 | learned weights, the tracks within 8%, style likeness (cross-validated by mix) | 6.4% | 12.4% | 168 |
 | the same and the label model's likeness (cross-validated by mix) | 7.5% | 13.8% | 133 |
-| `/api/journey`, Hold (11.6% without the label model) | 7.1% | 12.9% | |
-| `/api/journey`, Hold, key mix (8.2%) | 5.3% | 8.5% | |
-| `/api/journey`, Lift / Peak / Ease (7.2-8.2%) | 4.1-5.1% | 8.2-9.2% | |
-| `/api/journey`, Switch (2.0%) | 1.5% | 3.1% | |
+| `/api/journey`, Hold (11.6% without the label model, 12.9% with the old energy) | 7.0% | 13.5% | |
+| `/api/journey`, Hold, key mix (8.2%, 8.5%) | 6.0% | 9.0% | |
+| `/api/journey`, Lift / Peak / Ease (7.2-8.2%, 8.2-9.2%) | 4.6-5.6% | 8.4-9.3% | |
+| `/api/journey`, Switch (2.0%, 3.1%) | 1.7% | 3.8% | |
 
 These DJs (house and disco, 1988-2020) hardly mix in key: 26% of their next
 tracks are in a compatible key, against 21% by chance; 87% are within 8% of
