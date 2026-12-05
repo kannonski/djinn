@@ -428,9 +428,10 @@ off where they start (live bands speeding up, mostly); kept in the journal
 steady, 255 for none) and filled in at start for tracks beaten before. A row that drifts 1% or more shows both, start→end. Each is scored on what DJs
 weigh going from one track to the next, fitted on the real transitions below
 (a conditional logit over the tracks within 8%): how much it sounds like the
-track (7.5 × the sounds-like cosine), its tempo (−14 × how far off), its style
-(+0.55 shared, −0.65 another); the same energy and a compatible key weigh
-next to nothing there. On top, the intent pushes the energy (in −1..1: kept
+track (6.4 × the sounds-like cosine), its tempo (−14 × how far off), how alike
+their styles are (2.5 × the cosine of their best three styles' scores, 0.3
+for a track not styled yet); the same energy and a compatible key weigh next
+to nothing there. Style as shared or not (+0.55, −0.65) found fewer. On top, the intent pushes the energy (in −1..1: kept
 within half a standard deviation for Hold, up or down by 0.4 for Lift and
 Ease, the library's top for Peak, never the other way), aims the tempo 2% up
 or down, costs 1 when it goes more than 2% the other way; Switch halves the
@@ -473,11 +474,12 @@ the real next track ranked among all 2,763 tracks of the mixes:
 | tempo within 8% and a compatible key, closest tempo first (djay's Match) | 2.7% | 3.5% | 702 |
 | sound alone | 5.7% | 10.8% | 200 |
 | sound, tempo within 8%, compatible key first | 3.7% | 6.7% | 483 |
-| learned weights, the tracks within 8% (cross-validated by mix) | 5.6% | 11.1% | |
-| `/api/journey`, Hold | 5.6% | 10.2% | |
-| `/api/journey`, Hold, key mix | 3.9% | 7.2% | |
-| `/api/journey`, Lift / Peak / Ease | 3.9-4.0% | 6.4-7.5% | |
-| `/api/journey`, Switch | 0.9% | 2.0% | |
+| learned weights, the tracks within 8%, style shared or not (cross-validated by mix) | 5.7% | 10.7% | 199 |
+| learned weights, the tracks within 8%, style likeness (cross-validated by mix) | 6.4% | 12.4% | 168 |
+| `/api/journey`, Hold (10.2% with style shared or not) | 6.5% | 11.6% | |
+| `/api/journey`, Hold, key mix (7.2%) | 4.7% | 8.2% | |
+| `/api/journey`, Lift / Peak / Ease (6.4-7.5%) | 3.7-5.0% | 7.2-8.2% | |
+| `/api/journey`, Switch | 1.0% | 2.0% | |
 
 These DJs (house and disco, 1988-2020) hardly mix in key: 26% of their next
 tracks are in a compatible key, against 21% by chance; 87% are within 8% of

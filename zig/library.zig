@@ -2835,11 +2835,12 @@ pub const Library = struct {
     /// then style and tempo; the same energy and a compatible key next to
     /// nothing.
     const learned = struct {
-        const sound: f32 = 7.5;
+        const sound: f32 = 6.4;
         const tempo: f32 = -14;
-        const shared: f32 = 0.55;
-        const other: f32 = -0.65;
+        const style: f32 = 2.5;
     };
+    /// A track with no styles yet, as alike as two tracks in tempo usually are.
+    const unknown_style: f32 = 0.3;
     /// On top, how hard an intent pushes the energy, the tempo it aims at
     /// (a fraction off) and the energy (standard deviations from the
     /// track's).
@@ -3027,15 +3028,14 @@ pub const Library = struct {
                 if (aim.de != 0 and d * std.math.sign(aim.de) < 0.1) break :move -1;
                 break :move std.math.clamp(1 - @abs(d - aim.de) / 0.6, -1, 1);
             };
-            const shared = sharesStyle(t, ref, id);
-            const other = otherStyle(t, ref, id);
+            const style = styleCos(t, ref, id);
             var sum = learned.tempo * @abs(off - aim.off) + aim.energy * energy;
             // Nor the tempo much the other way.
             if (aim.off * off < 0 and @abs(off) > 0.02) sum -= 1;
             if (course.go == .@"switch") {
-                sum += 0.5 * learned.sound * sim + @as(f32, if (other) 0.8 else if (shared) -0.8 else 0);
+                sum += 0.5 * learned.sound * sim + 0.8 - 1.6 * style;
             } else {
-                sum += learned.sound * sim + @as(f32, if (shared) learned.shared else if (other) learned.other else 0);
+                sum += learned.sound * sim + learned.style * style;
             }
             if (course.key == .mix) sum += @as(f32, if (keysMix(t.items(.key)[id], t.items(.key)[ref])) 1 else -1);
             const voice = t.items(.feels)[id][@intFromEnum(Feel.voice)];
@@ -3224,24 +3224,30 @@ pub const Library = struct {
         return x.len > 0 and std.ascii.eqlIgnoreCase(x, tag(t, b, k));
     }
 
-    /// Both styled, and the first style of one among the other's.
-    fn sharesStyle(t: TrackSlice, a: u32, b: u32) bool {
+    /// How alike two tracks' styles are, 0-1: the cosine of their best
+    /// three's scores.
+    fn styleCos(t: TrackSlice, a: u32, b: u32) f32 {
         const sa = t.items(.styles)[a];
         const ka = t.items(.scores)[a];
         const sb = t.items(.styles)[b];
         const kb = t.items(.scores)[b];
-        if (sa[0] == no_style or sb[0] == no_style or ka[0] < min_score or kb[0] < min_score) return false;
-        return hasStyle(sa, ka, sb[0]) or hasStyle(sb, kb, sa[0]);
-    }
-
-    /// Neither's first style among the other's.
-    fn otherStyle(t: TrackSlice, a: u32, b: u32) bool {
-        const sa = t.items(.styles)[a];
-        const ka = t.items(.scores)[a];
-        const sb = t.items(.styles)[b];
-        const kb = t.items(.scores)[b];
-        if (sa[0] == no_style or sb[0] == no_style or ka[0] < min_score or kb[0] < min_score) return false;
-        return !hasStyle(sa, ka, sb[0]) and !hasStyle(sb, kb, sa[0]);
+        if (sa[0] == no_style or sb[0] == no_style) return unknown_style;
+        var dot: f32 = 0;
+        var na: f32 = 0;
+        var nb: f32 = 0;
+        for (sa, ka) |x, p| if (x != no_style) {
+            const fp: f32 = @floatFromInt(p);
+            na += fp * fp;
+            for (sb, kb) |y, q| if (y == x) {
+                dot += fp * @as(f32, @floatFromInt(q));
+            };
+        };
+        for (sb, kb) |y, q| if (y != no_style) {
+            const fq: f32 = @floatFromInt(q);
+            nb += fq * fq;
+        };
+        if (na == 0 or nb == 0) return unknown_style;
+        return dot / @sqrt(na * nb);
     }
 
     fn hasStyle(s: [3]u16, k: [3]u8, x: u16) bool {
@@ -3810,6 +3816,22 @@ test "the walk finds tracks, the journal keeps them, a new walk sees what went" 
         try l.query("", .i, false);
         try expectView(l, &.{"Été"});
     }
+}
+
+test "style likeness: the cosine of the best three's scores" {
+    var t = try TestLib.init(&.{ "music/a.mp3", "music/b.mp3", "music/c.mp3", "music/d.mp3" });
+    defer t.deinit();
+    const l = try t.open();
+    defer l.deinit();
+    try l.scan();
+    l.setStyles(0, "Electronic---Deep House:0.6;Electronic---Techno:0.3", false);
+    l.setStyles(1, "Electronic---Techno:0.5;Electronic---Deep House:0.1", false);
+    l.setStyles(3, "Rock---Punk:0.8", false);
+    const ts = l.tracks.slice();
+    try std.testing.expectApproxEqAbs(@as(f32, 1), Library.styleCos(ts, 0, 0), 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.614), Library.styleCos(ts, 0, 1), 1e-3);
+    try std.testing.expectEqual(@as(f32, 0), Library.styleCos(ts, 0, 3));
+    try std.testing.expectEqual(Library.unknown_style, Library.styleCos(ts, 0, 2));
 }
 
 test "views: words, keys and styles filter, columns sort, the knobs walk them" {
