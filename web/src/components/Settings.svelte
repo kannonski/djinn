@@ -131,6 +131,7 @@
     ['play', 'Play · Cue', 'hold Cue, press Play: it plays on'],
     ['tempo', 'Tempo', 'its button: ±8, 16, 50 %'],
     ['pads', 'Pads', 'hot cues 1–8 · Shift clears'],
+    ['pads', 'STEMS mode', 'vocals, melody, bass, drums · acapella, inst, beat, all'],
     ['browse', 'Browse · Load', 'the library · onto the deck'],
     ['sync', 'Sync', 'to the other deck'],
     ['loop', 'Loop · ½ · ×2', '4 beats, halved, doubled'],

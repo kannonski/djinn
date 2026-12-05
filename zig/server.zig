@@ -104,6 +104,8 @@ pub const Server = struct {
     asked: [2]std.atomic.Value(u64) = @splat(.init(0)),
     /// The load (`asked`) that makes each deck a double of the other, 0 for none.
     doubles: [2]std.atomic.Value(u64) = @splat(.init(0)),
+    /// Each deck's pads play its stems, not its cues (the page's and the Rane's).
+    stem_pads: [2]std.atomic.Value(bool) = @splat(.init(false)),
     /// Changes whenever a deck's track or its analysis does: the page then
     /// asks for its waveform.
     tracks_shown: [2]std.atomic.Value(u32) = @splat(.init(0)),
@@ -388,7 +390,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, stem_pads, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -399,6 +401,7 @@ pub const Server = struct {
         fx: ?djinn.fx.Kind = null,
         beats: ?f32 = null,
         stem: ?djinn.engine.Stem = null,
+        preset: ?djinn.engine.StemPreset = null,
         kind: ?djinn.plan.Kind = null,
         /// Beats of a deck's grid.
         at: ?f64 = null,
@@ -472,6 +475,8 @@ pub const Server = struct {
             // value: -1 (low-pass closed) to 1 (high-pass open), 0 off
             .filter => deck.setFilter(c.value orelse return error.MissingValue),
             .stem => deck.setStem(c.stem orelse return error.MissingStem, c.value orelse return error.MissingValue),
+            .stem_preset => deck.toggleStemPreset(c.preset orelse return error.MissingValue),
+            .stem_pads => s.stem_pads[d].store(c.on orelse return error.MissingValue, .monotonic),
             // fx: which; any of on, value (amount, 0 to 1) and beats
             .fx => {
                 if (c.on == null and c.value == null and c.beats == null) return error.MissingValue;
@@ -936,6 +941,7 @@ pub const Server = struct {
         /// Changes when the sections do: the page asks for them again.
         sections_gen: u32,
         stem_levels: struct { drums: f32, bass: f32, vocals: f32, other: f32 },
+        stem_pads: bool,
         loaded: bool,
         /// Changes with the track or its analysis.
         track: u32,
@@ -1002,6 +1008,7 @@ pub const Server = struct {
                 .sections = if (t) |x| if (s.sections != null and s.secs[d].id == x.id) @tagName(s.secs[d].state) else "none" else "none",
                 .sections_gen = s.secs_gen[d],
                 .stem_levels = .{ .drums = k.stems[0].load(.monotonic), .bass = k.stems[1].load(.monotonic), .vocals = k.stems[2].load(.monotonic), .other = k.stems[3].load(.monotonic) },
+                .stem_pads = s.stem_pads[d].load(.monotonic),
                 .loaded = t != null,
                 .track = s.tracks_shown[d].load(.monotonic),
                 .name = if (t) |x| x.name else "",

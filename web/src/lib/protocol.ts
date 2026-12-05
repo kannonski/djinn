@@ -7,6 +7,7 @@ export const other = (d: DeckId): DeckId => (d === 'a' ? 'b' : 'a');
 
 export type Fx = { on: boolean; amount: number; beats: number };
 export type StemName = 'drums' | 'bass' | 'other' | 'vocals';
+export type StemPreset = 'all' | 'acapella' | 'instrumental' | 'beat';
 export type Progress = 'none' | 'waiting' | 'splitting' | 'ready' | string;
 
 export interface DeckState {
@@ -24,6 +25,8 @@ export interface DeckState {
   /** Changes when the sections do. */
   sections_gen: number;
   stem_levels: Record<StemName, number>;
+  /** Its pads play its stems, not its cues (here and on the Rane). */
+  stem_pads: boolean;
   loaded: boolean;
   /** The engine's number for the track on the deck: changes with each load and once analysed. */
   track: number;
@@ -109,6 +112,10 @@ export type Command =
   | { type: 'bar_one'; deck: DeckId; at: number; on?: false }
   | { type: 'jump'; deck: DeckId; at?: number; now?: boolean }
   | { type: 'hotcue'; deck: DeckId; value: number }
+  | { type: 'stem'; deck: DeckId; stem: StemName; value: number }
+  /** A second press of the same preset gives all the stems back. */
+  | { type: 'stem_preset'; deck: DeckId; preset: StemPreset }
+  | { type: 'stem_pads'; deck: DeckId; on: boolean }
   /** The DJ's sections, kept with the track; no list goes back to the analysis'. */
   | { type: 'sections'; deck: DeckId; track: number; list?: { start: number; label: string }[] }
   | { type: 'bpm_range'; range: [number, number] }

@@ -273,6 +273,16 @@ button.play.on svg { fill: var(--on-acc); }
 .prow { display: flex; gap: .4rem; margin-top: auto; }
 .spads { display: flex; gap: .4rem; min-width: 0; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x mandatory; }
 .spads:empty { display: none; }
+.pmode { display: flex; flex-direction: column; gap: .3rem; flex: none; }
+.pmode .pbtn { flex: 1; min-height: 0; width: 48px; padding: 0; border-radius: 9px; font-size: .58rem; font-weight: 800; letter-spacing: .06em; color: var(--dim); }
+.pmode .pbtn.on { background: var(--acc); border-color: var(--acc); color: var(--on-acc); }
+.stp svg { width: 20px; height: 20px; stroke: var(--c); }
+.stp.live { border-color: color-mix(in srgb, var(--c) 70%, transparent); background: color-mix(in srgb, var(--c) 16%, var(--raised)); }
+.stp.off svg { stroke: #5a5d66; }
+.stp.off i { color: #5a5d66; text-decoration: line-through; }
+.stp.pre b { font-size: .74rem; }
+.stp.pre.on { background: var(--acc); border-color: var(--acc); color: var(--on-acc); }
+.stp.pre.on .pn { background: var(--on-acc); color: var(--acc); }
 .spads::-webkit-scrollbar, .pchips::-webkit-scrollbar { display: none; }
 .sp { flex: none; scroll-snap-align: start; width: 62px; min-height: 56px; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: .8rem; font-weight: 750; font-variant-numeric: tabular-nums; }
 .sp canvas, .pc canvas { width: 44px; height: 16px; display: block; pointer-events: none; }

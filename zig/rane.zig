@@ -51,6 +51,33 @@ fn sectionColour(label: ?[]const u8) u8 {
 /// The motor's speed command per unit of rate (measured: 8192 ± 2048 is ±0.2).
 const speed_units = 10000.0;
 
+/// The first note of each page of pads; the Rane picks the page with its pad
+/// mode buttons (Serato lights all of them).
+const pad_pages = [_]u8{ 20, 28, 80, 90, 100 };
+/// Pad mode buttons, on the pads' channel.
+const mode_hot_cue = 0;
+const mode_stems = 12;
+/// Stems mode, pads 1-4 and their colours (as the page draws them, COL).
+const pad_stems = [4]djinn.engine.Stem{ .vocals, .other, .bass, .drums };
+const stem_colours = [4]u8{ 0x36, 0x0E, 0x17, 0x3D };
+/// Pads 5-8.
+const pad_presets = [4]djinn.engine.StemPreset{ .acapella, .instrumental, .beat, .all };
+const dim = 0x40;
+
+/// Pad `n` of any page.
+fn padSlot(n: u8) ?u3 {
+    for (pad_pages) |base| if (n >= base and n < base + 8) return @intCast(n - base);
+    return null;
+}
+
+fn stemPadColour(k: *const djinn.engine.Deck, slot: u3, preset: ?djinn.engine.StemPreset) u8 {
+    if (slot < 4) {
+        const on = k.stems[@intFromEnum(pad_stems[slot])].load(.monotonic) > 0.5;
+        return stem_colours[slot] | @as(u8, if (on) 0 else dim);
+    }
+    return if (preset == pad_presets[slot - 4]) 0x3F else dim | 0x3F;
+}
+
 pub const Rane = struct {
     gpa: Allocator,
     io: Io,
@@ -88,7 +115,6 @@ pub const Rane = struct {
     /// CFX lit: the filter knob filters the deck.
     cfx: [2]bool = .{ false, false },
     filter_knob: [2]u7 = .{ 64, 64 },
-    stems: [2]StemMode = .{ .all, .all },
     motor: [2]?bool = .{ null, null },
     speed: [2]?u14 = .{ null, null },
     /// Last value sent to each channel's notes, -1 for none.
@@ -192,8 +218,8 @@ pub const Rane = struct {
                         log.info("deck {c}: tempo range ±{d}%", .{ deckName(d), ranges[r.range[d]] * 100 });
                         r.tempoFader(d);
                     },
-                    71 => if (down) r.setStems(d, if (r.stems[d] == .acapella) .all else .acapella),
-                    73 => if (down) r.setStems(d, if (r.stems[d] == .instrumental) .all else .instrumental),
+                    71 => if (down) e.decks[d].toggleStemPreset(.acapella),
+                    73 => if (down) e.decks[d].toggleStemPreset(.instrumental),
                     82 => if (down) {
                         r.cfx[d] = !r.cfx[d];
                         r.filter(d);
@@ -214,8 +240,12 @@ pub const Rane = struct {
             },
             4, 5 => {
                 const d: u1 = @intCast(ch - 4);
-                if (down) switch (m[1]) {
-                    20...27 => if (r.loaded(d)) r.pad(d, @intCast(m[1] - 20)),
+                if (down) if (padSlot(m[1])) |slot| {
+                    if (r.server.stem_pads[d].load(.monotonic)) r.stemPad(d, slot) else if (r.loaded(d)) r.pad(d, slot);
+                } else switch (m[1]) {
+                    mode_stems => r.server.stem_pads[d].store(!r.server.stem_pads[d].load(.monotonic), .monotonic),
+                    // HOT CUE, and the modes djinn has not: the pads cue.
+                    mode_hot_cue, 7, 11, 13 => r.server.stem_pads[d].store(false, .monotonic),
                     63 => e.loop(d, r.loop_beats[d]),
                     52 => r.resizeLoop(d, 0.5),
                     53 => r.resizeLoop(d, 2),
@@ -229,6 +259,12 @@ pub const Rane = struct {
             },
             else => {},
         }
+    }
+
+    /// Stems mode: pads 1-4 turn a stem off or back on, 5-8 set a preset.
+    fn stemPad(r: *Rane, d: u1, slot: u3) void {
+        const k = &r.engine.decks[d];
+        if (slot < 4) k.toggleStem(pad_stems[slot]) else k.toggleStemPreset(pad_presets[slot - 4]);
     }
 
     /// A hot cue pad: the DJ's own cue there, else the section of that
@@ -291,16 +327,6 @@ pub const Rane = struct {
             r.caught[i] = false;
         };
         e.setSync(d, on);
-    }
-
-    fn setStems(r: *Rane, d: u1, s: StemMode) void {
-        r.stems[d] = s;
-        const k = &r.engine.decks[d];
-        const music: f32 = if (s == .acapella) 0 else 1;
-        k.setStem(.drums, music);
-        k.setStem(.bass, music);
-        k.setStem(.other, music);
-        k.setStem(.vocals, if (s == .instrumental) 0 else 1);
     }
 
     fn resizeLoop(r: *Rane, d: u1, by: f32) void {
@@ -394,11 +420,20 @@ pub const Rane = struct {
             r.led(d, 11, if (r.bent[d] > 0) 127 else 1);
             r.led(d, 12, if (r.bent[d] < 0) 127 else 1);
             r.led(d, 43, 1);
-            r.led(d, 71, if (r.stems[d] == .acapella) 127 else 1);
-            r.led(d, 73, if (r.stems[d] == .instrumental) 127 else 1);
+            const preset = k.stemPreset();
+            r.led(d, 71, if (preset == .acapella) 127 else 1);
+            r.led(d, 73, if (preset == .instrumental) 127 else 1);
             r.led(d, 82, if (r.cfx[d]) 127 else 1);
-            for (hot, 0..) |h, slot| r.led(4 + @as(u8, d), 20 + @as(u8, @intCast(slot)), if (h) cue_colours[slot] else if (slot < n_pads) sectionColour(pads[slot].label) else 0);
-            r.led(4 + @as(u8, d), 63, if (looping) 127 else 1);
+            const pc: u8 = 4 + @as(u8, d);
+            const stem_pads = r.server.stem_pads[d].load(.monotonic);
+            r.led(pc, mode_hot_cue, if (stem_pads) 1 else 127);
+            r.led(pc, mode_stems, if (stem_pads) 127 else 1);
+            for (0..8) |slot| {
+                const v: u8 = if (stem_pads) stemPadColour(k, @intCast(slot), preset) else if (hot[slot]) cue_colours[slot] else if (slot < n_pads) sectionColour(pads[slot].label) else 0;
+                // On every page: which one the Rane shows is its own.
+                for (pad_pages) |base| r.led(pc, base + @as(u8, @intCast(slot)), v);
+            }
+            r.led(pc, 63, if (looping) 127 else 1);
         }
         r.flush();
         r.showBpm(bpm);
@@ -574,8 +609,6 @@ pub const Watcher = struct {
 };
 
 extern "c" fn atexit(f: *const fn () callconv(.c) void) c_int;
-
-const StemMode = enum { all, acapella, instrumental };
 
 /// Short messages sent together.
 const Batch = struct {

@@ -6,6 +6,7 @@
   import { ctx2d, DOUBT, drawIdle, layers, offscreen, paint, shownMode } from '../lib/wave';
   import { painter, tick, ui } from '../lib/ui.svelte';
   import Pads from './Pads.svelte';
+  import StemPads from './StemPads.svelte';
   import { openInfo } from '../lib/info.svelte';
 
   let { d }: { d: DeckId } = $props();
@@ -162,7 +163,13 @@
             <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" /></svg>
           {/if}
         </button>
-        <Pads {d} />
+        {#if k?.loaded && k.stems !== 'unavailable'}
+          <div class="pmode" role="group" aria-label="Pads">
+            <button class="pbtn" class:on={!k.stem_pads} aria-pressed={!k.stem_pads} onclick={() => send({ type: 'stem_pads', deck: d, on: false })}>CUES</button>
+            <button class="pbtn" class:on={k.stem_pads} aria-pressed={k.stem_pads} onclick={() => send({ type: 'stem_pads', deck: d, on: true })}>STEMS</button>
+          </div>
+        {/if}
+        {#if k?.loaded && k.stem_pads}<StemPads {d} />{:else}<Pads {d} />{/if}
       </div>
     </div>
   </div>

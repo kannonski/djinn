@@ -305,6 +305,14 @@ pub fn resampleStem(gpa: Allocator, io: std.Io, x: Pcm16, from: u32, to: u32, le
 }
 
 pub const Stem = enum { drums, bass, vocals, other };
+pub const StemPreset = enum { all, acapella, instrumental, beat };
+/// Each preset's levels, in `Stem` order.
+const stem_presets: std.enums.EnumArray(StemPreset, [4]f32) = .init(.{
+    .all = .{ 1, 1, 1, 1 },
+    .acapella = .{ 0, 0, 1, 0 },
+    .instrumental = .{ 1, 1, 0, 1 },
+    .beat = .{ 1, 1, 0, 0 },
+});
 
 pub const hot_cues = 8;
 pub const bar_ones = 8;
@@ -401,6 +409,25 @@ pub const Deck = struct {
     }
     pub fn setStem(d: *Deck, stem: Stem, v: f32) void {
         d.stems[@intFromEnum(stem)].store(bounded(v, 0, 1), .monotonic);
+    }
+    pub fn toggleStem(d: *Deck, stem: Stem) void {
+        d.setStem(stem, if (d.stems[@intFromEnum(stem)].load(.monotonic) > 0.5) 0 else 1);
+    }
+    /// The preset the stems' levels make, if one.
+    pub fn stemPreset(d: *const Deck) ?StemPreset {
+        for (std.enums.values(StemPreset)) |p| {
+            const want = stem_presets.get(p);
+            const same = for (0..4) |i| {
+                if ((d.stems[i].load(.monotonic) > 0.5) != (want[i] > 0.5)) break false;
+            } else true;
+            if (same) return p;
+        }
+        return null;
+    }
+    /// `p`, or all the stems back when it is already so.
+    pub fn toggleStemPreset(d: *Deck, p: StemPreset) void {
+        const to = stem_presets.get(if (d.stemPreset() == p) .all else p);
+        for (0..4) |i| d.stems[i].store(to[i], .monotonic);
     }
     /// Leaves what is null as it is.
     pub fn setFx(d: *Deck, kind: effects.Kind, on: ?bool, amount: ?f32, beats: ?f32) void {
@@ -3531,4 +3558,22 @@ test "a stem swap without stems blends" {
     renderTo(&e, proc, 0, 9);
     try std.testing.expectEqual(@as(f32, 0), e.decks[1].eq[eq_low].load(.monotonic));
     try std.testing.expectEqual(@as(f32, 1), e.decks[1].stems[@intFromEnum(Stem.vocals)].load(.monotonic));
+}
+
+test "stem presets: a press sets one, a second gives all the stems back; a stem toggles alone" {
+    var k: Deck = .{};
+    try std.testing.expectEqual(StemPreset.all, k.stemPreset().?);
+    k.toggleStemPreset(.instrumental);
+    try std.testing.expectEqual(@as(f32, 0), k.stems[@intFromEnum(Stem.vocals)].load(.monotonic));
+    try std.testing.expectEqual(StemPreset.instrumental, k.stemPreset().?);
+    k.toggleStemPreset(.instrumental);
+    try std.testing.expectEqual(StemPreset.all, k.stemPreset().?);
+    k.toggleStem(.drums);
+    try std.testing.expect(k.stemPreset() == null);
+    k.toggleStemPreset(.acapella);
+    try std.testing.expectEqual(StemPreset.acapella, k.stemPreset().?);
+    k.toggleStem(.drums);
+    k.toggleStem(.bass);
+    k.toggleStem(.vocals);
+    try std.testing.expectEqual(StemPreset.beat, k.stemPreset().?);
 }

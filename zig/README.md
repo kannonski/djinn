@@ -372,7 +372,11 @@ as far into the bar); on a stopped deck it moves the cue. A mouse fires on
 press, a finger on lifting, as the row scrolls on a phone. On a 121 BPM
 track a pad was heard 28-502 ms after the press when it waited for the next
 beat, 10-47 ms at once. The first eight are numbered as the Rane's pads; one
-holding the DJ's own hot cue shows "cue" and plays it (`hotcue`).
+holding the DJ's own hot cue shows "cue" and plays it (`hotcue`). CUES ·
+STEMS beside play turns the pads into the deck's stems, shared with the
+Rane's STEMS mode (`stem_pads`): 1-4 turn a stem off or back on (`stem`),
+5-8 set acapella, instrumental, beat or all (`stem_preset`; a second press,
+all back).
 Right-click or a long press edits the sections: a name (club or song
 labels; the one lit again unnames it), merge with the one before or after,
 split at the playhead, or back to the analysis. The edits (`sections` with
@@ -604,7 +608,14 @@ driver: the controller is class compliant (USB audio, 14 in and 10 out at
   goes to that section at once (the page's pads, numbered the same), lit in
   the section's colour; SHIFT sets a cue there instead, or clears one. An
   auto loop (4 beats to start, halved or doubled by the loop buttons),
-  acapella and instrumental stems.
+  acapella and instrumental stems (lit while the stems are so; a second
+  press gives them all back).
+- STEMS (pad mode) turns the pads into the deck's stems, as the page's
+  STEMS does: 1-4 vocals, melody, bass, drums, each off or back on (dim when
+  off), 5-8 acapella, instrumental, beat (drums and bass), all. HOT CUE, or
+  any pad mode djinn has not, goes back to cues. The Rane sends its pads on
+  the page its pad mode picks (20, 28, 80, 90, 100 and on): all are read,
+  all are lit, as Serato does.
 - Each deck's browse knob moves the library's cursor through the rows the
   page shows, or through the journey's picks while the page shows those;
   pushing it loads that track onto its deck. Pushed twice within 400 ms, the
