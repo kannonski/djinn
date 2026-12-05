@@ -3,6 +3,7 @@
 const std = @import("std");
 const bundle_ffmpeg = @import("zig/bundle/ffmpeg.zig");
 const bundle_mlx = @import("zig/bundle/mlx.zig");
+const version = @import("build.zig.zon").version;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -201,8 +202,50 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
     mod.addAssemblyFile(wf.add("weights.S", asm_src.written()));
     mod.addImport("weights", b.createModule(.{ .root_source_file = wf.add("weights.zig", zig_src.written()), .target = target, .optimize = .ReleaseFast }));
 
+    mod.linkFramework("AppKit", .{});
+    mod.linkSystemLibrary("objc", .{});
+
     const exe = b.addExecutable(.{ .name = "djinn", .root_module = mod });
     step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "bundle" } } }).step);
+    addApp(b, exe);
+}
+
+/// zig-out/djinn.app: the one binary as a Mac app (zig/app.zig), signed ad
+/// hoc unless -Dsign names an identity of the keychain's.
+fn addApp(b: *std.Build, exe: *std.Build.Step.Compile) void {
+    const step = b.step("app", "Build djinn.app, the one binary as a Mac app");
+    const sign = b.option([]const u8, "sign", "codesign identity for djinn.app (default: ad hoc)") orelse "-";
+    const contents = "djinn.app/Contents";
+    const plist = b.addWriteFiles().add("Info.plist", b.fmt(
+        \\<?xml version="1.0" encoding="UTF-8"?>
+        \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        \\<plist version="1.0">
+        \\<dict>
+        \\  <key>CFBundleName</key><string>djinn</string>
+        \\  <key>CFBundleIdentifier</key><string>com.kannonski.djinn</string>
+        \\  <key>CFBundleExecutable</key><string>djinn</string>
+        \\  <key>CFBundleIconFile</key><string>djinn</string>
+        \\  <key>CFBundlePackageType</key><string>APPL</string>
+        \\  <key>CFBundleShortVersionString</key><string>{s}</string>
+        \\  <key>CFBundleVersion</key><string>{s}</string>
+        \\  <key>LSMinimumSystemVersion</key><string>13.0</string>
+        \\  <key>LSUIElement</key><true/>
+        \\  <key>NSHighResolutionCapable</key><true/>
+        \\  <key>NSLocalNetworkUsageDescription</key><string>Phones on the network play djinn.</string>
+        \\</dict>
+        \\</plist>
+        \\
+    , .{ version, version }));
+    const parts = [_]*std.Build.Step{
+        &b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = contents ++ "/MacOS" } } }).step,
+        &b.addInstallFile(plist, contents ++ "/Info.plist").step,
+        &b.addInstallFile(b.path("zig/app/djinn.icns"), contents ++ "/Resources/djinn.icns").step,
+    };
+    const codesign = b.addSystemCommand(&.{ "codesign", "--force", "--sign", sign });
+    codesign.addDirectoryArg(.{ .relative = .{ .base = .install_prefix, .sub_path = "djinn.app" } });
+    codesign.has_side_effects = true;
+    for (parts) |p| codesign.step.dependOn(p);
+    step.dependOn(&codesign.step);
 }
 
 /// The tools' weights zig build bundle builds in, named as the tools look

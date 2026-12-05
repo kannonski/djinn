@@ -41,7 +41,9 @@ const usage =
     \\The library is the folder picked in Settings (kept in
     \\~/.config/djinn/libraries), ~/Music until one is. What djinn learns of its
     \\tracks is kept in its .djinn folder and goes where the folder goes. While
-    \\no deck plays, each track's beats and sections are found ahead.
+    \\no deck plays, each track's beats and sections are found ahead (those
+    \\stopped in Settings are kept in ~/.config/djinn/analysis), and the stems
+    \\of the gigs and crates asked for are kept in .djinn/stems.
     \\
 ;
 
@@ -185,10 +187,11 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     const info = out.info;
     std.log.info("output: {s} ({s}), {d} Hz, {d}ch, period {d} × {d}", .{ info.name, info.backend, info.sample_rate, info.channels, info.period_frames, info.periods });
 
-    const stems: ?Server.StemsConfig = if (stems_path) |p| .{ .path = p, .tool = try tool(init, bundled, "stems") } else null;
+    const kept_stems: ?[]const u8 = if (kept) |k| try std.fs.path.join(arena, &.{ k, "stems" }) else null;
+    const stems: ?Server.StemsConfig = if (stems_path) |p| .{ .path = p, .tool = try tool(init, bundled, "stems"), .kept = kept_stems } else null;
     const beats: ?Server.BeatsConfig = if (beats_path) |p| .{ .path = p, .tool = try tool(init, bundled, "beats") } else null;
 
-    const sections: ?Server.SectionsConfig = if (kept) |k| if (stems_path) |p| .{ .path = try std.fs.path.join(arena, &.{ k, "sections" }), .stems_path = p, .tool = try tool(init, bundled, "sections") } else null else null;
+    const sections: ?Server.SectionsConfig = if (kept) |k| if (stems_path) |p| .{ .path = try std.fs.path.join(arena, &.{ k, "sections" }), .stems_path = p, .kept_stems = kept_stems, .tool = try tool(init, bundled, "sections") } else null else null;
 
     var server = try Server.init(gpa, io, &engine, out, marks_path, stems, beats, sections);
     defer server.deinit();
@@ -213,6 +216,10 @@ fn play(init: std.process.Init, bundled: bool) !bool {
             controller.library = l;
             server.library = l;
             l.busy = .{ .ctx = &engine, .f = decksPlaying };
+            if (config_dir) |d| if (config.read(arena, io, d, "analysis") catch null) |off| {
+                var it = std.mem.tokenizeScalar(u8, off, ' ');
+                while (it.next()) |x| if (std.meta.stringToEnum(Library.Pass, x)) |pass| l.setStopped(pass, true);
+            };
             l.unused = .{ .ctx = &engine, .f = decksEmpty };
             lists = Lists.open(gpa, io, l, cache) catch |err| blk: {
                 std.log.warn("no gigs or crates: {t}", .{err});
@@ -225,6 +232,8 @@ fn play(init: std.process.Init, bundled: bool) !bool {
                 .beats = if (beats) |b| .{ .tool = b.tool, .dir = b.path } else null,
                 .sections = if (sections) |c| .{ .tool = c.tool, .dir = c.path } else null,
                 .stems = if (keep_stems) stems_path else null,
+                .kept_stems = if (stems != null) kept_stems else null,
+                .cached_stems = stems_path,
             });
         }
     };

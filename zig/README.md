@@ -11,6 +11,18 @@ zig build run -- --device NAME   # host: open the address it logs on the phone
 zig build -Dtarget=aarch64-linux-gnu   # same for a Raspberry Pi 4 (64-bit OS)
 ```
 
+`zig build bundle` makes `zig-out/bundle/djinn`, the host with its tools,
+their weights, MLX and FFmpeg in one binary (M1 baseline, about 530 MB);
+`zig build app` puts it in `zig-out/djinn.app` (`-Dsign=IDENTITY` signs it
+with a keychain identity, ad hoc otherwise). Opened from the Finder it
+serves on 8080 without a Terminal, logs to `~/Library/Logs/djinn/djinn.log`,
+opens the browser on itself, and keeps ♪ in the menu bar (Open djinn, Quit
+djinn); opened again, it opens the browser; if a djinn already serves on
+8080, it only opens the browser. Install with
+`ditto zig-out/djinn.app /Applications/djinn.app`, and to another Mac with
+`rsync -a zig-out/djinn.app other.local:/Applications/` (one sent by
+AirDrop needs Privacy & Security, Open Anyway, once: it is not notarized).
+
 `djinn-play --list-devices`, then `djinn-play [--device NAME] [--period
 FRAMES] [--exclusive] track.flac`. It prints the callback's render load, the
 longest gap between callbacks, gaps longer than the device buffer, and on
@@ -276,6 +288,14 @@ with × twice. Clicking one lists its tracks, numbered in its order, with the
 same filters and sorts; dragging a row onto one adds it, × on a row takes it
 out. A mouse drags at once; a finger holds still a third of a second first.
 They are kept by path in the library's `.djinn/lists.tsv`, rewritten on each change.
+A right click on a gig or crate, "Separate stems", keeps its tracks' stems
+ready, those added later too, until "Stop separating stems": one
+djinn-sections at full quality (its sections found from them too, while no
+deck plays, the sections ahead waiting meanwhile), or a copy of those the
+decks split already, into the library's `.djinn/stems`, which the decks look
+in first and never empty, so they go with the folder to another Mac. The
+row shows how many are done, then the stems sign in green. 4 to 7 s and
+100 to 200 MB a track (M5 Pro).
 
 The folder is picked in Settings, Library: the one open, the ones opened
 before with their tracks then, `~/Music`, "not connected" for a disk that
@@ -289,6 +309,13 @@ kept by each browser. Picking another is refused
 while a deck plays; djinn then lets everything go (marks saved, the
 controller handed back, its tools stopped), starts again in place on the new
 folder, and the page reloads once it is back, in about a second.
+
+Under the folders, a card per analysis (BPM & key, Sounds like, Styles,
+Beats, Sections) shows how far it is; a tap stops or starts it (Sounds like
+and Styles are one run). Stopping ends its tool within a track (the styles'
+at once, their unanswered tracks asked again later), so its memory comes
+back; the passes stopped are kept in `~/.config/djinn/analysis` for the next
+launch.
 
 Above the waves, the top line: tonight's gig (the gig whose name has today's day/month, such as
 "Rex 19/12"), how long tonight's history has run and its tracks, the energy
@@ -356,10 +383,11 @@ album, label, year, kbps, bpm, ends, camelot, key, energy, styles: [[label, scor
 feels, ranks, mood, tone, vocal, meter, steady, tempo, drift}` (`ranks`: each
 feel's share of the tracks below it; `tempo`: 48 points through the track;
 `drift`: the share of its tempo the middle 80% of them span);
-`GET /api/lists` answers `{gen, keeps, lists: [{id, kind, name, n, first}, …]}`;
-`POST /api/lists` takes `{"op": "new", "kind": "gig"|"crate", "name"}`,
-`{"op": "rename", "list", "name"}`, `{"op": "delete", "list"}` or
-`{"op": "add"|"remove", "list", "track"}`.
+`GET /api/lists` answers `{gen, keeps, lists: [{id, kind, name, n, first,
+stems}, …]}` (`stems`: how many of its tracks' stems are kept, null if not
+asked for); `POST /api/lists` takes `{"op": "new", "kind": "gig"|"crate", "name"}`,
+`{"op": "rename", "list", "name"}`, `{"op": "delete", "list"}`,
+`{"op": "add"|"remove", "list", "track"}` or `{"op": "stems", "list", "on"}`.
 
 ## Journey
 

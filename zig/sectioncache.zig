@@ -26,6 +26,8 @@ pub const Cache = struct {
     path: []const u8,
     /// Where the tracks' stems are kept (stemcache.zig).
     stems_path: []const u8,
+    /// Gigs' and crates' stems, kept for good: looked in first.
+    kept_stems: ?[]const u8 = null,
     /// What starts djinn-sections.
     tool: []const []const u8,
 
@@ -63,8 +65,11 @@ pub const Cache = struct {
         defer gpa.free(in_path);
         const out_path = try std.fs.path.join(gpa, &.{ c.path, name(&out_buf, id, ".sections") });
         defer gpa.free(out_path);
-        const stems = try std.fs.path.join(gpa, &.{ c.stems_path, name(&stems_buf, id, ".stems") });
-        defer gpa.free(stems);
+        const cached = try std.fs.path.join(gpa, &.{ c.stems_path, name(&stems_buf, id, ".stems") });
+        defer gpa.free(cached);
+        const kept = if (c.kept_stems) |k| try std.fs.path.join(gpa, &.{ k, name(&stems_buf, id, ".stems") }) else null;
+        defer if (kept) |k| gpa.free(k);
+        const stems = if (kept) |k| if (Io.Dir.cwd().access(io, k, .{})) |_| k else |_| cached else cached;
         const argv = try std.mem.concat(gpa, []const u8, &.{ c.tool, &.{ "--stems", stems, "--out", out_path, in_path } });
         defer gpa.free(argv);
         var child = std.process.spawn(io, .{

@@ -55,23 +55,33 @@ pub const Cache = struct {
     tool: []const []const u8,
     /// The oldest files go beyond this.
     max_bytes: u64 = 20 << 30,
+    /// Gigs' and crates' stems, kept for good (Library.wantStems): looked
+    /// in first, never let go of.
+    kept: ?Io.Dir = null,
 
     pub fn has(c: *const Cache, io: Io, id: u64) bool {
         var buf: [32]u8 = undefined;
-        c.dir.access(io, fileName(&buf, id, ".stems"), .{}) catch return false;
+        const name = fileName(&buf, id, ".stems");
+        if (c.kept) |k| if (k.access(io, name, .{})) |_| return true else |_| {};
+        c.dir.access(io, name, .{}) catch return false;
         return true;
     }
 
     /// The stems of track `id`, if they are here.
     pub fn load(c: *const Cache, gpa: Allocator, io: Io, id: u64) !?Set {
+        if (c.kept) |k| if (try loadFrom(k, gpa, io, id, false)) |set| return set;
+        return loadFrom(c.dir, gpa, io, id, true);
+    }
+
+    fn loadFrom(dir: Io.Dir, gpa: Allocator, io: Io, id: u64, touch: bool) !?Set {
         var name_buf: [32]u8 = undefined;
-        var f = c.dir.openFile(io, fileName(&name_buf, id, ".stems"), .{}) catch |err| switch (err) {
+        var f = dir.openFile(io, fileName(&name_buf, id, ".stems"), .{}) catch |err| switch (err) {
             error.FileNotFound => return null,
             else => return err,
         };
         defer f.close(io);
         // Kept longest: the files used last.
-        f.setTimestampsNow(io) catch {};
+        if (touch) f.setTimestampsNow(io) catch {};
         var buf: [1 << 16]u8 = undefined;
         var r = f.reader(io, &buf);
         const in = &r.interface;

@@ -126,9 +126,11 @@ pub const Server = struct {
     };
 
     const Kept = struct { id: u64, saved: djinn.marks.Saved };
-    pub const StemsConfig = struct { path: []const u8, tool: []const []const u8 };
+    /// `kept`: where gigs' and crates' stems are kept for good, looked in
+    /// first.
+    pub const StemsConfig = struct { path: []const u8, tool: []const []const u8, kept: ?[]const u8 = null };
     pub const BeatsConfig = StemsConfig;
-    pub const SectionsConfig = struct { path: []const u8, stems_path: []const u8, tool: []const []const u8 };
+    pub const SectionsConfig = struct { path: []const u8, stems_path: []const u8, kept_stems: ?[]const u8 = null, tool: []const []const u8 };
 
     pub fn init(gpa: Allocator, io: Io, engine: *Engine, out: *output.Output, marks_path: ?[]const u8, stems: ?StemsConfig, beats: ?BeatsConfig, sections: ?SectionsConfig) !Server {
         var h = std.hash.Wyhash.init(0);
@@ -140,14 +142,14 @@ pub const Server = struct {
             break :blk null;
         } else null;
         const cache: ?stemcache.Cache = if (stems) |c| if (Io.Dir.cwd().createDirPathOpen(io, c.path, .{})) |dir|
-            .{ .dir = dir, .tool = c.tool }
+            .{ .dir = dir, .tool = c.tool, .kept = if (c.kept) |k| Io.Dir.cwd().createDirPathOpen(io, k, .{}) catch null else null }
         else |err| blk: {
             log.warn("no stems: {s}: {t}", .{ c.path, err });
             break :blk null;
         } else null;
         // Found from the stems: none without them.
         const section_cache: ?sectioncache.Cache = if (sections) |c| if (cache == null) null else if (Io.Dir.cwd().createDirPathOpen(io, c.path, .{})) |dir|
-            .{ .dir = dir, .path = c.path, .stems_path = c.stems_path, .tool = c.tool }
+            .{ .dir = dir, .path = c.path, .stems_path = c.stems_path, .kept_stems = c.kept_stems, .tool = c.tool }
         else |err| blk: {
             log.warn("no sections: {s}: {t}", .{ c.path, err });
             break :blk null;
@@ -177,7 +179,10 @@ pub const Server = struct {
         if (s.stream) |*x| x.deinit();
         s.flushMarks();
         if (s.marks_dir) |d| d.close(s.io);
-        if (s.stems) |c| c.dir.close(s.io);
+        if (s.stems) |c| {
+            c.dir.close(s.io);
+            if (c.kept) |k| k.close(s.io);
+        }
         if (s.beats) |c| c.dir.close(s.io);
         if (s.sections) |c| c.dir.close(s.io);
         for (s.secs) |x| s.gpa.free(x.list);
@@ -366,7 +371,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, plan, plan_cancel },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, plan, plan_cancel, analysis },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -383,6 +388,8 @@ pub const Server = struct {
         entry: ?f64 = null,
         /// A file on the host, for testing without uploads.
         path: ?[]const u8 = null,
+        /// What `analysis` starts (`on`) or stops.
+        pass: ?Library.Pass = null,
     };
 
     fn command(s: *Server, json: []const u8) void {
@@ -402,6 +409,7 @@ pub const Server = struct {
             .master => return e.setMaster(c.value orelse return error.MissingValue),
             .quantize => return e.quantize.store(c.on orelse return error.MissingValue, .monotonic),
             .plan_cancel => return e.cancelPlan(),
+            .analysis => return s.setAnalysis(c.pass orelse return error.MissingValue, c.on orelse return error.MissingValue),
             else => {},
         }
         const d: u1 = @intFromEnum(c.deck orelse return error.MissingDeck);
@@ -464,7 +472,7 @@ pub const Server = struct {
                     .beats = c.beats orelse if (kind == .cut) 0 else return error.MissingValue,
                 });
             },
-            .xfade, .master, .quantize, .plan_cancel => unreachable,
+            .xfade, .master, .quantize, .plan_cancel, .analysis => unreachable,
         }
     }
 
@@ -902,9 +910,10 @@ pub const Server = struct {
                 .sections = if (l.prep & Library.Flag.sectioned != 0) l.sectioned.load(.monotonic) else null,
                 .missing = l.missing.load(.monotonic),
                 .scanning = l.scanning.load(.monotonic),
+                .off = .{ .analysis = l.stopped(.analysis), .styles = l.stopped(.styles), .beats = l.stopped(.beats), .sections = l.stopped(.sections) },
                 .gen = l.gen.load(.monotonic),
                 .decks = .{ opt(s.lib_ids[0].load(.monotonic)), opt(s.lib_ids[1].load(.monotonic)) },
-                .lists = if (s.lists) |ls| ls.gen.load(.monotonic) else 0,
+                .lists = if (s.lists) |ls| ls.gen.load(.monotonic) + l.stems_gen.load(.monotonic) else 0,
             }) else null,
         });
     }
@@ -967,6 +976,8 @@ pub const Server = struct {
         sections: ?u32,
         missing: u32,
         scanning: bool,
+        /// The passes stopped in Settings.
+        off: struct { analysis: bool, styles: bool, beats: bool, sections: bool },
         gen: u64,
         decks: [2]?u32,
         lists: u64,
@@ -1034,11 +1045,12 @@ pub const Server = struct {
         var fba_buf: [4096]u8 = undefined;
         var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
         const c = std.json.parseFromSliceLeaky(struct {
-            op: enum { new, rename, delete, add, remove },
+            op: enum { new, rename, delete, add, remove, stems },
             list: ?u32 = null,
             kind: ?@import("lists.zig").Kind = null,
             name: ?[]const u8 = null,
             track: ?u32 = null,
+            on: bool = true,
         }, fba.allocator(), body.buffered(), .{ .ignore_unknown_fields = true }) catch return text(req, .bad_request, "bad change");
         const missing = "list, kind, name or track missing";
         const list = c.list orelse if (c.op == .new) 0 else return text(req, .bad_request, missing);
@@ -1053,6 +1065,7 @@ pub const Server = struct {
             .add => if (!(lists.add(list, c.track orelse return text(req, .bad_request, missing)) catch |err| return listError(req, err)))
                 return text(req, .conflict, "already there"),
             .remove => lists.drop(list, c.track orelse return text(req, .bad_request, missing)) catch |err| return listError(req, err),
+            .stems => lists.setStems(list, c.on) catch |err| return listError(req, err),
         }
         try text(req, .ok, "ok");
     }
@@ -1453,6 +1466,20 @@ pub const Server = struct {
             .controller = s.controller,
         });
         try respondJson(req, body.written());
+    }
+
+    /// Starts or stops pass `p`; those stopped stay so on the next launch.
+    fn setAnalysis(s: *Server, p: Library.Pass, on: bool) !void {
+        const l = s.library orelse return error.NoLibrary;
+        l.setStopped(p, !on);
+        const d = s.config_dir orelse return;
+        var buf: [64]u8 = undefined;
+        var w: Io.Writer = .fixed(&buf);
+        for (std.enums.values(Library.Pass)) |x| if (l.stopped(x)) {
+            if (w.end > 0) try w.writeByte(' ');
+            try w.writeAll(@tagName(x));
+        };
+        config.write(s.io, d, "analysis", if (w.end > 0) w.buffered() else null) catch |err| log.warn("analysis not kept: {t}", .{err});
     }
 
     fn setDevice(s: *Server, req: *Request) !void {

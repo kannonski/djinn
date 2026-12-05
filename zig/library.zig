@@ -12,6 +12,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.library);
 const djinn_tags = @import("tags.zig");
+const stemcache = @import("stemcache.zig");
 
 pub const none = std.math.maxInt(u32);
 
@@ -119,6 +120,20 @@ pub const Library = struct {
     busy: ?Busy = null,
     /// Whether no deck holds a track yet: then two djinn-sections run.
     unused: ?Busy = null,
+    /// The `Pass`es stopped in Settings, a bit each.
+    off: std.atomic.Value(u8) = .init(0),
+    /// Tracks whose stems the DJ wants kept (a gig's, a crate's); the hashes
+    /// of the audio of those kept; and the hashes djinn-sections answered for
+    /// tracks whose beats were not found ahead. Under `stems_lock`, taken
+    /// after `lock` if both are.
+    stems_want: std.ArrayList(u32) = .empty,
+    stems_have: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    stems_audio: std.AutoHashMapUnmanaged(u32, u64) = .empty,
+    stems_lock: Io.Mutex = .init,
+    /// Bumped as stems are kept.
+    stems_gen: std.atomic.Value(u64) = .init(0),
+    /// While stems wanted are split, the sections ahead wait.
+    stems_busy: std.atomic.Value(bool) = .init(false),
     tasks: Io.Group = .init,
 
     pub const Track = struct {
@@ -175,7 +190,28 @@ pub const Library = struct {
         sections: ?Prep = null,
         /// Where djinn-sections also keeps each track's stems; none: not kept.
         stems: ?[]const u8 = null,
+        /// Where the stems of gigs' and crates' tracks are kept for good
+        /// (`wantStems`), and the decks' cache, which may have some already.
+        kept_stems: ?[]const u8 = null,
+        cached_stems: ?[]const u8 = null,
     };
+
+    /// What Settings starts and stops: the analysis (bpm, key, sound), the
+    /// styles (and moods, and the sounds alike), and the beats and sections
+    /// found ahead.
+    pub const Pass = enum(u3) { analysis, styles, beats, sections };
+
+    pub fn stopped(l: *const Library, p: Pass) bool {
+        return l.off.load(.monotonic) & passBit(p) != 0;
+    }
+
+    pub fn setStopped(l: *Library, p: Pass, stop: bool) void {
+        _ = if (stop) l.off.fetchOr(passBit(p), .monotonic) else l.off.fetchAnd(~passBit(p), .monotonic);
+    }
+
+    fn passBit(p: Pass) u8 {
+        return @as(u8, 1) << @intFromEnum(p);
+    }
     pub const Prep = struct { tool: []const []const u8, dir: []const u8 };
 
     const tag_sep = 0x1f;
@@ -368,6 +404,9 @@ pub const Library = struct {
         if (l.emb_map.len > 0) std.posix.munmap(l.emb_map);
         if (l.stats) |s| gpa.destroy(s);
         if (l.basis) |b| gpa.destroy(b);
+        l.stems_want.deinit(gpa);
+        l.stems_have.deinit(gpa);
+        l.stems_audio.deinit(gpa);
         l.sounds.deinit(gpa);
         l.jc.index.deinit(gpa);
         l.jc.below.deinit(gpa);
@@ -1006,6 +1045,7 @@ pub const Library = struct {
             l.prep = (if (tools.beats != null) Flag.beaten else 0) | (if (tools.sections != null) Flag.sectioned else 0) | (if (tools.stems != null) Flag.stemmed else 0);
             l.tasks.concurrent(l.io, prepareWorker, .{ l, tools }) catch |err| log.warn("analysis ahead: {t}", .{err});
         }
+        if (tools.sections) |p| if (tools.kept_stems) |k| l.tasks.concurrent(l.io, stemsWorker, .{ l, p, k, tools.cached_stems }) catch |err| log.warn("no stems kept: {t}", .{err});
     }
 
     /// Adds what is new under the root, and flags what is not there any more.
@@ -1199,6 +1239,10 @@ pub const Library = struct {
         var n: usize = 0;
         const t0 = Io.Timestamp.now(l.io, .awake);
         while (true) {
+            if (l.stopped(.analysis)) {
+                try l.io.sleep(.fromSeconds(1), .awake);
+                continue;
+            }
             // Two at a time while the decks play.
             if (k >= 2) if (l.busy) |b| if (b.f(b.ctx)) {
                 try l.io.sleep(.fromSeconds(1), .awake);
@@ -1285,6 +1329,10 @@ pub const Library = struct {
         var styles = tools.styles;
         var moods = tools.moods;
         while (styles != null or moods != null) {
+            if (l.stopped(.styles)) {
+                try l.io.sleep(.fromSeconds(1), .awake);
+                continue;
+            }
             const both = styles != null;
             const exe = styles orelse moods.?;
             batch.clearRetainingCapacity();
@@ -1306,6 +1354,7 @@ pub const Library = struct {
             else if (both) l.styleRun(argv.items, batch.items, if (moods != null) felt.items else null) else l.moodRun(argv.items, batch.items);
             ran catch |err| {
                 if (err == error.Canceled) return error.Canceled;
+                if (err == error.Stopped) continue;
                 const which = if (both) "styles" else "moods";
                 if (err == error.FileNotFound) {
                     log.warn("no {s}: {s} not found (zig build {s})", .{ which, exe[0], which });
@@ -1315,6 +1364,32 @@ pub const Library = struct {
         }
     }
 
+    /// Ends `child` once the styles are stopped in Settings.
+    fn stopWith(l: *Library, child: *const std.process.Child) ?Io.Future(Io.Cancelable!void) {
+        const pid = child.id orelse return null;
+        return l.io.concurrent(stopper, .{ l, pid }) catch null;
+    }
+
+    fn stopper(l: *Library, pid: std.process.Child.Id) Io.Cancelable!void {
+        while (!l.stopped(.styles)) try l.io.sleep(.fromMilliseconds(500), .awake);
+        std.posix.kill(pid, .TERM) catch {};
+    }
+
+    /// A run stopped in Settings: the tracks it did not answer are claimed
+    /// again once the styles start again.
+    fn unclaimed(l: *Library, batch: []const u32, answered: *const std.DynamicBitSetUnmanaged) error{Stopped} {
+        {
+            l.lock.lockSharedUncancelable(l.io);
+            defer l.lock.unlockShared(l.io);
+            for (batch, 0..) |id, j| if (!answered.isSet(j)) {
+                _ = @atomicRmw(u16, l.flagsPtr(id), .And, ~(Flag.claimed_styles | Flag.claimed_moods), .acq_rel);
+            };
+        }
+        l.next_styles.store(0, .monotonic);
+        l.next_moods.store(0, .monotonic);
+        return error.Stopped;
+    }
+
     /// Patches djinn-moods takes of a track, spread over it.
     const mood_patches = "64";
 
@@ -1322,6 +1397,8 @@ pub const Library = struct {
         const io = l.io;
         var child = try std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .inherit });
         defer child.kill(io);
+        var stop = l.stopWith(&child);
+        defer if (stop) |*f| f.cancel(io) catch {};
         var buf: [16 << 10]u8 = undefined;
         var r = child.stdout.?.reader(io, &buf);
         var answered: std.DynamicBitSetUnmanaged = try .initEmpty(l.gpa, batch.len);
@@ -1342,6 +1419,7 @@ pub const Library = struct {
             l.append(std.fmt.bufPrint(&out, "M\t{d}\t{s}\n", .{ id, line[at + 1 .. end] }) catch continue);
         }
         const term = try child.wait(io);
+        if (l.stopped(.styles)) return l.unclaimed(batch, &answered);
         if (!term.success()) return error.DjinnMoodsFailed;
         for (batch, 0..) |id, j| if (!answered.isSet(j)) {
             l.setFeels(id, @splat(no_feel));
@@ -1355,17 +1433,24 @@ pub const Library = struct {
     /// for them), of each analysed track not done yet, a track at a time and
     /// only while no deck plays: what a deck would otherwise find as the track
     /// loads, kept where it looks.
+    /// Either stopped in Settings, the other goes on, and it resumes after.
     fn prepareWorker(l: *Library, tools: Tools) Io.Cancelable!void {
-        if (tools.beats) |p| {
-            try l.fillEnds(p);
-            try l.prepare(.beats, p, null, 1);
-        }
-        l.unclaim(Flag.claimed_prep);
+        if (tools.beats) |p| try l.fillEnds(p);
         // Two djinn-sections side by side, each finding sections while the
         // other splits, are a tenth faster than one; more are not. 2.5 GB
         // each, and a deck's stems would take half as long again beside both.
         const roomy = (std.process.totalSystemMemory() catch 0) >= 16 << 30;
-        if (tools.sections) |p| try l.prepare(.sections, p, tools.stems, if (roomy) 2 else 1);
+        var beats = tools.beats != null;
+        var sections = tools.sections != null;
+        while (beats or sections) {
+            if (beats and !l.stopped(.beats)) {
+                beats = !try l.prepare(.beats, tools.beats.?, null, 1);
+                l.unclaim(Flag.claimed_prep);
+            } else if (sections and !l.stopped(.sections)) {
+                sections = !try l.prepare(.sections, tools.sections.?, tools.stems, if (roomy) 2 else 1);
+                l.unclaim(Flag.claimed_prep);
+            } else try l.io.sleep(.fromSeconds(1), .awake);
+        }
     }
 
     fn unclaim(l: *Library, bit: u16) void {
@@ -1377,39 +1462,47 @@ pub const Library = struct {
     const Ahead = enum { beats, sections };
 
     /// With `workers` tools side by side, all but one only until a deck is
-    /// loaded.
-    fn prepare(l: *Library, which: Ahead, p: Prep, stems: ?[]const u8, workers: usize) Io.Cancelable!void {
+    /// loaded; false if stopped in Settings before all were done.
+    fn prepare(l: *Library, which: Ahead, p: Prep, stems: ?[]const u8, workers: usize) Io.Cancelable!bool {
         var found: std.atomic.Value(usize) = .init(0);
         const t0 = Io.Timestamp.now(l.io, .awake);
         defer l.next_prep.store(0, .monotonic);
-        {
-            var beside: ?Io.Future(Io.Cancelable!void) = if (workers > 1) l.io.concurrent(prepareWith, .{ l, which, p, stems, &found, true }) catch null else null;
-            defer if (beside) |*f| f.cancel(l.io) catch {};
-            try l.prepareWith(which, p, stems, &found, false);
-            if (beside) |*f| try f.await(l.io);
-        }
+        const done = blk: {
+            var beside: ?Io.Future(Io.Cancelable!bool) = if (workers > 1) l.io.concurrent(prepareWith, .{ l, which, p, stems, &found, true }) catch null else null;
+            defer if (beside) |*f| {
+                _ = f.cancel(l.io) catch false;
+            };
+            const done = try l.prepareWith(which, p, stems, &found, false);
+            if (beside) |*f| _ = try f.await(l.io);
+            break :blk done;
+        };
         const n = found.load(.monotonic);
         if (n > 0) log.info("{t} of {d} tracks found ahead in {d:.0} s", .{ which, n, @as(f64, @floatFromInt(t0.untilNow(l.io, .awake).toNanoseconds())) / 1e9 });
+        return done;
     }
 
-    /// One tool's share of `prepare`; a `spare` one ends once a deck is loaded.
-    fn prepareWith(l: *Library, which: Ahead, p: Prep, stems: ?[]const u8, found: *std.atomic.Value(usize), spare: bool) Io.Cancelable!void {
+    /// One tool's share of `prepare`, false if stopped; a `spare` one ends
+    /// once a deck is loaded.
+    fn prepareWith(l: *Library, which: Ahead, p: Prep, stems: ?[]const u8, found: *std.atomic.Value(usize), spare: bool) Io.Cancelable!bool {
         const io = l.io;
         const gpa = l.gpa;
         const done: u16 = if (which == .beats) Flag.beaten else Flag.sectioned | if (stems != null) Flag.stemmed else 0;
-        var dir = Io.Dir.cwd().createDirPathOpen(io, p.dir, .{}) catch |err| return log.warn("{t} ahead: {s}: {t}", .{ which, p.dir, err });
+        var dir = Io.Dir.cwd().createDirPathOpen(io, p.dir, .{}) catch |err| {
+            log.warn("{t} ahead: {s}: {t}", .{ which, p.dir, err });
+            return true;
+        };
         defer dir.close(io);
         var argv: std.ArrayList([]const u8) = .empty;
         defer argv.deinit(gpa);
-        argv.appendSlice(gpa, p.tool) catch return;
-        argv.appendSlice(gpa, if (which == .beats) &.{ "--ids", p.dir } else &.{ "--split", "--out-dir", p.dir }) catch return;
+        argv.appendSlice(gpa, p.tool) catch return true;
+        argv.appendSlice(gpa, if (which == .beats) &.{ "--ids", p.dir } else &.{ "--split", "--out-dir", p.dir }) catch return true;
         if (stems) |s| {
-            argv.appendSlice(gpa, &.{ "--keep-stems", s }) catch return;
+            argv.appendSlice(gpa, &.{ "--keep-stems", s }) catch return true;
         } else if (which == .sections) {
             // Stems only the sections model hears: split faster and rougher.
-            argv.appendSlice(gpa, &.{ "--speed", "1.5", "--overlap", "0" }) catch return;
+            argv.appendSlice(gpa, &.{ "--speed", "1.5", "--overlap", "0" }) catch return true;
         }
-        argv.append(gpa, "-") catch return;
+        argv.append(gpa, "-") catch return true;
 
         var tool: Asker = undefined;
         var running = false;
@@ -1417,15 +1510,17 @@ pub const Library = struct {
         // Answers missed in a row.
         var missed: usize = 0;
         while (true) {
-            if (spare) if (l.unused) |u| if (!u.f(u.ctx)) break;
-            if (l.busy) |b| if (b.f(b.ctx)) {
+            if (spare) if (l.unused) |u| if (!u.f(u.ctx)) return true;
+            if (l.stopped(if (which == .beats) .beats else .sections)) return false;
+            const wait = if (l.busy) |b| b.f(b.ctx) else false;
+            if (wait or (which == .sections and l.stems_busy.load(.monotonic))) {
                 if (running) tool.end(io);
                 running = false;
                 try io.sleep(.fromSeconds(1), .awake);
                 continue;
-            };
+            }
             const id = l.claimAfter(Flag.analysed, done, Flag.claimed_prep, &l.next_prep) orelse {
-                if (l.analysing.load(.acquire) == 0) break;
+                if (l.analysing.load(.acquire) == 0) return true;
                 // The tracks still being analysed come next.
                 try io.sleep(.fromSeconds(2), .awake);
                 l.next_prep.store(0, .monotonic);
@@ -1437,7 +1532,10 @@ pub const Library = struct {
                 continue;
             }
             if (!running) {
-                tool.start(io, argv.items) catch |err| return log.warn("no {t} ahead: {s}: {t}", .{ which, p.tool[0], err });
+                tool.start(io, argv.items) catch |err| {
+                    log.warn("no {t} ahead: {s}: {t}", .{ which, p.tool[0], err });
+                    return true;
+                };
                 running = true;
             }
             const answer = tool.ask(file) catch |err| {
@@ -1446,7 +1544,10 @@ pub const Library = struct {
                 running = false;
                 missed += 1;
                 log.warn("{t} ahead: {s}: {t}", .{ which, file, err });
-                if (missed == 3) return log.warn("{t} ahead stopped: {s} failed 3 times in a row", .{ which, p.tool[0] });
+                if (missed == 3) {
+                    log.warn("{t} ahead stopped: {s} failed 3 times in a row", .{ which, p.tool[0] });
+                    return true;
+                }
                 continue;
             };
             missed = 0;
@@ -1479,6 +1580,151 @@ pub const Library = struct {
                 l.appendFmt("C\t{d}{s}\n", .{ id, if (hex == null) "\t-" else if (stems) "\t+" else "" });
             },
         }
+    }
+
+    // ── stems kept for gigs and crates ──────────────────
+
+    /// The tracks whose stems are to be kept, instead of those before.
+    pub fn wantStems(l: *Library, ids: []const u32) void {
+        l.stems_lock.lockUncancelable(l.io);
+        defer l.stems_lock.unlock(l.io);
+        l.stems_want.clearRetainingCapacity();
+        l.stems_want.appendSlice(l.gpa, ids) catch log.warn("stems wanted: out of memory", .{});
+    }
+
+    /// Whether track `id`'s stems are kept.
+    pub fn stemsKept(l: *Library, id: u32) bool {
+        const a = l.audio(id);
+        l.stems_lock.lockUncancelable(l.io);
+        defer l.stems_lock.unlock(l.io);
+        const h = if (a != 0) a else l.stems_audio.get(id) orelse return false;
+        return l.stems_have.contains(h);
+    }
+
+    /// Splits the stems of the tracks wanted, one at a time while no deck
+    /// plays, with djinn-sections, which finds their sections too; keeps
+    /// them in `kept` for good, named as the decks look for them. Those the
+    /// decks split already are copied from `cached`. Settings does not stop
+    /// it: the DJ asked for them.
+    fn stemsWorker(l: *Library, p: Prep, kept: []const u8, cached: ?[]const u8) Io.Cancelable!void {
+        const io = l.io;
+        const gpa = l.gpa;
+        const cwd = Io.Dir.cwd();
+        var dir = cwd.createDirPathOpen(io, kept, .{ .open_options = .{ .iterate = true } }) catch |err| return log.warn("no stems kept: {s}: {t}", .{ kept, err });
+        defer dir.close(io);
+        l.haveStems(dir);
+        const cache: ?Io.Dir = if (cached) |c| cwd.openDir(io, c, .{}) catch null else null;
+        defer if (cache) |c| c.close(io);
+        var sections = cwd.createDirPathOpen(io, p.dir, .{}) catch |err| return log.warn("no stems kept: {s}: {t}", .{ p.dir, err });
+        defer sections.close(io);
+        const argv = std.mem.concat(gpa, []const u8, &.{ p.tool, &.{ "--split", "--out-dir", p.dir, "--keep-stems", kept, "-" } }) catch return;
+        defer gpa.free(argv);
+        // Not asked again until djinn starts again.
+        var failed: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        defer failed.deinit(gpa);
+        var tool: Asker = undefined;
+        var running = false;
+        defer if (running) tool.end(io);
+        defer l.stems_busy.store(false, .monotonic);
+        while (true) {
+            const id = l.nextStems(&failed) orelse {
+                l.stems_busy.store(false, .monotonic);
+                if (running) tool.end(io);
+                running = false;
+                try io.sleep(.fromSeconds(2), .awake);
+                continue;
+            };
+            l.stems_busy.store(true, .monotonic);
+            if (l.busy) |b| if (b.f(b.ctx)) {
+                if (running) tool.end(io);
+                running = false;
+                try io.sleep(.fromSeconds(1), .awake);
+                continue;
+            };
+            const a = l.audio(id);
+            if (a != 0) if (cache) |c| if (copyStems(io, c, dir, a)) {
+                l.keptStems(id, a);
+                continue;
+            };
+            const file = l.path(id);
+            if (!running) {
+                tool.start(io, argv) catch |err| return log.warn("no stems kept: {s}: {t}", .{ p.tool[0], err });
+                running = true;
+            }
+            const answer = tool.ask(file) catch |err| {
+                if (err == error.Canceled) return error.Canceled;
+                tool.end(io);
+                running = false;
+                log.warn("stems kept: {s}: {t}", .{ file, err });
+                failed.put(gpa, id, {}) catch {};
+                continue;
+            };
+            const tab = std.mem.lastIndexOfScalar(u8, answer, '\t') orelse answer.len;
+            const hex = if (tab < answer.len) answer[tab + 1 ..] else "-";
+            const h = std.fmt.parseInt(u64, hex, 16) catch {
+                failed.put(gpa, id, {}) catch {};
+                continue;
+            };
+            if (l.flagsOf(id) & Flag.sectioned == 0) l.prepared(.sections, sections, id, hex, false);
+            l.keptStems(id, h);
+        }
+    }
+
+    /// The first track wanted whose stems are not kept, nor failed.
+    fn nextStems(l: *Library, failed: *const std.AutoHashMapUnmanaged(u32, void)) ?u32 {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        l.stems_lock.lockUncancelable(l.io);
+        defer l.stems_lock.unlock(l.io);
+        for (l.stems_want.items) |id| {
+            if (id >= l.paths.items.len or failed.contains(id) or l.flagsOf(id) & Flag.hidden != 0) continue;
+            const a = l.tracks.items(.audio)[id];
+            const h = if (a != 0) a else l.stems_audio.get(id) orelse return id;
+            if (!l.stems_have.contains(h)) return id;
+        }
+        return null;
+    }
+
+    fn keptStems(l: *Library, id: u32, h: u64) void {
+        {
+            l.stems_lock.lockUncancelable(l.io);
+            defer l.stems_lock.unlock(l.io);
+            l.stems_have.put(l.gpa, h, {}) catch {};
+            l.stems_audio.put(l.gpa, id, h) catch {};
+        }
+        _ = l.stems_gen.fetchAdd(1, .release);
+    }
+
+    /// The stems kept in `dir`, by the hash of their audio.
+    fn haveStems(l: *Library, dir: Io.Dir) void {
+        l.stems_lock.lockUncancelable(l.io);
+        defer l.stems_lock.unlock(l.io);
+        var it = dir.iterate();
+        while (it.next(l.io) catch null) |e| {
+            if (e.kind != .file or e.name.len != 22 or !std.mem.endsWith(u8, e.name, ".stems")) continue;
+            const h = std.fmt.parseInt(u64, e.name[0..16], 16) catch continue;
+            l.stems_have.put(l.gpa, h, {}) catch return;
+        }
+        _ = l.stems_gen.fetchAdd(1, .release);
+    }
+
+    /// Copies the stems of audio `h` from the decks' cache, if they are
+    /// there and of the splitter the decks use.
+    fn copyStems(io: Io, from: Io.Dir, to: Io.Dir, h: u64) bool {
+        var buf: [32]u8 = undefined;
+        const file = std.fmt.bufPrint(&buf, "{x:0>16}.stems", .{h}) catch return false;
+        var magic: [8]u8 = undefined;
+        {
+            const f = from.openFile(io, file, .{}) catch return false;
+            defer f.close(io);
+            const n = f.readPositionalAll(io, &magic, 0) catch return false;
+            if (n < magic.len or !std.mem.eql(u8, &magic, stemcache.magic)) return false;
+        }
+        from.copyFile(file, to, file, io, .{}) catch |err| {
+            log.warn("stems kept: {s}: {t}", .{ file, err });
+            return false;
+        };
+        return true;
     }
 
     const Beaten = struct { bpm: f32 = 0, ends: [2]f32 = .{ 0, 0 }, beat: u8 = beat_none };
@@ -1530,6 +1776,8 @@ pub const Library = struct {
         const io = l.io;
         var child = try std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .inherit });
         defer child.kill(io);
+        var stop = l.stopWith(&child);
+        defer if (stop) |*f| f.cancel(io) catch {};
         var buf: [16 << 10]u8 = undefined;
         var r = child.stdout.?.reader(io, &buf);
         var answered: std.DynamicBitSetUnmanaged = try .initEmpty(l.gpa, batch.len);
@@ -1562,6 +1810,7 @@ pub const Library = struct {
             };
         }
         const term = try child.wait(io);
+        if (l.stopped(.styles)) return l.unclaimed(batch, &answered);
         if (!term.success()) return error.DjinnStylesFailed;
         // What it could not read is not asked again.
         for (batch, 0..) |id, j| if (!answered.isSet(j)) {

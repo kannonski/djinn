@@ -15,6 +15,7 @@ The words djinn uses on screen and in code. The code name follows when it differ
 - **Load**: puts a track on a deck. Track B is cued at B's section.
 - **Jump**: moves a deck to a section. A playing deck goes to the section's start at once, as a hot cue does. A stopped deck is cued there.
 - **Unload**: empties a deck that is not playing.
+- **Kept stems**: a gig's or crate's tracks with their stems split ahead ("Separate stems"), kept with the library so a deck has them at once.
 
 ## Mixing
 

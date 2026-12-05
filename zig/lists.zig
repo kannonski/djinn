@@ -4,6 +4,7 @@
 //! change:
 //!
 //!   L <tab> id <tab> gig|crate|history <tab> first <tab> last <tab> name
+//!   S <tab> id           its tracks' stems are kept (Library.wantStems)
 //!   <tab> path            one line per track, in order
 //!
 //! first and last: when a history's first and last tracks played (Unix seconds).
@@ -36,6 +37,8 @@ pub const Lists = struct {
         tracks: std.ArrayList(u32) = .empty,
         first: i64 = 0,
         last: i64 = 0,
+        /// Its tracks' stems kept, as they come.
+        stems: bool = false,
     };
 
     /// A night's history ends after this long without a track played.
@@ -54,6 +57,7 @@ pub const Lists = struct {
         };
         defer gpa.free(data);
         try ls.parse(data);
+        ls.wantStems();
         if (!lib.keeps()) {
             gpa.free(p);
             ls.path = null;
@@ -92,6 +96,11 @@ pub const Lists = struct {
                 try ls.items.items[ls.items.items.len - 1].tracks.append(gpa, id);
                 continue;
             }
+            if (line[0] == 'S' and line[1] == '\t') {
+                const id = std.fmt.parseInt(u32, line[2..], 10) catch continue;
+                if (ls.find(id)) |x| x.stems = true;
+                continue;
+            }
             if (line[0] != 'L' or line[1] != '\t') continue;
             var f = std.mem.splitScalar(u8, line[2..], '\t');
             const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
@@ -111,6 +120,7 @@ pub const Lists = struct {
         const w = &out.writer;
         for (ls.items.items) |x| {
             try w.print("L\t{d}\t{t}\t{d}\t{d}\t{s}\n", .{ x.id, x.kind, x.first, x.last, x.name });
+            if (x.stems) try w.print("S\t{d}\n", .{x.id});
             for (x.tracks.items) |id| try w.print("\t{s}\n", .{ls.lib.keptPath(id)});
         }
         var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -123,7 +133,16 @@ pub const Lists = struct {
     /// Saves, then tells the pages.
     fn changed(ls: *Lists) !void {
         _ = ls.gen.fetchAdd(1, .release);
+        ls.wantStems();
         try ls.save();
+    }
+
+    /// The tracks of the lists whose stems are kept, to the library.
+    fn wantStems(ls: *Lists) void {
+        var ids: std.ArrayList(u32) = .empty;
+        defer ids.deinit(ls.gpa);
+        for (ls.items.items) |x| if (x.stems) ids.appendSlice(ls.gpa, x.tracks.items) catch return;
+        ls.lib.wantStems(ids.items);
     }
 
     fn find(ls: *Lists, id: u32) ?*List {
@@ -152,7 +171,9 @@ pub const Lists = struct {
 
     // ── what pages do ───────────────────────────────────
 
-    /// {"gen", "lists": [{"id", "kind", "name", "n", "first"}, …]}, oldest first.
+    /// {"gen", "lists": [{"id", "kind", "name", "n", "first", "stems"}, …]},
+    /// oldest first; "stems": how many of its tracks' stems are kept, if
+    /// they are to be.
     pub fn json(ls: *Lists, w: *Io.Writer) !void {
         ls.lock.lockUncancelable(ls.io);
         defer ls.lock.unlock(ls.io);
@@ -164,7 +185,14 @@ pub const Lists = struct {
         try js.write(ls.path != null);
         try js.objectField("lists");
         try js.beginArray();
-        for (ls.items.items) |x| try js.write(.{ .id = x.id, .kind = @tagName(x.kind), .name = x.name, .n = x.tracks.items.len, .first = x.first });
+        for (ls.items.items) |x| {
+            var kept: ?usize = null;
+            if (x.stems) {
+                kept = 0;
+                for (x.tracks.items) |t| kept.? += @intFromBool(ls.lib.stemsKept(t));
+            }
+            try js.write(.{ .id = x.id, .kind = @tagName(x.kind), .name = x.name, .n = x.tracks.items.len, .first = x.first, .stems = kept });
+        }
         try js.endArray();
         try js.endObject();
     }
@@ -207,6 +235,16 @@ pub const Lists = struct {
             return ls.changed();
         }
         return error.NoSuchList;
+    }
+
+    /// Whether the list's tracks' stems are kept, as they come.
+    pub fn setStems(ls: *Lists, id: u32, on: bool) !void {
+        ls.lock.lockUncancelable(ls.io);
+        defer ls.lock.unlock(ls.io);
+        const x = try ls.mine(id);
+        if (x.stems == on) return;
+        x.stems = on;
+        try ls.changed();
     }
 
     /// Adds `track` at the end, unless the list has it already (false).
@@ -290,7 +328,7 @@ pub const Lists = struct {
 
 const testing = std.testing;
 
-test "gigs and crates keep their tracks across restarts; the history makes nights" {
+test "gigs and crates keep their tracks (and whether their stems are kept) across restarts; the history makes nights" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     for ([_][]const u8{ "music/a.mp3", "music/b.mp3", "music/c.mp3" }) |f| {
@@ -317,6 +355,7 @@ test "gigs and crates keep their tracks across restarts; the history makes night
         try testing.expect(try ls.add(gig, 2));
         try testing.expect(try ls.add(gig, 0));
         try testing.expect(!try ls.add(gig, 0));
+        try ls.setStems(gig, true);
         try testing.expect(try ls.add(crate, 1));
         try ls.rename(crate, "Bombs");
         try testing.expectError(error.EmptyName, ls.rename(crate, " "));
@@ -328,6 +367,7 @@ test "gigs and crates keep their tracks across restarts; the history makes night
         // The next night.
         ls.played(0, 11 * day);
         try testing.expectError(error.HistoryIsKept, ls.add(ls.items.items[1].id, 0));
+        try testing.expectError(error.HistoryIsKept, ls.setStems(ls.items.items[1].id, true));
     }
     const lib = try Library.open(testing.allocator, testing.io, root, cache);
     defer lib.deinit();
@@ -335,6 +375,8 @@ test "gigs and crates keep their tracks across restarts; the history makes night
     defer ls.deinit();
     try testing.expectEqual(@as(usize, 3), ls.items.items.len);
     try testing.expectEqualStrings("Rex 19/12", ls.items.items[0].name);
+    try testing.expect(ls.items.items[0].stems);
+    try testing.expectEqualSlices(u32, &.{ 2, 0 }, lib.stems_want.items);
     var got: std.ArrayList(u32) = .empty;
     defer got.deinit(testing.allocator);
     _ = (try ls.members(gig, testing.allocator, &got)).?;
@@ -344,9 +386,13 @@ test "gigs and crates keep their tracks across restarts; the history makes night
     try testing.expectEqualSlices(u32, &.{0}, ls.items.items[2].tracks.items);
     try ls.drop(gig, 2);
     try testing.expectEqualSlices(u32, &.{0}, ls.items.items[0].tracks.items);
+    try testing.expectEqualSlices(u32, &.{0}, lib.stems_want.items);
 
     var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try ls.json(&out.writer);
-    try testing.expect(std.mem.indexOf(u8, out.written(), "{\"id\":1,\"kind\":\"gig\",\"name\":\"Rex 19/12\",\"n\":1,\"first\":0}") != null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "{\"id\":1,\"kind\":\"gig\",\"name\":\"Rex 19/12\",\"n\":1,\"first\":0,\"stems\":0}") != null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\"kind\":\"history\",\"name\":\"\",\"n\":2,\"first\":864000,\"stems\":null}") != null);
+    try ls.setStems(gig, false);
+    try testing.expectEqual(@as(usize, 0), lib.stems_want.items.len);
 }

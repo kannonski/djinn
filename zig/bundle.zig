@@ -3,7 +3,9 @@
 //! and FFmpeg built in.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const host = @import("main.zig");
+const app = @import("app.zig");
 /// Read by stems/store.zig.
 pub const weights = @import("weights");
 
@@ -25,6 +27,11 @@ pub fn main(init: std.process.Init) !void {
         sub.minimal.args.vector = argv[1..];
         return t[1].main(sub);
     };
+    if (builtin.os.tag == .macos and app.launched(init)) return app.run(init, runHost);
+    return host.run(init, true);
+}
+
+fn runHost(init: std.process.Init) anyerror!void {
     return host.run(init, true);
 }
 

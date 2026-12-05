@@ -11,6 +11,9 @@
     { kind: 'crate' as const, title: 'Crates', items: of('crate'), add: true },
   ]);
   let draft = $state('');
+  // Right-click on a gig or crate.
+  let menu = $state<{ x: List; left: number; top: number } | null>(null);
+  const STEMS = 'M3 6h18M3 10h14M3 14h10M3 18h6';
 
   function edit(kind: string, id: number | null, value: string) {
     TREE.edit = { kind, id };
@@ -63,15 +66,44 @@
     onclick={() => choose(x.id)}
     onkeydown={(e) => e.key === 'Enter' && choose(x.id)}
     ondblclick={() => x.kind !== 'history' && TREE.keeps && edit(x.kind, x.id, x.name)}
+    oncontextmenu={(e) => {
+      if (x.kind === 'history' || !TREE.keeps) return;
+      e.preventDefault();
+      menu = { x, left: Math.min(e.clientX, innerWidth - 220), top: Math.min(e.clientY, innerHeight - 60) };
+    }}
   >
     {#if TREE.edit?.id === x.id}
       {@render input(x.kind, x.name)}
     {:else}
-      <span class="nm">{arm ? 'delete?' : listName(x)}</span><span class="n">{x.n}</span>
+      <span class="nm">{arm ? 'delete?' : listName(x)}</span>
+      {#if x.stems != null}
+        {@const all = x.stems >= x.n}
+        <span class="tst" class:all title="Stems {x.stems} / {x.n}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d={STEMS} /></svg>{all ? '' : `${x.stems}/`}</span>
+      {/if}
+      <span class="n">{x.n}</span>
       {#if TREE.keeps}<button class="x" title="Delete" onclick={(e) => (e.stopPropagation(), deleteTap(x.id))}>×</button>{/if}
     {/if}
   </div>
 {/snippet}
+
+<svelte:window
+  onpointerdown={(e) => menu && !(e.target as Element).closest('.cmenu') && (menu = null)}
+  onkeydown={(e) => e.key === 'Escape' && (menu = null)}
+  onblur={() => (menu = null)}
+/>
+
+{#if menu}
+  {@const x = menu.x}
+  <div class="cmenu" role="menu" style:left="{menu.left}px" style:top="{menu.top}px">
+    <button
+      role="menuitem"
+      onclick={() => {
+        listChange({ op: 'stems', list: x.id, on: x.stems == null });
+        menu = null;
+      }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={STEMS} /></svg>{x.stems == null ? 'Separate stems' : 'Stop separating stems'}</button
+    >
+  </div>
+{/if}
 
 <aside class="tree">
   <div class="ti" class:on={JY.on} role="button" tabindex="0" onclick={() => jyShow(true)} onkeydown={(e) => e.key === 'Enter' && jyShow(true)}><span class="nm">⇢ Journey</span></div>

@@ -60,6 +60,8 @@ export interface PlanState {
   taken: Record<DeckId, string[]>;
 }
 
+export type Pass = 'analysis' | 'styles' | 'beats' | 'sections';
+
 export interface LibraryState {
   cursor: number | null;
   row: number | null;
@@ -72,6 +74,8 @@ export interface LibraryState {
   sections: number | null;
   missing: number;
   scanning: boolean;
+  /** The passes stopped in Settings. */
+  off: Record<Pass, boolean>;
   gen: number;
   /** The library track on each deck. */
   decks: [number | null, number | null];
@@ -101,6 +105,7 @@ export type Command =
   | { type: 'bar_one'; deck: DeckId; at: number; on?: false }
   | { type: 'jump'; deck: DeckId; at?: number; now?: boolean }
   | { type: 'unload'; deck: DeckId }
+  | { type: 'analysis'; pass: Pass; on: boolean }
   | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number }
   | { type: 'plan_cancel' };
 
@@ -183,6 +188,8 @@ export interface List {
   name: string;
   n: number;
   first: number;
+  /** How many of its tracks' stems are kept, when they are to be. */
+  stems: number | null;
 }
 export interface ListsJson {
   gen: number;

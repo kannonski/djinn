@@ -84,10 +84,19 @@ body {
 .sdot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--cue); box-shadow: 0 0 8px #34d39988; }
 .serr { color: #f87171; margin: 0; }
 .spill { font-size: .62rem; letter-spacing: .08em; padding: .1rem .5rem; border-radius: 999px; background: #ffb0201f; color: #ffc65c; }
-.sbars { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .65rem .8rem; font-size: .8rem; }
-.sbars i { height: 6px; border-radius: 3px; background: var(--well); overflow: hidden; }
-.sbars i b { display: block; height: 100%; background: var(--acc); border-radius: 3px; }
-.sbars i b.full { background: var(--cue); }
+.acards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+.acard {
+  appearance: none; cursor: pointer; font: inherit; font-size: .8rem; color: var(--dim); text-align: left; min-width: 0;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem .6rem; padding: .75rem .85rem;
+  border-radius: 12px; border: 1.5px solid var(--line); background: var(--raised);
+}
+.acard.on { color: var(--ink); border-color: var(--acc); background: #2a2218; }
+.acard b { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acard .sval { margin-left: 0; }
+.acard i { grid-column: 1 / -1; display: block; height: 6px; border-radius: 3px; background: var(--well); overflow: hidden; }
+.acard i u { display: block; height: 100%; background: #6b7080; border-radius: 3px; }
+.acard.on i u { background: var(--acc); }
+.acard.on i u.full { background: var(--cue); }
 .stwo { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
 .sthree { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
 .swave {
@@ -399,6 +408,12 @@ button.play.on svg { fill: var(--on-acc); }
 .ti.arm .nm, .ti.arm .x { color: #fff; }
 .ti-in { flex: 1; min-width: 0; background: var(--well); color: var(--ink); border: 1px solid #ffffff30; border-radius: 6px; padding: .2rem .4rem; font: inherit; outline: none; user-select: text; -webkit-user-select: text; }
 .ti.got { animation: got .7s ease-out; }
+.tst { display: inline-flex; align-items: center; gap: .2rem; color: var(--acc); font-size: .7rem; font-variant-numeric: tabular-nums; }
+.tst.all { color: var(--cue); }
+.tst svg, .cmenu svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; flex: none; }
+.cmenu { position: fixed; z-index: 60; min-width: 200px; padding: .3rem; border-radius: 10px; background: var(--raised); border: 1px solid #ffffff24; box-shadow: 0 10px 30px #0009; }
+.cmenu button { display: flex; align-items: center; gap: .55rem; width: 100%; padding: .5rem .7rem; border: 0; border-radius: 7px; background: none; color: var(--ink); font: inherit; font-size: .8rem; text-align: left; cursor: pointer; }
+.cmenu button:hover { background: #ffffff12; }
 @keyframes got { from { background: #34d39966; } }
 @media (min-width: 760px) {
   .lib { grid-template-columns: 190px 1fr; gap: 0; }

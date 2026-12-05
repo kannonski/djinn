@@ -1,6 +1,7 @@
 <script lang="ts">
   // Settings: a drawer on the Mac, a sheet on a phone.
-  import { S, live } from '../lib/live.svelte';
+  import { S, live, send } from '../lib/live.svelte';
+  import type { Pass } from '../lib/protocol';
   import { SECS, setPicks, setSec, setWave, toast, ui, type PicksLook, type Sec } from '../lib/ui.svelte';
   import { COL } from '../lib/wave';
   import { qr } from '../lib/qr';
@@ -75,15 +76,16 @@
   const close = () => (ui.settings = false);
   const DISK = 'M4 5h16v14H4z M4 14h16 M16 16.5h.01';
   const L = $derived(S()?.library);
+  // Sounds like comes with the styles: one run finds both.
   const done = $derived(
     L
       ? ([
-          ['BPM & key', L.analysed],
-          ['Sounds like', L.embedded],
-          ['Styles', L.styled],
-          ['Beats', L.beats],
-          ['Sections', L.sections],
-        ].filter(([, n]) => n != null) as [string, number][])
+          ['BPM & key', L.analysed, 'analysis'],
+          ['Sounds like', L.embedded, 'styles'],
+          ['Styles', L.styled, 'styles'],
+          ['Beats', L.beats, 'beats'],
+          ['Sections', L.sections, 'sections'],
+        ].filter(([, n]) => n != null) as [string, number, Pass][])
       : [],
   );
 
@@ -177,10 +179,13 @@
           </button>
         </div>
         <h3>Analysis{#if L?.scanning}<span class="spill">scanning</span>{/if}</h3>
-        <div class="sbars">
-          {#each done as [what, n]}
+        <div class="acards">
+          {#each done as [what, n, pass]}
             {@const k = L && L.total ? n / L.total : 0}
-            <span>{what}</span><i><b style:width="{k * 100}%" class:full={k >= 1}></b></i><span class="sval">{k >= 1 ? '✓' : `${n.toLocaleString()} / ${L!.total.toLocaleString()}`}</span>
+            {@const on = !L?.off?.[pass]}
+            <button class="acard" class:on aria-pressed={on} onclick={() => send({ type: 'analysis', pass, on: !on })}>
+              <b>{what}</b><span class="sval">{on ? '' : 'off · '}{k >= 1 ? '✓' : `${n.toLocaleString()} / ${L!.total.toLocaleString()}`}</span><i><u style:width="{k * 100}%" class:full={k >= 1}></u></i>
+            </button>
           {/each}
         </div>
       {:else if sec === 'look'}
