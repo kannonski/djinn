@@ -99,6 +99,12 @@ body {
   border-radius: 12px; border: 1.5px solid var(--line); background: var(--raised);
 }
 .acard.on { color: var(--ink); border-color: var(--acc); background: #2a2218; }
+.sbpm { display: flex; align-items: center; gap: .6rem; color: var(--dim); }
+.sbpm input {
+  width: 5.5rem; min-height: 44px; padding: 0 .8rem; border-radius: 12px; border: 1.5px solid var(--line); background: var(--raised);
+  color: var(--ink); font: inherit; font-size: 1.1rem; font-weight: 650; font-variant-numeric: tabular-nums; text-align: center;
+}
+.sbpm input:focus { outline: none; border-color: var(--acc); }
 .acard b { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acard .sval { margin-left: 0; }
 .acard i { grid-column: 1 / -1; display: block; height: 6px; border-radius: 3px; background: var(--well); overflow: hidden; }

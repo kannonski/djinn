@@ -79,6 +79,8 @@ export interface LibraryState {
   /** The passes stopped in Settings. */
   off: Record<Pass, boolean>;
   gen: number;
+  /** The tempos the library shows, whole BPM: others halved or doubled into them. */
+  bpm: [number, number];
   /** The library track on each deck. */
   decks: [number | null, number | null];
   lists: number;
@@ -109,6 +111,7 @@ export type Command =
   | { type: 'hotcue'; deck: DeckId; value: number }
   /** The DJ's sections, kept with the track; no list goes back to the analysis'. */
   | { type: 'sections'; deck: DeckId; track: number; list?: { start: number; label: string }[] }
+  | { type: 'bpm_range'; range: [number, number] }
   | { type: 'unload'; deck: DeckId }
   | { type: 'analysis'; pass: Pass; on: boolean }
   | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number }

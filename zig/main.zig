@@ -217,6 +217,12 @@ fn play(init: std.process.Init, bundled: bool) !bool {
                 var it = std.mem.tokenizeScalar(u8, off, ' ');
                 while (it.next()) |x| if (std.meta.stringToEnum(Library.Pass, x)) |pass| l.setStopped(pass, true);
             };
+            if (config_dir) |d| if (config.read(arena, io, d, "bpm") catch null) |line| {
+                var it = std.mem.tokenizeAny(u8, line, " \n");
+                const lo = std.fmt.parseInt(u32, it.next() orelse "", 10) catch 0;
+                const hi = std.fmt.parseInt(u32, it.next() orelse "", 10) catch 0;
+                if (!l.setBpmRange(lo, hi)) std.log.warn("bpm range {s} not understood", .{line});
+            };
             l.unused = .{ .ctx = &engine, .f = decksEmpty };
             lists = Lists.open(gpa, io, l, cache) catch |err| blk: {
                 std.log.warn("no gigs or crates: {t}", .{err});

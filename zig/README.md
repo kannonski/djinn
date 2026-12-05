@@ -317,6 +317,15 @@ at once, their unanswered tracks asked again later), so its memory comes
 back; the passes stopped are kept in `~/.config/djinn/analysis` for the next
 launch.
 
+Under them, the BPM the library shows, 68-135 at first (an octave, as
+Rekordbox's and Serato's ranges): a tempo found outside is shown halved or
+doubled into it, in the list, its sort and `bpm:` filter, the track drawer
+and the picks (`~/.config/djinn/bpm`). Beat This reads 9% of the T7's
+tracks at 140 or more, nearly all soul, funk, pop and hip hop at double
+time; about 40 are really that fast (drum and bass, dubstep, jungle,
+trance). The decks keep the tempo found; sync already matches half and
+double time.
+
 Above the waves, the top line: tonight's gig (the gig whose name has today's day/month, such as
 "Rex 19/12"), how long tonight's history has run and its tracks, the energy
 of each (1-10, as journey rows show it), the phase meter while both decks

@@ -48,6 +48,9 @@ pub const Library = struct {
 
     /// Bumped by anything a view shows.
     gen: std.atomic.Value(u64) = .init(1),
+    /// The tempos the library shows, lo | hi << 16 in whole bpm: a track
+    /// found outside is shown halved or doubled into lo up to hi + 1.
+    bpm_range: std.atomic.Value(u32) = .init(default_bpm_range[0] | default_bpm_range[1] << 16),
     /// Bumped when tracks come or go.
     shape: std.atomic.Value(u64) = .init(1),
     /// Of the tracks shown (found under the root): how many, and how many
@@ -255,6 +258,38 @@ pub const Library = struct {
     /// (not 0) changes whenever they do.
     pub const Scope = struct { key: u64, ids: []const u32 };
     const Sorted = struct { keys: std.ArrayList(u64) = .empty, gen: u64 = 0, shape: u64 = 0 };
+
+    pub const default_bpm_range = [2]u32{ 68, 135 };
+
+    /// `lo`-`hi` from now on; false (nothing changed) if it spans less than
+    /// an octave or is out of 20-400.
+    pub fn setBpmRange(l: *Library, lo: u32, hi: u32) bool {
+        if (lo < 20 or hi > 400 or hi + 1 < 2 * lo) return false;
+        l.bpm_range.store(lo | hi << 16, .release);
+        _ = l.gen.fetchAdd(1, .release);
+        return true;
+    }
+
+    pub fn bpmRange(l: *const Library) [2]u32 {
+        const r = l.bpm_range.load(.acquire);
+        return .{ r & 0xffff, r >> 16 };
+    }
+
+    /// `bpm` as the library shows it: halved or doubled into its range.
+    pub fn shownBpm(l: *const Library, bpm: f32) f32 {
+        return foldBpm(bpm, l.bpmRange());
+    }
+
+    fn foldBpm(bpm: f32, r: [2]u32) f32 {
+        const lo: f32 = @floatFromInt(r[0]);
+        // As shown, to a tenth: 139.96 would read 140.0.
+        const top = @as(f32, @floatFromInt(r[1] + 1)) - 0.05;
+        var b = bpm;
+        if (!(b > 0)) return b;
+        while (b >= top) b /= 2;
+        while (b < lo and b * 2 < top) b *= 2;
+        return b;
+    }
 
     pub const no_key: u8 = 255;
     const no_style: u16 = std.math.maxInt(u16);
@@ -2013,7 +2048,7 @@ pub const Library = struct {
             const beat = t.items(.beat)[id];
             const beaten = beat != 0 and beat != beat_none;
             return switch (o) {
-                .bpm => |r| l.flagsOf(id) & Flag.analysed != 0 and t.items(.bpm)[id] >= r[0] and t.items(.bpm)[id] <= r[1],
+                .bpm => |r| l.flagsOf(id) & Flag.analysed != 0 and l.shownBpm(t.items(.bpm)[id]) >= r[0] and l.shownBpm(t.items(.bpm)[id]) <= r[1],
                 .kbps => |r| blk: {
                     const v = t.items(.kbps)[id];
                     if (v == 0 or v == kbps_unknown) break :blk false;
@@ -2192,7 +2227,7 @@ pub const Library = struct {
         for (s.keys.items, l.by_path.items, 0..) |*k, id, r| {
             const f = @atomicLoad(u16, &t.items(.flags)[id], .acquire);
             const v: u32 = switch (sort) {
-                .bpm => if (f & Flag.analysed != 0 and t.items(.bpm)[id] > 0) @intFromFloat(@round(t.items(.bpm)[id] * 100)) else none,
+                .bpm => if (f & Flag.analysed != 0 and t.items(.bpm)[id] > 0) @intFromFloat(@round(l.shownBpm(t.items(.bpm)[id]) * 100)) else none,
                 .key => t.items(.key)[id],
                 .style => blk: {
                     const st = t.items(.styles)[id];
@@ -2290,7 +2325,7 @@ pub const Library = struct {
         const r = if (id < l.rank.items.len) l.rank.items[id] else none;
         try js.write(num orelse if (r == none) null else r + 1);
         try js.write(baseName(l.paths.items[id]));
-        if (f & Flag.analysed == 0) try js.write(null) else try js.print("{d:.1}", .{t.items(.bpm)[id]});
+        if (f & Flag.analysed == 0) try js.write(null) else try js.print("{d:.1}", .{l.shownBpm(t.items(.bpm)[id])});
         const k = t.items(.key)[id];
         try js.write(camelotName(k));
         try js.write(keyName(k));
@@ -2351,7 +2386,7 @@ pub const Library = struct {
             try js.beginArray();
             try js.write(p.id);
             try js.write(baseName(l.paths.items[p.id]));
-            try js.print("{d:.1}", .{t.items(.bpm)[p.id]});
+            try js.print("{d:.1}", .{l.shownBpm(t.items(.bpm)[p.id])});
             try js.write(camelotName(t.items(.key)[p.id]));
             try js.print("{d:.3}", .{p.score});
             var buf: [512]u8 = undefined;
@@ -2448,10 +2483,12 @@ pub const Library = struct {
         }
         try js.objectField("bpm");
         const bpm = t.items(.bpm)[id];
-        if (l.flagsOf(id) & Flag.analysed == 0 or bpm <= 0) try js.write(null) else try js.print("{d:.1}", .{bpm});
+        // The ends and the curve move with the tempo shown.
+        const by: f32 = if (bpm > 0) l.shownBpm(bpm) / bpm else 1;
+        if (l.flagsOf(id) & Flag.analysed == 0 or bpm <= 0) try js.write(null) else try js.print("{d:.1}", .{bpm * by});
         try js.objectField("ends");
         const e = t.items(.ends)[id];
-        if (e[0] > 0) try js.print("[{d:.1},{d:.1}]", .{ e[0], e[1] }) else try js.write(null);
+        if (e[0] > 0) try js.print("[{d:.1},{d:.1}]", .{ e[0] * by, e[1] * by }) else try js.write(null);
         try js.objectField("camelot");
         try js.write(camelotName(t.items(.key)[id]));
         try js.objectField("key");
@@ -2509,7 +2546,7 @@ pub const Library = struct {
         try js.objectField("tempo");
         if (drift != null) {
             try js.beginArray();
-            for (curve) |x| try js.print("{d:.1}", .{x});
+            for (curve) |x| try js.print("{d:.1}", .{x * by});
             try js.endArray();
         } else try js.write(null);
         try js.objectField("drift");
@@ -3728,6 +3765,12 @@ test "a search ignores case and accents, composed or not" {
         defer testing.allocator.free(got);
         try testing.expectEqualStrings(c[1], got);
     }
+}
+
+test "tempos shown halved or doubled into the range" {
+    const r = Library.default_bpm_range;
+    for ([_][2]f32{ .{ 180, 90 }, .{ 200, 100 }, .{ 135.4, 135.4 }, .{ 135.97, 67.985 }, .{ 136, 68 }, .{ 280, 70 }, .{ 55, 110 }, .{ 30, 120 }, .{ 65, 130 }, .{ 68, 68 }, .{ 0, 0 } }) |x|
+        try std.testing.expectApproxEqAbs(x[1], Library.foldBpm(x[0], r), 1e-4);
 }
 
 test "Camelot codes, names and neighbours" {

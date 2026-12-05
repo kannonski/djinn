@@ -99,6 +99,21 @@
       : [],
   );
 
+  // At least an octave: the other end moves to keep one.
+  function bpmRange(i: 0 | 1, el: HTMLInputElement) {
+    if (!L?.bpm) return;
+    const r: [number, number] = [L.bpm[0], L.bpm[1]];
+    const v = Math.round(Number(el.value));
+    if (!(v >= 20 && v <= 400)) return void (el.value = String(r[i]));
+    r[i] = v;
+    if (r[1] + 1 < 2 * r[0]) {
+      if (i === 0) r[1] = Math.min(400, 2 * r[0] - 1);
+      else r[0] = Math.max(20, Math.floor((r[1] + 1) / 2));
+    }
+    if (r[1] + 1 < 2 * r[0]) return void (el.value = String(L.bpm[i]));
+    send({ type: 'bpm_range', range: r });
+  }
+
   // The Rane, drawn: [part, path].
   const circle = (cx: number, cy: number, r: number) => `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
   const rect = (x: number, y: number, w: number, h: number) => `M${x} ${y}h${w}v${h}h${-w}Z`;
@@ -198,6 +213,14 @@
             </button>
           {/each}
         </div>
+        {#if L?.bpm}
+          <h3>BPM</h3>
+          <div class="sbpm">
+            <input type="number" inputmode="numeric" min="20" max="400" aria-label="Lowest BPM" value={L.bpm[0]} onchange={(e) => bpmRange(0, e.currentTarget)} />
+            <span>–</span>
+            <input type="number" inputmode="numeric" min="20" max="400" aria-label="Highest BPM" value={L.bpm[1]} onchange={(e) => bpmRange(1, e.currentTarget)} />
+          </div>
+        {/if}
       {:else if sec === 'look'}
         <h3>Waveform</h3>
         <div class="stwo">

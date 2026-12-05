@@ -373,7 +373,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, plan, plan_cancel, analysis, sections },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, plan, plan_cancel, analysis, sections, bpm_range },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -397,6 +397,8 @@ pub const Server = struct {
         list: ?[]const Mine = null,
         /// `sections`: the deck's track as the page saw it (`DeckState.track`).
         track: ?u32 = null,
+        /// `bpm_range`: the tempos the library shows, whole bpm.
+        range: ?[2]u32 = null,
     };
 
     const Mine = struct { start: f32, label: []const u8 = "" };
@@ -419,6 +421,7 @@ pub const Server = struct {
             .quantize => return e.quantize.store(c.on orelse return error.MissingValue, .monotonic),
             .plan_cancel => return e.cancelPlan(),
             .analysis => return s.setAnalysis(c.pass orelse return error.MissingValue, c.on orelse return error.MissingValue),
+            .bpm_range => return s.setBpmRange(c.range orelse return error.MissingValue),
             else => {},
         }
         const d: u1 = @intFromEnum(c.deck orelse return error.MissingDeck);
@@ -482,7 +485,7 @@ pub const Server = struct {
                     .beats = c.beats orelse if (kind == .cut) 0 else return error.MissingValue,
                 });
             },
-            .xfade, .master, .quantize, .plan_cancel, .analysis => unreachable,
+            .xfade, .master, .quantize, .plan_cancel, .analysis, .bpm_range => unreachable,
         }
     }
 
@@ -994,6 +997,7 @@ pub const Server = struct {
                 .scanning = l.scanning.load(.monotonic),
                 .off = .{ .analysis = l.stopped(.analysis), .styles = l.stopped(.styles), .beats = l.stopped(.beats), .sections = l.stopped(.sections) },
                 .gen = l.gen.load(.monotonic),
+                .bpm = l.bpmRange(),
                 .decks = .{ opt(s.lib_ids[0].load(.monotonic)), opt(s.lib_ids[1].load(.monotonic)) },
                 .lists = if (s.lists) |ls| ls.gen.load(.monotonic) + l.stems_gen.load(.monotonic) else 0,
             }) else null,
@@ -1061,6 +1065,8 @@ pub const Server = struct {
         /// The passes stopped in Settings.
         off: struct { analysis: bool, styles: bool, beats: bool, sections: bool },
         gen: u64,
+        /// The tempos shown, whole bpm.
+        bpm: [2]u32,
         decks: [2]?u32,
         lists: u64,
     };
@@ -1562,6 +1568,16 @@ pub const Server = struct {
             try w.writeAll(@tagName(x));
         };
         config.write(s.io, d, "analysis", if (w.end > 0) w.buffered() else null) catch |err| log.warn("analysis not kept: {t}", .{err});
+    }
+
+    /// The tempos the library shows; they stay so on the next launch.
+    fn setBpmRange(s: *Server, r: [2]u32) !void {
+        const l = s.library orelse return error.NoLibrary;
+        if (!l.setBpmRange(r[0], r[1])) return error.BadRange;
+        const d = s.config_dir orelse return;
+        var buf: [32]u8 = undefined;
+        const line = std.fmt.bufPrint(&buf, "{d} {d}", .{ r[0], r[1] }) catch unreachable;
+        config.write(s.io, d, "bpm", line) catch |err| log.warn("bpm range not kept: {t}", .{err});
     }
 
     fn setDevice(s: *Server, req: *Request) !void {
