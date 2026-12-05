@@ -314,9 +314,13 @@ pub const Rane = struct {
 
     fn filter(r: *Rane, d: u1) void {
         const v: f32 = @floatFromInt(@as(i32, r.filter_knob[d]) - 64);
-        // The centre detent reads 63 or 64.
-        const x: f32 = if (!r.cfx[d] or @abs(v) <= 1) 0 else if (v < 0) v / 64 else v / 63;
+        const x: f32 = if (!r.filtering(d)) 0 else if (v < 0) v / 64 else v / 63;
         r.engine.decks[d].setFilter(x);
+    }
+
+    // The centre detent reads 63 or 64.
+    fn filtering(r: *const Rane, d: u1) bool {
+        return r.cfx[d] and @abs(@as(i32, r.filter_knob[d]) - 64) > 1;
     }
 
     fn toggleSync(r: *Rane, d: u1) void {
@@ -423,7 +427,7 @@ pub const Rane = struct {
             const preset = k.stemPreset();
             r.led(d, 71, if (preset == .acapella) 127 else 1);
             r.led(d, 73, if (preset == .instrumental) 127 else 1);
-            r.led(d, 82, if (r.cfx[d]) 127 else 1);
+            r.led(d, 82, if (r.cfx[d] and !(r.filtering(d) and blink)) 127 else 1);
             const pc: u8 = 4 + @as(u8, d);
             const stem_pads = r.server.stem_pads[d].load(.monotonic);
             r.led(pc, mode_hot_cue, if (stem_pads) 1 else 127);

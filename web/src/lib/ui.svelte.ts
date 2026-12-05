@@ -14,6 +14,11 @@ const PHASES: PhaseLook[] = ['rows', 'boxes', 'needle'];
 /** What the picks are like the track playing on (Library.Aspect). */
 export const ASPECTS = ['sound', 'bpm', 'key', 'beats', 'style', 'mood', 'energy'] as const;
 export type Aspect = (typeof ASPECTS)[number];
+/** Lanes: each deck in its wave; Mix ⇄ Dig: lanes that fold into strips
+ * while browsing; Side: the library in a column beside the decks. */
+export const LAYOUTS = ['lanes', 'mixdig', 'side'] as const;
+export type Layout = (typeof LAYOUTS)[number];
+export const LAYOUT_NAME: Record<Layout, string> = { lanes: 'Lanes', mixdig: 'Mix ⇄ Dig', side: 'Side library' };
 
 export const ui = $state({
   wave: stored<Mode>('djinn-wave', 'stems', (s) => (s === 'freq' ? 'freq' : 'stems')),
@@ -30,6 +35,11 @@ export const ui = $state({
   sec: stored<Sec>('djinn-sec', 'audio', (s) => (SECS.includes(s as Sec) ? (s as Sec) : 'audio')),
   /** The window is wide enough for the Mac layout. */
   wide: false,
+  layout: stored<Layout>('djinn-layout', 'lanes', (s) => (LAYOUTS.includes(s as Layout) ? (s as Layout) : 'lanes')),
+  /** Mix ⇄ Dig, digging: the decks folded into strips. */
+  dig: false,
+  /** Side: the library column's width (px). */
+  libW: stored<number>('djinn-libw', 540, (s) => (+s >= 320 && +s <= 1400 ? +s : 540)),
 });
 
 const wideQuery = window.matchMedia('(min-width: 940px)');
@@ -61,6 +71,25 @@ export function toggleMatch(a: Aspect) {
   store('djinn-match', m.join(','));
 }
 
+// Canvases change size with the layout, some over a transition.
+const settle = () => (redraw(), setTimeout(redraw, 320));
+export function setLayout(l: Layout) {
+  ui.layout = l;
+  store('djinn-layout', l);
+  settle();
+}
+export const cycleLayout = () => setLayout(LAYOUTS[(LAYOUTS.indexOf(ui.layout) + 1) % LAYOUTS.length]);
+export function setDig(on: boolean) {
+  if (ui.dig === on) return;
+  ui.dig = on;
+  if (ui.layout === 'mixdig') settle();
+}
+export function setLibW(w: number) {
+  ui.libW = Math.round(Math.min(1400, Math.max(320, w)));
+  store('djinn-libw', String(ui.libW));
+  redraw();
+}
+
 export function setSec(s: Sec) {
   ui.sec = s;
   store('djinn-sec', s);
@@ -88,7 +117,14 @@ export function painter(f: () => void) {
   dirty = true;
   return () => painters.delete(f);
 }
-onState(() => (dirty = true));
+// Mix ⇄ Dig: a track loaded or a plan armed or started is mixing again.
+let mixing = '';
+onState((s) => {
+  dirty = true;
+  const m = `${s.decks.a.track}|${s.decks.b.track}|${s.plan?.state ?? ''}`;
+  if (mixing && m !== mixing) setDig(false);
+  mixing = m;
+});
 addEventListener('resize', redraw);
 function frame() {
   requestAnimationFrame(frame);

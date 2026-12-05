@@ -83,6 +83,12 @@ export function planShown(): Shown | null {
   return { out, to, A, B, peek: PL.pick != null, state: p ? p.state : 'plan', kind, len, at, entry, inOk: !!B?.gridOk };
 }
 
+/** Worth showing: a deck to mix into, a pick to bring in, or the engine's plan. */
+export function planUseful(): boolean {
+  const P = planShown();
+  return !!P && (P.inOk || P.peek || P.state !== 'plan');
+}
+
 /** The first bar of deck `d` a plan can still start on. */
 const nearest = (d: DeckId) => Math.floor(barNow(d)) + 2;
 

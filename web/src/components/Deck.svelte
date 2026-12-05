@@ -6,10 +6,12 @@
   import { ctx2d, DOUBT, drawIdle, layers, offscreen, paint, shownMode } from '../lib/wave';
   import { painter, tick, ui } from '../lib/ui.svelte';
   import Pads from './Pads.svelte';
+  import Zoom from './Zoom.svelte';
   import StemPads from './StemPads.svelte';
   import { openInfo } from '../lib/info.svelte';
 
-  let { d }: { d: DeckId } = $props();
+  // card: under the waves; lane: in its own wave, beside its pads; strip: one line.
+  let { d, look = 'card' }: { d: DeckId; look?: 'card' | 'lane' | 'strip' } = $props();
   const k = $derived(S()?.decks[d]);
   const t = $derived(decks[d]);
   const libId = $derived(k?.loaded ? S()?.library?.decks[DECKS.indexOf(d)] : null);
@@ -102,8 +104,69 @@
   }
 </script>
 
+{#snippet title()}
+  <span class="deck-tag">{d.toUpperCase()}</span>
+  <div class="tname" class:empty={!k?.loaded && !upload}>{upload ?? (k?.loaded ? k.name : 'load a track')}</div>
+  {#if libId != null && !upload}<button class="ibtn" aria-label="About this track" onclick={() => openInfo(libId)}>i</button>{/if}
+{/snippet}
+{#snippet numbers()}
+  <div class="big">
+    <div><b>{k?.bpm ? (k.bpm * (1 + k.pitch)).toFixed(1) : '–'}</b><em>BPM · {pct(k?.pitch ?? 0)}</em></div>
+    <div><b style:color={keyColor(k?.camelot)}>{k?.camelot || '–'}</b><em>{keyName(k?.key)}</em></div>
+  </div>
+{/snippet}
+{#snippet keylock()}
+  <button class="dbtn hv" class:on={k?.keylock} aria-pressed={!!k?.keylock} aria-label="Key lock" title="Key lock" onclick={() => send({ type: 'keylock', deck: d, on: !k?.keylock })}
+    ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" /></svg></button
+  >
+{/snippet}
+{#snippet beats()}
+  <span class="bars" class:odd={counter?.odd} style="--acc:#ffb020" title="Beat of the bar; tap the one that should be 1">
+    {#each Array.from({ length: counter?.n ?? 0 }, (_, j) => j) as j}
+      <button class:on={counter?.on === j} aria-label="beat {j + 1}: make it bar 1" onclick={() => barOne(j)}></button>
+    {/each}
+  </span>
+{/snippet}
+{#snippet eject()}
+  <button class="dbtn hv" disabled={!k?.loaded || k.playing} aria-label="Unload" title="Unload" onclick={() => send({ type: 'unload', deck: d })}
+    ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17h14v2H5zm7-12L5.33 15h13.34z" /></svg></button
+  >
+{/snippet}
+{#snippet whole(times: boolean)}
+  <div class="ovw">
+    <canvas class="ovr" bind:this={ovr} onpointerdown={seek}></canvas>
+    <div class="pins">
+      {#each pins as p (p.b)}
+        <button style="left:{((p.at / t!.duration) * 100).toFixed(2)}%" aria-label="take back bar 1 at {mmss(p.at)}" onclick={() => send({ type: 'bar_one', deck: d, at: p.b, on: false })}>1</button>
+      {/each}
+    </div>
+    {#if times}<div class="times"><span>{(void tick.n, mmss(pos(d)))}</span><span>{mmss(k?.duration_secs ?? 0)}</span></div>{/if}
+  </div>
+{/snippet}
+{#snippet left()}
+  <span class="ltm">{#if k?.loaded}{(void tick.n, mmss(pos(d)))}<b>−{mmss(Math.max(0, k.duration_secs - pos(d)))}</b>{/if}</span>
+{/snippet}
+{#snippet play()}
+  <button class="play" class:on={k?.playing} disabled={!k?.loaded} aria-label={k?.playing ? 'Pause' : 'Play'} onclick={() => send({ type: k?.playing ? 'pause' : 'play', deck: d })}>
+    {#if k?.playing}
+      <svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z" /></svg>
+    {:else}
+      <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" /></svg>
+    {/if}
+  </button>
+{/snippet}
+{#snippet pads()}
+  {#if k?.loaded && k.stems !== 'unavailable'}
+    <div class="pmode" role="group" aria-label="Pads">
+      <button class="pbtn" class:on={!k.stem_pads} aria-pressed={!k.stem_pads} onclick={() => send({ type: 'stem_pads', deck: d, on: false })}>CUES</button>
+      <button class="pbtn" class:on={k.stem_pads} aria-pressed={k.stem_pads} onclick={() => send({ type: 'stem_pads', deck: d, on: true })}>STEMS</button>
+    </div>
+  {/if}
+  {#if k?.loaded && k.stem_pads}<StemPads {d} />{:else}<Pads {d} />{/if}
+{/snippet}
+
 <section
-  class="panel deck-{d}"
+  class="panel deck {look} deck-{d}"
   class:drag={over}
   style="grid-area:{d}"
   id="panel{d.toUpperCase()}"
@@ -122,55 +185,31 @@
     if (f) uploadTo(f);
   }}
 >
-  <div class="deck-head">
-    <span class="deck-tag">{d.toUpperCase()}</span>
-    <div class="tname" class:empty={!k?.loaded && !upload}>{upload ?? (k?.loaded ? k.name : 'load a track')}</div>
-    {#if libId != null && !upload}<button class="ibtn" aria-label="About this track" onclick={() => openInfo(libId)}>i</button>{/if}
-    <div class="readout">
-      <div class="big">
-        <div><b>{k?.bpm ? (k.bpm * (1 + k.pitch)).toFixed(1) : '–'}</b><em>BPM · {pct(k?.pitch ?? 0)}</em></div>
-        <div><b style:color={keyColor(k?.camelot)}>{k?.camelot || '–'}</b><em>{keyName(k?.key)}</em></div>
-      </div>
-      <button class="dbtn" class:on={k?.keylock} aria-pressed={!!k?.keylock} aria-label="Key lock" title="Key lock" onclick={() => send({ type: 'keylock', deck: d, on: !k?.keylock })}
-        ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" /></svg></button
-      >
-      <span class="bars" class:odd={counter?.odd} style="--acc:#ffb020" title="Beat of the bar; tap the one that should be 1">
-        {#each Array.from({ length: counter?.n ?? 0 }, (_, j) => j) as j}
-          <button class:on={counter?.on === j} aria-label="beat {j + 1}: make it bar 1" onclick={() => barOne(j)}></button>
-        {/each}
-      </span>
+  {#if look === 'lane'}
+    <div class="lh">
+      <div class="lt">{@render title()}</div>
+      <div class="lr">{@render numbers()}{@render left()}</div>
+      <div class="lc">{@render play()}{@render beats()}{@render keylock()}{@render eject()}</div>
     </div>
-    <button class="dbtn" disabled={!k?.loaded || k.playing} aria-label="Unload" title="Unload" onclick={() => send({ type: 'unload', deck: d })}
-      ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17h14v2H5zm7-12L5.33 15h13.34z" /></svg></button
-    >
-  </div>
-  <div class="deck-body">
-    <div class="deck-main">
-      <div class="ovw">
-        <canvas class="ovr" bind:this={ovr} onpointerdown={seek}></canvas>
-        <div class="pins">
-          {#each pins as p (p.b)}
-            <button style="left:{((p.at / t!.duration) * 100).toFixed(2)}%" aria-label="take back bar 1 at {mmss(p.at)}" onclick={() => send({ type: 'bar_one', deck: d, at: p.b, on: false })}>1</button>
-          {/each}
-        </div>
-        <div class="times"><span>{(void tick.n, mmss(pos(d)))}</span><span>{mmss(k?.duration_secs ?? 0)}</span></div>
+    <div class="lw"><Zoom {d} bare />{@render whole(false)}</div>
+    <div class="lp">{@render pads()}</div>
+  {:else if look === 'strip'}
+    {@render play()}{@render title()}{@render numbers()}{@render beats()}{@render whole(false)}{@render left()}
+  {:else}
+    <div class="deck-head">
+      {@render title()}
+      <div class="readout">
+        {@render numbers()}
+        {@render keylock()}
+        {@render beats()}
       </div>
-      <div class="prow">
-        <button class="play" class:on={k?.playing} disabled={!k?.loaded} aria-label={k?.playing ? 'Pause' : 'Play'} onclick={() => send({ type: k?.playing ? 'pause' : 'play', deck: d })}>
-          {#if k?.playing}
-            <svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z" /></svg>
-          {:else}
-            <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" /></svg>
-          {/if}
-        </button>
-        {#if k?.loaded && k.stems !== 'unavailable'}
-          <div class="pmode" role="group" aria-label="Pads">
-            <button class="pbtn" class:on={!k.stem_pads} aria-pressed={!k.stem_pads} onclick={() => send({ type: 'stem_pads', deck: d, on: false })}>CUES</button>
-            <button class="pbtn" class:on={k.stem_pads} aria-pressed={k.stem_pads} onclick={() => send({ type: 'stem_pads', deck: d, on: true })}>STEMS</button>
-          </div>
-        {/if}
-        {#if k?.loaded && k.stem_pads}<StemPads {d} />{:else}<Pads {d} />{/if}
+      {@render eject()}
+    </div>
+    <div class="deck-body">
+      <div class="deck-main">
+        {@render whole(true)}
+        <div class="prow">{@render play()}{@render pads()}</div>
       </div>
     </div>
-  </div>
+  {/if}
 </section>

@@ -3,13 +3,14 @@
   // section's start at once, as a hot cue does (stopped, it cues there). A
   // mouse fires on press; a finger on lifting, so a scroll of the row that
   // starts on a pad jumps nowhere. The first eight are numbered as the
-  // controller's pads; one with the DJ's own hot cue plays that instead.
+  // controller's pads; one with the DJ's own hot cue plays that instead, and
+  // its section moves after the eighth.
   // Right-click or a long press edits the sections.
   import type { DeckId } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
   import { barBeat, barNow, decks, secOf, LABEL_INK, type Pad } from '../lib/track.svelte';
   import { drawChip } from '../lib/wave';
-  import { tick, ui } from '../lib/ui.svelte';
+  import { tick, toast, ui } from '../lib/ui.svelte';
 
   let { d }: { d: DeckId } = $props();
   const SLOTS = 8;
@@ -27,11 +28,15 @@
     if (!pads) return [];
     const hot = k?.hotcues_secs ?? [];
     const list: Slot[] = [];
+    const rest: number[] = [];
     for (let s = 0; s < SLOTS; s++) {
-      if (hot[s] != null) list.push({ n: s + 1, pad: null, i: s, cue: true });
-      else if (s < pads.length) list.push({ n: s + 1, pad: pads[s], i: s, cue: false });
+      if (hot[s] != null) {
+        list.push({ n: s + 1, pad: null, i: s, cue: true });
+        if (s < pads.length) rest.push(s);
+      } else if (s < pads.length) list.push({ n: s + 1, pad: pads[s], i: s, cue: false });
     }
-    for (let i = SLOTS; i < pads.length; i++) list.push({ n: null, pad: pads[i], i, cue: false });
+    for (let i = SLOTS; i < pads.length; i++) rest.push(i);
+    for (const i of rest) list.push({ n: null, pad: pads[i], i, cue: false });
     return list;
   });
 
@@ -88,12 +93,22 @@
   };
   const nameOf = (p: Pad) => p.name || `bar ${p.bar}`;
 
+  // A refused edit gets no answer: no new sections in time.
+  function saving() {
+    const track = k?.track, gen = k?.sections_gen;
+    setTimeout(() => {
+      const s = S()?.decks[d];
+      if (s?.track === track && s?.sections_gen === gen) toast('sections not saved');
+    }, 2000);
+  }
+
   function edit(change: (list: { bar: number; label: string }[]) => void) {
     const tr = t;
     if (!pads || !tr?.gridOk || !k) return;
     const list = pads.map((p) => ({ bar: p.bar, label: p.name }));
     change(list);
     send({ type: 'sections', deck: d, track: k.track, list: list.map((x) => ({ start: secOf(tr, barBeat(tr, x.bar)), label: x.label })) });
+    saving();
     menu = null;
   }
   const rename = (i: number, name: string) => edit((l) => (l[i].label = l[i].label === name ? '' : name));
@@ -108,6 +123,7 @@
   }
   function reset() {
     if (k) send({ type: 'sections', deck: d, track: k.track });
+    saving();
     menu = null;
   }
 

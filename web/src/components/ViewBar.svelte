@@ -1,8 +1,8 @@
 <script lang="ts">
-  // Over the waves, and over the plan in its place: tonight's set, the
-  // time, the link to djinn, full screen and the settings.
+  // On top: tonight's set, the time, the link to djinn, the layout (a press
+  // goes to the next), full screen and the settings.
   import { S, live } from '../lib/live.svelte';
-  import { ui } from '../lib/ui.svelte';
+  import { cycleLayout, LAYOUT_NAME, LAYOUTS, setDig, ui, type Layout } from '../lib/ui.svelte';
   import { NIGHT, gigTonight, nightOn } from '../lib/tonight.svelte';
   import Phase from './Phase.svelte';
 
@@ -11,6 +11,12 @@
   const canFull = document.fullscreenEnabled;
   const toggleFull = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
 
+  const ICON: Record<Layout, string> = {
+    lanes: 'M3 4h18v6H3z M3 12h18v6H3z M3 21h18',
+    mixdig: 'M3 4h18 M3 8h18 M3 12h18v8H3z',
+    side: 'M3 4h7v16H3z M13 4h8v8h-8z M13 15h8v5h-8z',
+  };
+  const nextOne = $derived(LAYOUTS[(LAYOUTS.indexOf(ui.layout) + 1) % LAYOUTS.length]);
   const gig = $derived(gigTonight());
   const on = $derived(nightOn());
   const played = $derived.by(() => {
@@ -40,8 +46,17 @@
   <span class="tgap"></span>
   <Phase />
   <span class="tgap"></span>
+  {#if ui.layout === 'mixdig'}
+    <span class="vseg" role="group" aria-label="Mix or dig">
+      <button class:on={!ui.dig} aria-pressed={!ui.dig} onclick={() => setDig(false)}>Mix</button>
+      <button class:on={ui.dig} aria-pressed={ui.dig} onclick={() => setDig(true)}>Dig</button>
+    </span>
+  {/if}
   <span class="tclock">{clock}</span>
   <span class="vled" class:on={live.connected} title={conn}></span>
+  <button class="vgear" aria-label="Layout: {LAYOUT_NAME[ui.layout]}, next {LAYOUT_NAME[nextOne]}" title="{LAYOUT_NAME[ui.layout]} → {LAYOUT_NAME[nextOne]}" onclick={cycleLayout}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d={ICON[ui.layout]} /></svg>
+  </button>
   {#if canFull}
     <button class="vgear" class:on={full} aria-label="Full screen" onclick={toggleFull}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d={full ? 'M9 4v5H4 M15 4v5h5 M9 20v-5H4 M15 20v-5h5' : 'M4 9V4h5 M20 9V4h-5 M4 15v5h5 M20 15v5h-5'} /></svg>

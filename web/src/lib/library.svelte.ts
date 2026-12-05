@@ -4,7 +4,7 @@
 import type { DeckId, LibRow, LibWindow, List, ListsJson, WordsJson } from './protocol';
 import { DECKS } from './protocol';
 import { S, live, onState } from './live.svelte';
-import { toast } from './ui.svelte';
+import { setDig, toast } from './ui.svelte';
 import { store, stored } from './util';
 
 export const LIB = $state({
@@ -96,7 +96,10 @@ export async function keepCrate() {
   libQuery();
 }
 
+// The cursor moved by the Rane's browse knob, not by loading from here.
+let loadedAt = 0;
 export async function loadTrack(id: number, d?: DeckId) {
+  if (d) loadedAt = performance.now();
   const r = await fetch(`/api/library?i=${id}${d ? '&deck=' + d : ''}`, { method: 'POST' });
   if (!r.ok) toast(await r.text());
   return r.ok;
@@ -192,6 +195,7 @@ onState((s) => {
     libFetch();
   }
   if (L.cursor !== cursorSeen) {
+    if (cursorSeen !== undefined && performance.now() - loadedAt > 2000) setDig(true);
     cursorSeen = L.cursor;
     LIB.cursor = L.cursor;
     if (L.row != null) LIB.reveal = L.row;

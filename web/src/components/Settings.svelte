@@ -2,7 +2,7 @@
   // Settings: a drawer on the Mac, a sheet on a phone.
   import { S, live, send } from '../lib/live.svelte';
   import type { Pass } from '../lib/protocol';
-  import { SECS, setPhase, setPicks, setSec, setWave, toast, ui, type PhaseLook, type PicksLook, type Sec } from '../lib/ui.svelte';
+  import { LAYOUT_NAME, LAYOUTS, SECS, setLayout, setPhase, setPicks, setSec, setWave, toast, ui, type Layout, type PhaseLook, type PicksLook, type Sec } from '../lib/ui.svelte';
   import { COL } from '../lib/wave';
   import { qr } from '../lib/qr';
 
@@ -77,6 +77,12 @@
     { id: 'chips', name: 'Chips', rects: [[10, 6, 66, 13, 2], [84, 6, 66, 13, 2], [158, 6, 72, 13, 2], [10, 22, 66, 13, 2], [84, 22, 66, 13, 2], [158, 22, 72, 13, 2]] },
     { id: 'sections', name: 'Sections', rects: [[10, 7, 60, 11, 0], [76, 7, 40, 11, 3], [120, 7, 70, 11, 4], [194, 7, 36, 11, 3], [10, 22, 60, 11, 0], [76, 22, 64, 11, 4], [144, 22, 86, 11, 3]] },
   ];
+  // Two lanes over the list; two strips over it; the list beside the waves.
+  const LAYS: Record<Layout, [number, number, number, number, number][]> = {
+    lanes: [[10, 3, 34, 10, 0], [48, 3, 142, 10, 1], [194, 3, 36, 10, 6], [10, 15, 34, 10, 0], [48, 15, 142, 10, 1], [194, 15, 36, 10, 6], [10, 29, 220, 3, 2], [10, 35, 220, 3, 2]],
+    mixdig: [[10, 3, 220, 5, 0], [10, 10, 220, 5, 0], [10, 19, 220, 3, 2], [10, 25, 220, 3, 2], [10, 31, 220, 3, 2], [10, 37, 220, 2, 2]],
+    side: [[10, 3, 84, 3, 2], [10, 9, 84, 3, 2], [10, 15, 84, 3, 2], [10, 21, 84, 3, 2], [10, 27, 84, 3, 2], [10, 33, 84, 3, 2], [102, 3, 128, 8, 1], [102, 13, 128, 8, 1], [102, 25, 62, 12, 0], [168, 25, 62, 12, 0]],
+  };
   const INK = ['#ffffff40', '#34d39966', '#ffffff24', '#93c5fd55', '#fbbf2455', '#ffb020', '#ffb02088', '#4f8cff', '#4f8cff88', '#ececf0'];
   const PHASES: { id: PhaseLook; name: string; rects: [number, number, number, number, number][] }[] = [
     { id: 'rows', name: 'Rows', rects: [[30, 7, 3, 12, 5], [56, 9, 2, 8, 6], [82, 9, 2, 8, 6], [108, 9, 2, 8, 6], [134, 7, 3, 12, 5], [160, 9, 2, 8, 6], [186, 9, 2, 8, 6], [212, 9, 2, 8, 6], [36, 22, 3, 12, 7], [62, 24, 2, 8, 8], [88, 24, 2, 8, 8], [114, 24, 2, 8, 8], [140, 22, 3, 12, 7], [166, 24, 2, 8, 8], [192, 24, 2, 8, 8], [218, 24, 2, 8, 8], [24, 4, 2, 32, 9]] },
@@ -137,7 +143,7 @@
     ['loop', 'Loop · ½ · ×2', '4 beats, halved, doubled'],
     ['bend', 'Pitch bend', '±4 % while held'],
     ['stems', 'Acapella · Instrumental', 'vocals or the rest'],
-    ['cfx', 'CFX · Filter', 'lit: the knob filters the deck'],
+    ['cfx', 'CFX · Filter', 'lit: the knob filters the deck · blinks while filtering'],
     ['bar', 'Shift + Param ◂ ▸', 'bar 1 a beat earlier, later'],
     ['mixer', 'EQ · Faders · Crossfader', 'in the Rane'],
   ];
@@ -223,6 +229,16 @@
           </div>
         {/if}
       {:else if sec === 'look'}
+        <h3>Layout</h3>
+        <div class="sthree">
+          {#each LAYOUTS as l (l)}
+            <button class="swave" class:on={ui.layout === l} onclick={() => setLayout(l)}>
+              <svg viewBox="0 0 240 40" aria-hidden="true">
+                {#each LAYS[l] as [x, y, w, h, c]}<rect {x} {y} width={w} height={h} rx="2" fill={INK[c]} />{/each}
+              </svg>{LAYOUT_NAME[l]}
+            </button>
+          {/each}
+        </div>
         <h3>Waveform</h3>
         <div class="stwo">
           <button class="swave" class:on={ui.wave === 'stems'} onclick={() => setWave('stems')}>

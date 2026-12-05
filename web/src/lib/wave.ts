@@ -155,7 +155,7 @@ export function paint(ctx: CanvasRenderingContext2D, L: Layers, w: number, mid: 
 export function ctx2d(canvas: HTMLCanvasElement): [CanvasRenderingContext2D, number, number] {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
-  if (canvas.width !== Math.round(w * dpr)) {
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
   }

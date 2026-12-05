@@ -7,7 +7,7 @@
   import { JY, jyShow } from '../lib/journey.svelte';
   import { DRAG, dragArm } from '../lib/drag';
   import { PK, likes, rowsShown } from '../lib/next.svelte';
-  import { ui } from '../lib/ui.svelte';
+  import { setDig, ui } from '../lib/ui.svelte';
   import { bpmClass, bpmOff, keyMatch, store, stored, styles } from '../lib/util';
   import Picks from './Picks.svelte';
   import Filters from './Filters.svelte';
@@ -116,7 +116,8 @@
     const w = JSON.parse(s);
     return Array.isArray(w) && w.length === COLS && w.every((x) => typeof x === 'number' && x > 0) ? w : null;
   }));
-  const W = $derived(ui.wide ? widths : null);
+  // Side: a narrow column, its own widths.
+  const W = $derived(ui.wide && ui.layout !== 'side' ? widths : null);
   let head = $state<HTMLTableRowElement>();
   function grab(e: PointerEvent, k: number) {
     e.preventDefault();
@@ -179,7 +180,7 @@
       autocomplete="off"
       spellcheck="false"
       bind:value={LIB.q}
-      oninput={libQuery}
+      oninput={() => (setDig(true), libQuery())}
       onkeydown={(e) => {
         if (e.key === 'Escape') {
           if (LIB.plan) return leavePlan();
@@ -216,7 +217,7 @@
         <tr bind:this={head}>
           {#each [['i', '#', 'n'], ['name', 'Track', ''], ['bpm', 'BPM', ''], ['key', 'Key', ''], ['', 'Mood', 'md'], ['style', 'Styles', ''], ['', 'Load', '']] as [s, label, cls], k (k)}
             <th class={cls} class:sorted={s && LIB.sort === s} onclick={() => s && sortBy(s)}
-              >{label}{#if ui.wide}<span class="grip" role="button" tabindex="-1" aria-label="Column width" onpointerdown={(e) => grab(e, k)} onclick={(e) => e.stopPropagation()} ondblclick={unsize} onkeydown={() => {}}></span>{/if}</th
+              >{label}{#if W}<span class="grip" role="button" tabindex="-1" aria-label="Column width" onpointerdown={(e) => grab(e, k)} onclick={(e) => e.stopPropagation()} ondblclick={unsize} onkeydown={() => {}}></span>{/if}</th
             >
           {/each}
           {#if W}<th class="fill"></th>{/if}

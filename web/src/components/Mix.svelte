@@ -119,8 +119,10 @@
     <button class="pbtn pnow" disabled={running || !P?.inOk || P?.peek || !!PL.pend} onclick={() => planSend(null)}
       ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5l9 7-9 7zM18 5v14" /></svg>now</button
     >
-    <button class="pbtn px" aria-label="Cancel the plan" disabled={!S()?.plan} onclick={() => send({ type: 'plan_cancel' })}
-      ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button
-    >
+    {#if S()?.plan}
+      <button class="pbtn px" aria-label="Cancel the plan" onclick={() => send({ type: 'plan_cancel' })}
+        ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button
+      >
+    {/if}
   </div>
 </div>

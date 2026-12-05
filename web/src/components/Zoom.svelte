@@ -9,7 +9,8 @@
   import { ctx2d, DOUBT, drawIdle, layers, ONE, paint, shownMode } from '../lib/wave';
   import { painter, ui } from '../lib/ui.svelte';
 
-  let { d }: { d: DeckId } = $props();
+  // bare: the canvas alone, in a deck's lane.
+  let { d, bare = false }: { d: DeckId; bare?: boolean } = $props();
   const SPAN = 10; // seconds shown
   let cv = $state<HTMLCanvasElement>();
   let jog: { x: number; p: number } | null = null;
@@ -63,8 +64,7 @@
   );
 </script>
 
-<div class="wrow">
-  <span class="deck-tag">{d.toUpperCase()}</span>
+{#snippet wave()}
   <canvas
     class="zoom"
     bind:this={cv}
@@ -81,4 +81,13 @@
     onpointerup={() => (jog = null)}
     onpointercancel={() => (jog = null)}
   ></canvas>
-</div>
+{/snippet}
+
+{#if bare}
+  {@render wave()}
+{:else}
+  <div class="wrow">
+    <span class="deck-tag">{d.toUpperCase()}</span>
+    {@render wave()}
+  </div>
+{/if}

@@ -28,7 +28,7 @@ A **plan** says what gets mixed and how (`plan` in the engine and on the WebSock
 - **B's section**: where in B it comes in (`entry`, a bar of B).
 - **Transition**: the technique, which is cut, blend, echo out or stem swap, plus its length in bars (`kind`, `beats`).
 
-There is one view, **Live**. A plan is made under the waves; B's section is the bar B is cued on (its pads), or a pick's.
+There is one view, **Live**, in three layouts (Lanes, Mix ⇄ Dig, Side library). A plan is made in the transition bar; B's section is the bar B is cued on (its pads), or a pick's.
 
 - **Picks**: tracks suggested to follow the one playing, either because they sound like it or because they follow the journey. With picks shown with their sections, a tap on a pick's section strip chooses track B and B's section.
 - **Journey**: where the DJ wants the night to go next (Hold, Lift, Peak, Ease, Switch), steering the picks.

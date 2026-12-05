@@ -276,9 +276,9 @@ and key by default; with other aspects, each is scored 0 to 1 against the
 track, standardized over the tracks within 8%, and summed (the sound
 re-scored exactly on the best 1,024), the shown likeness their mean. A click loads one on the other deck. Settings, Display
 picks how: Rows (the first two pinned atop the list, in its columns), Chips
-(two lines of as many as fit, up to 16, with how alike they sound in bars;
+(one line of as many as fit, with how alike they sound in bars;
 the default) or Sections (the first two with their sections: a tap picks the
-track and where it comes in, then load, or ARM under the waves, which loads
+track and where it comes in, then load, or ARM in the transition bar, which loads
 it too; rows while the other deck plays).
 
 Left of the list, a tree (`zig/lists.zig`, a strip above it on a phone):
@@ -350,16 +350,32 @@ time; about 40 are really that fast (drum and bass, dubstep, jungle,
 trance). The decks keep the tempo found; sync already matches half and
 double time.
 
+Three layouts, Lanes by default, the next one a press of the layout button
+on the top line away (Settings, Display, sets it too; each browser keeps its
+own). Lanes: each deck in a lane of its own, its name, tempo, key, play and
+beat counter left of its wave, its overview under the wave and its pads
+right of it, 2 by 4 as on the Rane, A's lane over B's; the transition bar
+under them; the library under that. Mix ⇄ Dig: lanes taller, with bigger
+pads, that fold into one line each (play, name, tempo, key, overview, time
+left) while digging: typing in the search box or turning the Rane's browse
+knob digs, a track loaded or a plan armed or started mixes again; Mix and
+Dig on the top line switch by hand. Side library: the library a column on
+the left, as wide as its edge is dragged, its tree a strip above the list;
+the waves on the right, with the transition under them and the decks under
+that. The transition bar shows only once there is something to mix into (a
+track on the other deck, or a pick): × with an armed plan. With a mouse,
+♪ (unless on), ⏏ and a row's load buttons show where it points.
+
 Above the waves, the top line: tonight's gig (the gig whose name has today's day/month, such as
 "Rex 19/12"), how long tonight's history has run and its tracks, the energy
 of each (1-10, as journey rows show it), the phase meter while both decks
-have a track, the clock, the link to djinn, full screen (where the browser
+have a track, the clock, the link to djinn, the layout, full screen (where the browser
 has it) and the settings. The phase meter shows B's beats against A's, with
 how many ms B's come after (+) or before (−) A's, green within 10 ms; as
 rows of beats scrolling past now (bars taller), the bar's beats as boxes, or
 a needle (Settings, Display).
 
-Under the waves, the transition from the deck playing to the other: cut,
+The transition from the deck playing to the other: cut,
 blend, echo or stems and its length, A's sections still ahead (with the time
 until each) to start on, then ARM (on that bar), now (on the next bar) or ×.
 B comes in on the bar it is cued on, which its pads set, or on the section
@@ -625,8 +641,9 @@ driver: the controller is class compliant (USB audio, 14 in and 10 out at
   record the other deck plays on while the motor gets going, so the deck
   jumps to it once the record turns at its speed (`Proc.rejoin`).
 - CFX (note 82) lights or puts out its deck's filter; while lit, the
-  channel's FILTER knob (CC 26, centre 64) turns it. The host filters the
-  deck before its USB pair, so the Rane's mixer gets it filtered.
+  channel's FILTER knob (CC 26, centre 64) turns it, and it blinks while
+  the knob is off centre. The host filters the deck before its USB pair,
+  so the Rane's mixer gets it filtered.
 
 ## Analysis
 

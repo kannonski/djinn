@@ -19,7 +19,7 @@
         }))
       : [],
   );
-  // Two lines of as many as fit.
+  // One line of as many as fit.
   let w = $state(0);
   const cols = $derived(Math.max(1, Math.floor((w - 36) / 136)));
 </script>
@@ -30,7 +30,7 @@
   {@const to = other(from)}
   <div class="picks chips" bind:clientWidth={w} style:grid-template-columns="auto repeat({cols}, minmax(0, 1fr))">
     <span class="pkf">≈ {from.toUpperCase()}</span>
-    {#each chips.slice(0, 2 * cols) as c (c.id)}
+    {#each chips.slice(0, cols) as c (c.id)}
       <button class="nx" title="{c.name} → deck {to.toUpperCase()}" onclick={() => loadTrack(c.id, to)}>
         <span class="nn">{c.name}</span>
         <span class="nm">

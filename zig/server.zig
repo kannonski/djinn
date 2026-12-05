@@ -789,7 +789,11 @@ pub const Server = struct {
             }
             try c.keepMine(s.io, id, mine[0..l.len]);
         } else try c.keepMine(s.io, id, null);
-        const fresh = try c.read(s.gpa, s.io, id) orelse return error.NoSections;
+        // Found before club names, so found again once the stems are in.
+        const fresh = try c.read(s.gpa, s.io, id) orelse {
+            for (0..2) |i| s.setSections(@intCast(i), id, .{ .id = id });
+            return;
+        };
         defer s.gpa.free(fresh);
         for (0..2) |i| {
             const copy = s.gpa.dupe(sectioncache.Section, fresh) catch continue;
