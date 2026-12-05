@@ -265,8 +265,8 @@ re-scored exactly on the best 1,024), the shown likeness their mean. A click loa
 picks how: Rows (the first two pinned atop the list, in its columns), Chips
 (two lines of as many as fit, up to 16, with how alike they sound in bars;
 the default) or Sections (the first two with their sections: a tap picks the
-track and where it comes in, then load or Plan; rows while the other deck
-plays). Plan keeps them under each deck, up to five.
+track and where it comes in, then load, or ARM under the waves, which loads
+it too; rows while the other deck plays).
 
 Left of the list, a tree (`zig/lists.zig`, a strip above it on a phone):
 the whole library; the history, a list per night of the tracks a deck played
@@ -290,11 +290,23 @@ while a deck plays; djinn then lets everything go (marks saved, the
 controller handed back, its tools stopped), starts again in place on the new
 folder, and the page reloads once it is back, in about a second.
 
-Above the waves, the top line: Live/Plan on a phone (on the Mac, atop the
-tree), tonight's gig (the gig whose name has today's day/month, such as
+Above the waves, the top line: tonight's gig (the gig whose name has today's day/month, such as
 "Rex 19/12"), how long tonight's history has run and its tracks, the energy
 of each (1-10, as journey rows show it), the clock, the link to djinn, full
 screen (where the browser has it) and the settings.
+
+Under the waves, the transition from the deck playing to the other: cut,
+blend, echo or stems and its length, A's sections still ahead (with the time
+until each) to start on, then ARM (on that bar), now (on the next bar) or ×.
+B comes in on the bar it is cued on, which its pads set, or on the section
+of a pick. Each deck: its name, ⓘ, the tempo, ♪ (key lock), the key, the
+beat counter and ⏏ (`unload`, refused while the deck plays: its marks are
+saved, a load on its way dropped); then its overview, play and its sections
+as pads. A pad jumps at once, as far into the bar and the beat as the deck
+was (`jump` with `now`), or, set in Settings, Display, Pads, on its next
+beat; on a stopped deck it moves the cue. On a 121 BPM track a pad was heard
+28-502 ms after the press on the next beat, 10-47 ms at once. There is no
+pitch fader on the page: tempo comes from sync, a plan or the Rane.
 
 Made for hundreds of thousands of tracks (`zig/library.zig`):
 
@@ -360,10 +372,8 @@ and a style: any, or one picked from the library's (search, the recent ones,
 each family's most common first, with their tracks), only tracks with it
 among theirs as the list's style filter counts them; the picks then show it.
 Clicking a pick goes on from it, the way so far as a trail beside them (click
-back along it); A/B or a drag loads one. In Plan, under each deck, the
-sounds-like row gives way to the plan: the tracks picked on the trail after
-the deck's, tapped onto the other deck. The choices and the mode are remembered by the
-browser.
+back along it); A/B or a drag loads one. The choices and the mode are
+remembered by the browser.
 
 Picks are within 8% of the tempo (half and double time too), never on a deck,
 in tonight's history or already on the trail. The tempo is where the mix

@@ -1,6 +1,6 @@
 <script lang="ts">
   // A deck's sections as pads: lit where it plays, dashed while a jump waits
-  // for its moment. A pad fires on press; a scroll that starts on one takes
+  // for the next beat (Settings › Display › Pads). A pad fires on press; a scroll that starts on one takes
   // its jump back.
   import type { DeckId } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
@@ -20,7 +20,7 @@
   function press(e: PointerEvent, bar: number) {
     if (e.button > 0 || !t?.gridOk) return;
     const wait = waits(bar);
-    send(wait ? { type: 'jump', deck: d } : { type: 'jump', deck: d, at: barBeat(t, bar) });
+    send(wait ? { type: 'jump', deck: d } : { type: 'jump', deck: d, at: barBeat(t, bar), now: ui.jump === 'now' });
     pressed = { bar, sent: !wait };
   }
   function scrolled() {

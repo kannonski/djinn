@@ -5,9 +5,7 @@
   import { clamp, keyColor, mmss } from '../lib/util';
   import { ctx2d, DOUBT, drawIdle, layers, offscreen, paint, shownMode } from '../lib/wave';
   import { painter, tick, ui } from '../lib/ui.svelte';
-  import Fader from './Fader.svelte';
   import Pads from './Pads.svelte';
-  import Next from './Next.svelte';
   import { openInfo } from '../lib/info.svelte';
 
   let { d }: { d: DeckId } = $props();
@@ -80,15 +78,6 @@
   // The DJ's bar 1s on the overview: a tap takes one back.
   const pins = $derived(k?.loaded && t?.beats && t.duration > 0 ? t.ones.map((b) => ({ b, at: secOf(t, b) })) : []);
 
-  // ═══ pitch: ±8% varispeed, centre detent, double-tap to zero ═══
-  const RANGE = 0.08;
-  const pitch01 = (p: number) => clamp(p / (2 * RANGE) + 0.5, 0, 1);
-  const pitchOf = (v: number) => (v - 0.5) * 2 * RANGE;
-  const fmtPitch = (v: number) => {
-    const p = pitchOf(v) * 100;
-    return `${p >= 0 ? '+' : ''}${p.toFixed(1)}%`;
-  };
-
   // ═══ a file dropped on the deck ═══
   function uploadTo(file: File) {
     upload = `uploading ${file.name}`;
@@ -136,6 +125,9 @@
     {#if libId != null && !upload}<button class="ibtn" aria-label="About this track" onclick={() => openInfo(libId)}>i</button>{/if}
     <div class="readout">
       <span class="chip"><b>{k?.bpm ? (k.bpm * (1 + k.pitch)).toFixed(1) : '–'}</b><span class="u">BPM</span></span>
+      <button class="dbtn" class:on={k?.keylock} aria-pressed={!!k?.keylock} aria-label="Key lock" title="Key lock" onclick={() => send({ type: 'keylock', deck: d, on: !k?.keylock })}
+        ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" /></svg></button
+      >
       <span class="chip key"><b style:color={keyColor(k?.camelot)}>{k?.camelot || '–'}</b></span>
       <span class="bars" class:odd={counter?.odd} style="--acc:#ffb020" title="Beat of the bar; tap the one that should be 1">
         {#each Array.from({ length: counter?.n ?? 0 }, (_, j) => j) as j}
@@ -143,6 +135,9 @@
         {/each}
       </span>
     </div>
+    <button class="dbtn" disabled={!k?.loaded || k.playing} aria-label="Unload" title="Unload" onclick={() => send({ type: 'unload', deck: d })}
+      ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17h14v2H5zm7-12L5.33 15h13.34z" /></svg></button
+    >
   </div>
   <div class="deck-body">
     <div class="deck-main">
@@ -166,10 +161,5 @@
         <Pads {d} />
       </div>
     </div>
-    <div class="pitch-col">
-      <Fader value={pitch01(k?.pitch ?? 0)} label={fmtPitch} oninput={(v) => send({ type: 'pitch', deck: d, value: pitchOf(v) })} />
-      <button class="keybtn" class:on={k?.keylock} title="Key lock (master tempo)" onclick={() => send({ type: 'keylock', deck: d, on: !k?.keylock })}>KEY</button>
-    </div>
   </div>
-  {#if ui.view === 'plan'}<Next {d} />{/if}
 </section>

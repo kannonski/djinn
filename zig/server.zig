@@ -366,10 +366,12 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, plan, plan_cancel },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, plan, plan_cancel },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
+        /// A jump lands at once instead of on the next beat.
+        now: bool = false,
         secs: ?f32 = null,
         band: ?enum { low, mid, high } = null,
         fx: ?djinn.fx.Kind = null,
@@ -429,9 +431,9 @@ pub const Server = struct {
             .bar => e.shiftBar(d, std.math.lossyCast(i8, c.value orelse return error.MissingValue)),
             // at: the grid beat that is bar 1 from there on; on false drops it
             .bar_one => e.barOne(d, c.at orelse return error.MissingValue, c.on orelse true),
-            // at: the grid beat to go on from, at the deck's next bar (cued
-            // there if stopped); none drops the jump waiting
-            .jump => e.barJump(d, c.at),
+            // at: the grid beat to go on from, on the deck's next beat or
+            // now (cued there if stopped); none drops the jump waiting
+            .jump => e.barJump(d, c.at, c.now),
             // value: -1 (low-pass closed) to 1 (high-pass open), 0 off
             .filter => deck.setFilter(c.value orelse return error.MissingValue),
             .stem => deck.setStem(c.stem orelse return error.MissingStem, c.value orelse return error.MissingValue),
@@ -448,6 +450,7 @@ pub const Server = struct {
                     return error.NoThread;
                 };
             },
+            .unload => s.unload(d),
             // deck: the one coming in; at: the outgoing deck's bar, none
             // for its next; entry: the incoming deck's bar landing there;
             // beats: how long both play
@@ -475,6 +478,21 @@ pub const Server = struct {
     pub fn loadFile(s: *Server, d: u1, path: []const u8) void {
         const p = s.gpa.dupe(u8, path) catch return;
         s.tasks.concurrent(s.io, loadPath, .{ s, d, s.ask(d), p }) catch s.gpa.free(p);
+    }
+
+    /// Empties deck `d` unless it plays, dropping a load still on its way;
+    /// its marks are saved first.
+    fn unload(s: *Server, d: u1) void {
+        s.deck_locks[d].lockUncancelable(s.io);
+        defer s.deck_locks[d].unlock(s.io);
+        if (s.engine.decks[d].playing.load(.monotonic)) return;
+        _ = s.ask(d);
+        s.flushMarks();
+        s.engine.unload(d);
+        if (s.stream) |*x| x.drop(d);
+        s.lib_ids[d].store(lib_none, .monotonic);
+        _ = s.loads[d].fetchAdd(1, .monotonic);
+        s.shown(d);
     }
 
     /// A load of deck `d` asked for: its number, as `load` takes it.

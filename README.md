@@ -103,10 +103,11 @@ just release              # optimized self-contained binary
 
 Commands (JSON): `{"type":"play","deck":"a"}` · `pause` · `seek{secs}` ·
 `gain{value 0..1}` · `trim{value 0..2}` (pre-EQ) ·
-`pitch{value ±0.5}` (varispeed rate offset; UI uses ±8%) ·
+`pitch{value ±0.5}` (varispeed rate offset; the Rane's tempo fader) ·
 `keylock{on: bool}` (master tempo) ·
 `eq{band:"low|mid|high", value 0..2}` (0 = kill, 1 = flat) ·
-`xfade{value 0..1}` (A→B) · `master{value 0..1}` · `load{path}`.
+`xfade{value 0..1}` (A→B) · `master{value 0..1}` · `load{path}` ·
+`unload` (not while the deck plays).
 State pushes at 10 Hz: per-deck transport/analysis + mixer + peak levels.
 Same snapshot at `GET /api/status`; full waveform at `GET /track/:deck`.
 

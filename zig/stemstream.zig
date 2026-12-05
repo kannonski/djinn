@@ -187,6 +187,13 @@ pub const Stream = struct {
         if (s.decks[d].gen == gen) s.leave(d);
     }
 
+    /// Deck `d` was emptied.
+    pub fn drop(s: *Stream, d: u1) void {
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
+        s.leave(d);
+    }
+
     /// Deck `d` plays track `id` from `at_secs` now: its stems are wanted
     /// from there.
     pub fn moved(s: *Stream, d: u1, id: u64, at_secs: f64) void {

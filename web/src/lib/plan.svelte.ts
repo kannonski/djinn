@@ -1,12 +1,11 @@
 // The plan: what gets mixed and how. A's section (`at`, a bar of the deck
 // going out), track B (the incoming deck's, or a pick not loaded yet), B's
-// section (`entry`) and the transition (kind and length). The engine runs
-// it once armed (zig/plan.zig).
+// section (`entry`: where B is cued, or the pick's chosen one) and the
+// transition (kind and length). The engine runs it once armed (zig/plan.zig).
 import type { DeckId, PlanKind } from './protocol';
 import { DECKS, other } from './protocol';
 import { S, onState, send } from './live.svelte';
-import { barBeat, barNow, barOf, decks, peeks, phraseOf, secOf, Track } from './track.svelte';
-import { at as seriesAt, BANDS, STEMS, type Envelopes } from './wave';
+import { barBeat, barNow, barOf, beatAt, decks, peeks, phraseOf, Track } from './track.svelte';
 import { redraw } from './ui.svelte';
 
 export const KINDS: { id: PlanKind; icon: string; lens: number[]; len: number }[] = [
@@ -15,17 +14,14 @@ export const KINDS: { id: PlanKind; icon: string; lens: number[]; len: number }[
   { id: 'echo', icon: 'M5 6v12M10 8v8M15 10v4M20 11v2', lens: [1, 2, 4], len: 2 },
   { id: 'stems', icon: 'M4 6h16M4 10h11M4 14h14M4 18h8', lens: [8, 16, 32], len: 32 },
 ];
-export const VIEW_BARS = 96;
-
 type Pend = { id: number; to: DeckId; entry: number; arm: boolean; t: number };
-type Drag = { what: 'at' | 'entry'; x: number; from: number; ppb: number; v0: number };
 
 export const PL = $state({
   kind: 'blend' as PlanKind,
   len: 32,
   /** The outgoing deck's bar it starts on; null: as late as the track lets it play out. */
   at: null as number | null,
-  /** The incoming track's bar heard first. */
+  /** The pick's bar heard first. */
   entry: 1,
   out: 'a' as DeckId,
   /** The engine's track number on the incoming deck, last seen. */
@@ -38,7 +34,6 @@ export const PL = $state({
   pend: null as Pend | null,
   /** The engine picked the next bar to start on. */
   follow: false,
-  drag: null as Drag | null,
 });
 // What this page last sent, so the engine's echo of it is not taken back in.
 let sent = '', sentAt = 0;
@@ -57,9 +52,15 @@ export type Shown = {
   at: number;
   entry: number;
   inOk: boolean;
-  /** The lanes' first bar. */
-  v0: number;
 };
+
+/** The bar deck `d` is cued on, if loaded and gridded. */
+export function cueBar(d: DeckId): number | null {
+  const k = S()?.decks[d], t = decks[d];
+  if (!k?.loaded || !t?.gridOk || k.cue_secs == null) return null;
+  const b = beatAt(t, k.cue_secs);
+  return b == null ? null : Math.max(1, Math.round(barOf(t, b)));
+}
 
 /** The plan shown: the engine's once armed, else the one being made. */
 export function planShown(): Shown | null {
@@ -76,9 +77,10 @@ export function planShown(): Shown | null {
     const lo = phraseOf(barNow(out) + 1) + 8;
     at = Math.max(PL.at ?? phraseOf(Math.floor(A.barsIn) + 1 - Math.max(len, 1)), lo);
   }
-  const v0 = PL.drag?.what === 'at' ? PL.drag.v0 : at - 32;
   const B = PL.pick != null ? (peeks.get(PL.pick)?.track ?? null) : decks[to];
-  return { out, to, A, B, peek: PL.pick != null, state: p ? p.state : 'plan', kind, len, at, entry: PL.entry, inOk: !!B?.gridOk, v0 };
+  // Running, B plays from where the engine started it.
+  const entry = PL.pick != null ? PL.entry : p?.state === 'running' && B?.gridOk ? Math.round(barOf(B, p.entry)) : (cueBar(to) ?? 1);
+  return { out, to, A, B, peek: PL.pick != null, state: p ? p.state : 'plan', kind, len, at, entry, inOk: !!B?.gridOk };
 }
 
 /** The first bar of deck `d` a plan can still start on. */
@@ -94,11 +96,12 @@ export function aSections(P: Shown): { bar: number; name: string }[] {
 
 const planKey = (kind: string, to: DeckId, entry: number, beats: number) => `${kind}|${to}|${Math.round(entry * 4)}|${Math.round(beats)}`;
 
-/** The plan to the engine, starting on A's bar `at` (null: the next bar). */
-export function planSend(at: number | null) {
+/** The plan to the engine, starting on A's bar `at` (null: the next bar),
+ * B coming in on bar `entry` (else as shown). */
+export function planSend(at: number | null, entryBar?: number) {
   const P = planShown(), B = P && decks[P.to];
   if (!P?.inOk || !B?.gridOk) return;
-  const beats = P.kind === 'cut' ? 0 : P.len * 4, entry = barBeat(B, P.entry);
+  const beats = P.kind === 'cut' ? 0 : P.len * 4, entry = barBeat(B, entryBar ?? P.entry);
   send({ type: 'plan', kind: P.kind, deck: P.to, at: at === null ? undefined : barBeat(P.A, at), entry, beats });
   sent = planKey(P.kind, P.to, entry, beats);
   sentAt = performance.now();
@@ -107,8 +110,8 @@ export function planSend(at: number | null) {
 }
 
 /** A change to an armed plan goes to the engine at once. */
-export function planChanged() {
-  if (S()?.plan?.state === 'armed') planSend(planShown()!.at);
+export function planChanged(entryBar?: number) {
+  if (S()?.plan?.state === 'armed') planSend(planShown()!.at, entryBar);
   redraw();
 }
 
@@ -129,6 +132,9 @@ onState((s) => {
       PL.inTrack = s.decks[to].track;
       sent = key;
     }
+    // Armed, B cued elsewhere (its pads): B comes in there.
+    const c = cueBar(to);
+    if (p.state === 'armed' && PL.pick == null && !PL.pend && c != null && B?.gridOk && c !== Math.round(barOf(B, p.entry)) && performance.now() - sentAt > 400) planSend(p.at == null ? null : Math.round(barOf(A!, p.at)), c);
     return;
   }
   sent = '';
@@ -144,8 +150,9 @@ onState((s) => {
     const B = decks[to];
     if (s.library?.decks[DECKS.indexOf(to)] === x.id && B?.gridOk && B.key === `${to}:${t}`) {
       Object.assign(PL, { pend: null, inTrack: t, pick: null, entry: x.entry });
+      send({ type: 'jump', deck: to, at: barBeat(B, x.entry) });
       const P = planShown();
-      if (x.arm && P) planSend(P.at);
+      if (x.arm && P) planSend(P.at, x.entry);
     }
   } else if (t !== PL.inTrack) Object.assign(PL, { inTrack: t, entry: 1, pick: null, chosen: false });
 });
@@ -166,36 +173,4 @@ export function setAt(v: number) {
   PL.at = v;
   PL.follow = false;
   planChanged();
-}
-export function setEntry(v: number) {
-  if (v === PL.entry) return;
-  PL.entry = v;
-  planChanged();
-}
-
-// Where a track's sound changes most, a phrase at a time: its first bar and
-// up to four more, to come in on when it has no sections.
-const chipCache = new WeakMap<Track, { key: string; bars: number[] }>();
-export function entryChips(t: Track): number[] {
-  const key = `${t.gen}|${t.barKey}|${!!t.stems}`, c = chipCache.get(t);
-  if (c?.key === key) return c.bars;
-  const E: Envelopes | null = t.stems || t.bands, names = t.stems ? STEMS : BANDS;
-  let bars = [1];
-  if (E && t.gridOk) {
-    const last = Math.floor(t.barsIn);
-    const prof: { b: number; v: number[] }[] = [];
-    for (let b = 1; b + 8 <= last + 1; b += 8) {
-      const t0 = secOf(t, barBeat(t, b)), t1 = secOf(t, barBeat(t, b + 8));
-      prof.push({ b, v: names.map((n) => Math.sqrt(seriesAt(E[n] as Float32Array, E.rate, t0, t1 - t0, true) / E.norm)) });
-    }
-    bars = prof
-      .map((x, i) => ({ b: x.b, s: i === 0 ? Infinity : x.v.reduce((s, v, j) => s + Math.abs(v - prof[i - 1].v[j]), 0) }))
-      .filter((x) => x.b === 1 || x.b + 16 <= last + 1)
-      .sort((x, y) => y.s - x.s)
-      .slice(0, 5)
-      .map((x) => x.b)
-      .sort((x, y) => x - y);
-  }
-  chipCache.set(t, { key, bars });
-  return bars;
 }

@@ -19,17 +19,9 @@ body {
   display: flex; flex-direction: column; gap: .9rem;
 }
 
-/* ── over the waves: Live or Plan, the link, the settings ── */
+/* ── over the waves: tonight, the link, the settings ── */
 .vbar { display: flex; align-items: center; gap: .55rem; min-height: 30px; }
-.vseg { display: flex; padding: 2px; border-radius: 9px; background: var(--well); border: 1px solid var(--line); }
-.vseg button {
-  appearance: none; border: 0; cursor: pointer; font: inherit; font-size: .74rem; font-weight: 650; height: 26px; padding: 0 .7rem;
-  border-radius: 7px; display: flex; align-items: center; gap: .4rem; background: none; color: var(--dim); touch-action: manipulation;
-}
-.vseg button.on { background: var(--ink); color: var(--bg); }
-.vseg svg, .vgear svg, .snav svg, .scard svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-.tvseg { margin: 0 0 .5rem; flex: none; }
-.tvseg button { flex: 1; justify-content: center; }
+.vgear svg, .snav svg, .scard svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .tgap { flex: 1; }
 .tlc { display: inline-flex; align-items: center; gap: .4rem; height: 26px; padding: 0 .65rem; border-radius: 8px; background: var(--well); border: 1px solid var(--line); color: var(--dim); font-size: .74rem; white-space: nowrap; font-variant-numeric: tabular-nums; flex: none; }
 .tgig { flex: 0 1 auto; min-width: 0; }
@@ -207,6 +199,13 @@ button.ibtn:hover { color: var(--ink); border-color: #ffffff70; }
 .chip b { color: var(--ink); font-weight: 700; font-size: .82rem; }
 .chip.key b { font-size: .78rem; }
 .chip .u { font-size: .58rem; letter-spacing: .1em; }
+.dbtn {
+  appearance: none; cursor: pointer; flex: none; width: 34px; height: 30px; padding: 0; display: grid; place-items: center;
+  border-radius: 8px; border: 1px solid var(--line); background: var(--well); color: var(--dim); touch-action: manipulation;
+}
+.dbtn svg { width: 17px; height: 17px; fill: currentColor; }
+.dbtn.on { color: var(--acc); border-color: #ffb02080; background: #ffb02014; }
+.dbtn:disabled { opacity: .3; cursor: default; }
 .bars { display: flex; gap: 2px; }
 .bars:empty { display: none; }
 .bars button {
@@ -248,23 +247,9 @@ button.play.on svg { fill: var(--on-acc); }
 
 .panel.drag { outline: 1px dashed #ffffff55; outline-offset: -1px; }
 
-.vfader { width: 56px; height: 138px; position: relative; touch-action: none; cursor: ns-resize; }
-.vfader .vnotch { position: absolute; left: 50%; top: 50%; width: 20px; height: 2px; transform: translate(-50%, -50%); background: #ffffff26; }
-.vfader .rail { position: absolute; left: 50%; top: 6px; bottom: 6px; width: 5px; transform: translateX(-50%);
-  background: var(--well); border-radius: 3px; border: 1px solid var(--line); }
-.vfader .cap {
-  position: absolute; left: 50%; width: 44px; height: 22px; transform: translate(-50%, 50%);
-  background: linear-gradient(180deg, #34353d 0%, #26272d 45%, #1c1d22 55%, #26272d 100%);
-  border: 1px solid #ffffff1c; border-radius: 6px; bottom: 30%;
-  box-shadow: 0 5px 14px -4px #000;
-}
-.vfader .cap::after { content: ""; position: absolute; left: 5px; right: 5px; top: 50%; height: 2px; transform: translateY(-50%); border-radius: 1px; }
-.vfader[data-accent="a"] .cap::after { background: var(--a); box-shadow: 0 0 6px var(--a-soft); }
-.vfader[data-accent="b"] .cap::after { background: var(--b); box-shadow: 0 0 6px var(--b-soft); }
-.vfader[data-accent="p"] .cap::after { background: #fff; box-shadow: 0 0 6px #ffffff66; }
 
 /* pitch column beside each deck's waveforms */
-.deck-body { display: grid; grid-template-columns: 1fr 58px; gap: .7rem; align-items: stretch; }
+.deck-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: .7rem; align-items: stretch; }
 .deck-main { min-width: 0; display: flex; flex-direction: column; gap: .7rem; }
 .prow { display: flex; gap: .4rem; margin-top: auto; }
 .spads { display: flex; gap: .4rem; min-width: 0; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x mandatory; }
@@ -315,7 +300,6 @@ button.play.on svg { fill: var(--on-acc); }
 .nxdt span { font-size: .74rem; color: var(--dim); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nxdt span i { font-style: normal; font-weight: 650; } .nxdt span b { color: var(--ink); }
 .nxld { min-height: 52px; padding: 0 .8rem; font-size: .8rem; font-weight: 650; }
-.pbtn.nxpl { color: var(--acc); border-color: #ffb02066; }
 .nxx { width: 52px; min-height: 52px; display: grid; place-items: center; padding: 0; }
 .nxarm {
   appearance: none; cursor: pointer; font: inherit; min-width: 92px; min-height: 52px; border: 0; border-radius: 12px;
@@ -332,19 +316,6 @@ button.play.on svg { fill: var(--on-acc); }
   .nxr { grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); align-items: center; gap: .7rem; padding: .3rem .4rem .3rem .6rem; }
   .nxs { height: 28px; }
 }
-.pitch-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: .3rem; }
-/* fader takes the space LEFT OVER after the label + KEY button (height:100%
-   here would push them out of the panel and make them unclickable) */
-.pitch-col .vfader { flex: 1 1 auto; height: auto; min-height: 72px; }
-.pitch-col .flabel, .pitch-col .keybtn { flex-shrink: 0; }
-.keybtn {
-  appearance: none; cursor: pointer; border: 1px solid #ffffff22; background: transparent;
-  color: var(--dim); font-size: .62rem; font-weight: 800; letter-spacing: .14em;
-  align-self: stretch; padding: .6rem .2rem; border-radius: 8px; transition: all .15s ease;
-  touch-action: manipulation; min-height: 40px;
-}
-.keybtn.on { color: var(--on-acc); border-color: var(--acc); background: var(--acc); }
-.flabel { font-size: .6rem; letter-spacing: .16em; color: var(--dim); text-transform: uppercase; text-align: center; margin-top: .25rem; font-variant-numeric: tabular-nums; }
 
 /* ── library ────────────────────────────────────── */
 .lib { padding: .7rem .7rem 0; display: grid; grid-template-columns: 1fr; gap: .5rem; }
@@ -393,6 +364,12 @@ button.play.on svg { fill: var(--on-acc); }
 .lib .st.ok.s1 { border-color: #34d39966; color: var(--cue); }
 .lib .st:hover { border-color: #ffffff60; }
 @media (max-width: 600px) { .lib .st + .st { display: none; } .lib .md { display: none; } }
+/* A phone: the name and ⏏ on one line, the readout under them. */
+@media (max-width: 600px) {
+  .deck-head { flex-wrap: wrap; row-gap: .45rem; }
+  .deck-head .tname { flex: 1 1 0; }
+  .readout { order: 3; flex-basis: 100%; margin-left: 0; }
+}
 .lib tbody tr { -webkit-touch-callout: none; }
 .lib tr.pin { cursor: pointer; }
 .lib tr.pin td { height: var(--rh, 33px); box-sizing: border-box; background: color-mix(in srgb, var(--cue) 7%, var(--panel)); border-top-color: transparent; }
@@ -523,23 +500,8 @@ button.ld.a:hover, button.ld.b:hover { color: var(--acc); border-color: var(--ac
 #toast { position: fixed; bottom: 1.2rem; left: 50%; transform: translateX(-50%); z-index: 60; background: #7f1d1d; padding: .55rem .9rem; border-radius: 10px; display: none; }
 
 
-/* ── plan: the next transition, the outgoing deck's bars over the incoming one's ── */
-.board > .plan { display: none; }
-.board.planning > .plan { display: flex; }
-.board.planning > .waves { display: none; }
-.plan { padding: .7rem; gap: .7rem; }
-.plan-tracks { display: grid; gap: .55rem; }
-.pt { display: flex; align-items: center; gap: .6rem; min-width: 0; }
-.pt .pn { flex: 1; min-width: 0; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pt .pn.empty { color: var(--dim); font-weight: 450; }
-.pt .pm { text-align: right; color: var(--dim); font-size: .72rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pt .pm b { display: block; color: var(--ink); font-size: .9rem; font-weight: 650; }
-.pt.peek .deck-tag { background: transparent; outline: 1.5px dashed #ffffff59; outline-offset: -1.5px; }
-.pstep { color: var(--dim); font-size: .74rem; font-variant-numeric: tabular-nums; }
-.pnx { width: 44px; padding: 0; font-size: 1.2rem; line-height: 1; }
-#lanes { display: block; width: 100%; height: 244px; touch-action: none; cursor: grab; }
-#lanes.fixed { cursor: default; }
-.plan-bar { display: flex; flex-direction: column; gap: .6rem; }
+/* ── under the waves: the next transition ── */
+.plan-bar { display: flex; flex-direction: column; gap: .6rem; margin-top: .2rem; }
 .plan-bar > * { order: 2; }
 .plan-bar > .pe, .plan-bar > .pfaders { order: 0; }
 .plan-bar > .pgo { order: 3; }
@@ -554,8 +516,8 @@ button.ld.a:hover, button.ld.b:hover { color: var(--acc); border-color: var(--ac
 .pk svg { width: 20px; height: 20px; }
 .pk.on { background: var(--acc); border-color: var(--acc); color: var(--on-acc); }
 .plens { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
-.plens:empty, .psep { display: none; }
-.pl { font-size: .8rem; font-weight: 650; }
+.plens:empty { display: none; }
+.pl { min-height: 40px; font-size: .8rem; font-weight: 650; }
 .pl.on { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 .pe { display: flex; align-items: center; gap: .4rem; min-width: 0; }
 .pe[hidden], .pfaders[hidden] { display: none; }
@@ -565,7 +527,6 @@ button.ld.a:hover, button.ld.b:hover { color: var(--acc); border-color: var(--ac
 .pchips.many .pc { flex: none; width: 62px; scroll-snap-align: start; }
 .pc.on { background: #ffb0201a; border: 1.5px solid var(--acc); color: #ffc65c; }
 .pc small { margin-left: .3em; font-size: .66rem; font-weight: 600; color: var(--dim); }
-.plan-tracks .pa .deck-tag { display: none; }
 .pfaders { display: flex; gap: 1.2rem; min-height: 56px; align-items: flex-end; }
 .pfg { display: flex; align-items: flex-end; gap: .3rem; }
 .pfg .deck-tag { align-self: center; margin-right: .2rem; }
@@ -575,10 +536,10 @@ button.ld.a:hover, button.ld.b:hover { color: var(--acc); border-color: var(--ac
 .pf i { position: relative; width: 12px; height: 26px; border-radius: 6px; background: var(--well); border: 1.5px solid #ffffff1f; overflow: hidden; }
 .pf i b { position: absolute; left: 0; right: 0; bottom: 0; background: var(--ink); }
 .pf.taken i { border-color: #fff; }
-.pgo { display: grid; grid-template-columns: minmax(0, 1fr) 52px; gap: .6rem; }
+.pgo { display: grid; grid-template-columns: minmax(0, 1fr) auto 52px; gap: .5rem; }
 .parm {
-  grid-column: 1 / -1; position: relative; overflow: hidden; appearance: none; cursor: pointer; font: inherit;
-  min-height: 68px; border: 0; border-radius: 16px; background: var(--acc); color: var(--on-acc);
+  position: relative; overflow: hidden; appearance: none; cursor: pointer; font: inherit;
+  min-height: 56px; border: 0; border-radius: 16px; background: var(--acc); color: var(--on-acc);
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; font-variant-numeric: tabular-nums;
 }
 .parm b { position: relative; font-size: 1.15rem; font-weight: 800; letter-spacing: .05em; }
@@ -588,36 +549,24 @@ button.ld.a:hover, button.ld.b:hover { color: var(--acc); border-color: var(--ac
 .parm.armed { background: #ffb0201a; border: 2px solid var(--acc); color: #ffc65c; cursor: default; opacity: 1; }
 .parm.armed b::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--acc); margin-right: 8px; vertical-align: middle; }
 .parm.running { background: #17130b; border: 1px solid #ffb02066; color: #ffc65c; cursor: default; opacity: 1; }
-.pnow { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: .95rem; font-weight: 700; min-height: 52px; }
+.pnow { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 .9rem; font-size: .95rem; font-weight: 700; min-height: 52px; }
 .px { min-height: 52px; display: grid; place-items: center; padding: 0; }
-@media (max-width: 939px) {
-  .board.planning > .deck-a, .board.planning > .deck-b, .board.planning > .lib { display: none; }
-}
 
 /* ── a Mac-size window: the whole of it, the library taking what is left ── */
 @media (min-width: 940px) {
   body { height: 100dvh; padding: .7rem; gap: .7rem; }
   .board { flex: 1 1 0; min-height: 0; gap: .7rem; grid-template-rows: auto auto minmax(200px, 1fr); align-items: stretch; }
-  .keybtn { min-height: 32px; padding: .35rem .2rem; }
   .board > .lib { min-height: 0; overflow: hidden; grid-template-rows: minmax(0, 1fr); }
   .lib-main { min-height: 0; }
   .lib-list { flex: 1 1 0; height: auto; min-height: 0; }
   .jy { min-height: 0; overflow-y: auto; }
   .zoom { height: clamp(80px, 11vh, 240px); }
-  .plan-tracks { display: none; }
-  #lanes { height: clamp(220px, 28vh, 330px); }
   .plan-bar { flex-direction: row; flex-wrap: wrap; align-items: center; gap: .6rem .75rem; }
   .plan-bar > * { order: 0; }
-  .plan-bar > .pgo { order: 1; }
-  .plan-bar > .psep { order: 2; }
-  .plan-bar > .pe, .plan-bar > .pfaders { order: 3; }
   .pkinds, .plens { display: flex; gap: .4rem; }
   .pk { min-width: 68px; padding: 0 .6rem; }
   .pl { min-height: 52px; padding: 0 .9rem; }
-  /* The chips' row: A's, then B's. */
-  .psep { display: block; flex-basis: 100%; height: 0; }
-  .pe.pa { padding-right: .4rem; border-right: 1px solid var(--line); }
-  .pe { flex: 0 1 auto; }
+  .pe { flex: 1 1 160px; }
   .pchips { display: flex; overflow-x: auto; scrollbar-width: none; }
   .pc { flex: none; width: 58px; min-height: 52px; }
   .pa .pc { width: 72px; }

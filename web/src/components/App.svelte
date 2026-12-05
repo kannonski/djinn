@@ -6,19 +6,19 @@
   import Settings from './Settings.svelte';
   import TrackInfo from './TrackInfo.svelte';
   import Zoom from './Zoom.svelte';
-  import PlanPanel from './PlanPanel.svelte';
+  import Mix from './Mix.svelte';
   import Deck from './Deck.svelte';
   import Tree from './Tree.svelte';
   import LibList from './LibList.svelte';
   import Journey from './Journey.svelte';
 </script>
 
-<div class="board" class:planning={ui.view === 'plan'}>
+<div class="board">
   <section class="panel waves" style="grid-area:w">
     <ViewBar />
     {#each DECKS as d}<Zoom {d} />{/each}
+    <Mix />
   </section>
-  <PlanPanel />
   {#each DECKS as d}<Deck {d} />{/each}
   <section class="panel lib" style="grid-area:lib">
     <Tree />

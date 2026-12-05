@@ -1,15 +1,15 @@
 // What comes next: the tracks that sound most like a deck's and mix with it
-// (tempo within 8%, a compatible key), or on the journey, the trail after it.
-// Live shows them above the library for the deck playing; Plan under each
-// deck, and under the deck going out, while the other is free, each with its
-// sections: a tap picks track B and B's section.
+// (tempo within 8%, a compatible key), or on the journey, the trail after it,
+// shown above the library for the deck playing. With their sections (Settings
+// › Display › Picks), while the other deck is free: a tap picks track B and
+// B's section.
 import type { AlikeRow, DeckId } from './protocol';
 import { DECKS, other } from './protocol';
-import { S, onState } from './live.svelte';
+import { S, onState, send } from './live.svelte';
 import { JY } from './journey.svelte';
 import { loadTrack } from './library.svelte';
 import { PL, planChanged, planShown, planSend } from './plan.svelte';
-import { peek, peekTrim } from './track.svelte';
+import { barBeat, decks, peek, peekTrim } from './track.svelte';
 import { toast, ui } from './ui.svelte';
 import { shortName } from './util';
 
@@ -41,15 +41,6 @@ export function nextOf(d: DeckId, n = 5): Candidate[] {
     });
   }
   return likes[d].picks.slice(0, n).map(([pid, name, bpm, camelot]) => ({ id: pid, name: shortName(name), bpm, camelot }));
-}
-
-/** What can come in after deck `out`'s track, in order: the incoming deck's own (null), then the tracks lined up. */
-export function pickList(out: DeckId): (number | null)[] {
-  const s = S();
-  if (!s) return [];
-  const to = other(out), onTo = s.library?.decks[DECKS.indexOf(to)];
-  const ids = nextOf(out).map((c) => c.id).filter((id) => id !== onTo);
-  return s.decks[to].loaded ? [null, ...ids] : ids;
 }
 
 /** Rows show under deck d: the deck going out, while the other is free. */
@@ -99,8 +90,8 @@ onState((s) => {
         .finally(() => (lk.busy = false));
     });
   }
-  // The picks shown with their sections are looked at ahead; the one tried in Plan with its waveform.
-  const rows = ui.view === 'plan' ? 5 : ui.picks === 'sections' ? 2 : 0;
+  // The picks shown with their sections are looked at ahead, the one chosen with its waveform.
+  const rows = ui.picks === 'sections' ? 2 : 0;
   if (rows && rowsShown(PL.out)) for (const c of nextOf(PL.out, rows)) peek(c.id, false, c.camelot);
   if (PL.pick != null) {
     const c = nextOf(PL.out).find((x) => x.id === PL.pick);
@@ -109,16 +100,18 @@ onState((s) => {
   peekTrim(new Set([PL.pick, ...DECKS.flatMap((d) => nextOf(d).map((c) => c.id))]));
 });
 
-/** A tap on a pick's section: track B and B's section. */
+/** A tap on a pick's section: track B and B's section (the incoming deck's
+ * own track: it is cued there). */
 export function choose(d: DeckId, id: number, bar: number) {
   if (PL.pend) return;
-  const onO = S()?.library?.decks[DECKS.indexOf(other(d))];
+  const to = other(d), s = S(), onO = s?.library?.decks[DECKS.indexOf(to)], B = decks[to];
   // An armed plan takes another entry, not another track.
-  if (S()?.plan && id !== onO) return toast('× the plan first');
+  if (s?.plan && id !== onO) return toast('× the plan first');
   PL.pick = id === onO ? null : id;
   PL.entry = bar;
   PL.chosen = true;
-  planChanged();
+  if (id === onO && B?.gridOk && !s?.decks[to].playing) send({ type: 'jump', deck: to, at: barBeat(B, bar) });
+  planChanged(bar);
 }
 
 /** The pick onto the incoming deck, coming in where chosen; armed, if `arm`. */
@@ -132,15 +125,4 @@ export async function nextGo(arm: boolean) {
   if (S()?.decks[P.to].playing) return toast(`${P.to.toUpperCase()} is playing`);
   PL.pend = { id: PL.pick, to: P.to, entry: PL.entry, arm, t: performance.now() };
   if (!(await loadTrack(PL.pend.id, P.to))) PL.pend = null;
-}
-
-/** ‹ › through the picks in Plan. */
-export function stepPick(step: number) {
-  const list = pickList(PL.out);
-  if (list.length < 2) return;
-  const id = list[(Math.max(0, list.indexOf(PL.pick)) + step + list.length) % list.length];
-  PL.pick = id;
-  PL.entry = 1;
-  PL.chosen = true;
-  planChanged();
 }

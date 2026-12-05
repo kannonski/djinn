@@ -4,7 +4,6 @@
   import { S, live } from '../lib/live.svelte';
   import { ui } from '../lib/ui.svelte';
   import { NIGHT, gigTonight, nightOn } from '../lib/tonight.svelte';
-  import ViewSeg from './ViewSeg.svelte';
 
   const conn = $derived(live.connected ? (S() ? `live · v${S()!.version}` : 'live') : live.epoch ? 'reconnecting' : 'connecting');
   let full = $state(!!document.fullscreenElement);
@@ -30,7 +29,6 @@
 <svelte:document onfullscreenchange={() => (full = !!document.fullscreenElement)} />
 
 <div class="vbar">
-  {#if !ui.wide}<ViewSeg />{/if}
   {#if gig}<span class="tlc tgig"><b>{gig}</b></span>{/if}
   {#if on}<span class="tlc"><b class="tbig">{played}</b><em>played · {NIGHT.energy.length} tracks</em></span>{/if}
   {#if spark}

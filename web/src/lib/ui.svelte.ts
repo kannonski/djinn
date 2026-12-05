@@ -12,10 +12,13 @@ const LOOKS: PicksLook[] = ['rows', 'chips', 'sections'];
 export const ASPECTS = ['sound', 'bpm', 'key', 'beats', 'style', 'mood', 'energy'] as const;
 export type Aspect = (typeof ASPECTS)[number];
 
+/** When a section pad's jump lands: at once, or on the deck's next beat. */
+export type JumpWhen = 'now' | 'beat';
+
 export const ui = $state({
-  view: stored<'live' | 'plan'>('djinn-view', 'live', (s) => (s === 'plan' ? 'plan' : 'live')),
   wave: stored<Mode>('djinn-wave', 'stems', (s) => (s === 'freq' ? 'freq' : 'stems')),
   picks: stored<PicksLook>('djinn-picks', 'chips', (s) => (LOOKS.includes(s as PicksLook) ? (s as PicksLook) : 'chips')),
+  jump: stored<JumpWhen>('djinn-jump', 'now', (s) => (s === 'beat' ? 'beat' : 'now')),
   match: stored<Aspect[]>('djinn-match', ['sound', 'key'], (s) => {
     const a = s.split(',').filter((x): x is Aspect => ASPECTS.includes(x as Aspect));
     return a.length ? a : ['sound', 'key'];
@@ -32,10 +35,9 @@ const wideQuery = window.matchMedia('(min-width: 940px)');
 ui.wide = wideQuery.matches;
 wideQuery.addEventListener('change', (e) => (ui.wide = e.matches));
 
-export function setView(v: 'live' | 'plan') {
-  ui.view = v;
-  store('djinn-view', v);
-  redraw();
+export function setJump(j: JumpWhen) {
+  ui.jump = j;
+  store('djinn-jump', j);
 }
 export function setWave(m: Mode) {
   ui.wave = m;

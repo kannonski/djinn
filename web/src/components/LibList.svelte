@@ -27,7 +27,7 @@
   // Live, picks as rows: the first two pinned atop the list (sections fall
   // back to them while the other deck plays).
   const pinFrom = $derived(
-    ui.view === 'live' && PK.from && (ui.picks === 'rows' || (ui.picks === 'sections' && !rowsShown(PK.from))) ? PK.from : null,
+    PK.from && (ui.picks === 'rows' || (ui.picks === 'sections' && !rowsShown(PK.from))) ? PK.from : null,
   );
   const pins = $derived(pinFrom ? likes[pinFrom].picks.slice(0, 2).map(([id, name, bpm, camelot, , st]): LibRow => [id, null, name, bpm, camelot, '', st, '', '']) : []);
   const refStyles = $derived(new Set(styles(ref ? LIB.deckRows[ref.j]?.[6] : '').map((s) => s.name)));
@@ -119,7 +119,7 @@
 {/snippet}
 
 <div class="lib-main">
-  {#if ui.view === 'live'}<Picks />{/if}
+  <Picks />
   <div class="lib-head">
     <input
       placeholder="Filter: words, a key like 8a, or a style"

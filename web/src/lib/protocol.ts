@@ -99,7 +99,8 @@ export type Command =
   | { type: 'pitch'; deck: DeckId; value: number }
   | { type: 'keylock'; deck: DeckId; on: boolean }
   | { type: 'bar_one'; deck: DeckId; at: number; on?: false }
-  | { type: 'jump'; deck: DeckId; at?: number }
+  | { type: 'jump'; deck: DeckId; at?: number; now?: boolean }
+  | { type: 'unload'; deck: DeckId }
   | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number }
   | { type: 'plan_cancel' };
 

@@ -1,8 +1,8 @@
 <script lang="ts">
-  // What comes next, under each deck in Plan and above the library in Live
-  // (sections). Under the deck going out, while the other is free: each
-  // pick's sections, a tap picks track B and B's section, and the dock loads
-  // it or opens Plan. Else compact chips that load a track onto the other deck.
+  // What comes next, above the library (Settings › Display › Picks ›
+  // Sections). While the other deck is free: each pick's sections, a tap picks
+  // track B and B's section, and the dock loads it (ARM, under the waves,
+  // loads it too). Else compact chips that load a track onto the other deck.
   import type { DeckId } from '../lib/protocol';
   import { DECKS, other } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
@@ -11,7 +11,6 @@
   import { likes, nextGo, nextOf, choose, rowsShown } from '../lib/next.svelte';
   import { PL, planShown } from '../lib/plan.svelte';
   import { LABEL_INK, peeks } from '../lib/track.svelte';
-  import { setView, ui } from '../lib/ui.svelte';
   import { bare, bpmClass, bpmOff, clamp, keyMatch, shortName } from '../lib/util';
 
   let { d, max = 5 }: { d: DeckId; max?: number } = $props();
@@ -108,9 +107,6 @@
         {:else}
           {#if PL.pick != null}
             <button class="pbtn nxld" disabled={!!PL.pend} onclick={() => nextGo(false)}>{PL.pend ? '…' : 'load'}</button>
-          {/if}
-          {#if ui.view !== 'plan'}
-            <button class="pbtn nxld nxpl" onclick={() => setView('plan')}>Plan</button>
           {/if}
         {/if}
       </div>

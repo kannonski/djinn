@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings: a drawer on the Mac, a sheet on a phone.
   import { S, live } from '../lib/live.svelte';
-  import { SECS, setPicks, setSec, setWave, toast, ui, type PicksLook, type Sec } from '../lib/ui.svelte';
+  import { SECS, setJump, setPicks, setSec, setWave, toast, ui, type JumpWhen, type PicksLook, type Sec } from '../lib/ui.svelte';
   import { COL } from '../lib/wave';
   import { qr } from '../lib/qr';
 
@@ -72,6 +72,11 @@
     { id: 'sections', name: 'Sections', rects: [[10, 7, 60, 11, 0], [76, 7, 40, 11, 3], [120, 7, 70, 11, 4], [194, 7, 36, 11, 3], [10, 22, 60, 11, 0], [76, 22, 64, 11, 4], [144, 22, 86, 11, 3]] },
   ];
   const INK = ['#ffffff40', '#34d39966', '#ffffff24', '#93c5fd55', '#fbbf2455'];
+  // A pad pressed between two beats, and where the jump lands.
+  const JUMPS: { id: JumpWhen; name: string; land: number }[] = [
+    { id: 'now', name: 'At once', land: 115 },
+    { id: 'beat', name: 'Next beat', land: 150 },
+  ];
   const close = () => (ui.settings = false);
   const DISK = 'M4 5h16v14H4z M4 14h16 M16 16.5h.01';
   const L = $derived(S()?.library);
@@ -204,6 +209,18 @@
               <svg viewBox="0 0 240 40" aria-hidden="true">
                 {#each l.rects as [x, y, w, h, c]}<rect {x} {y} width={w} height={h} rx="3" fill={INK[c]} />{/each}
               </svg>{l.name}
+            </button>
+          {/each}
+        </div>
+        <h3>Pads</h3>
+        <div class="stwo">
+          {#each JUMPS as j (j.id)}
+            <button class="swave" class:on={ui.jump === j.id} onclick={() => setJump(j.id)}>
+              <svg viewBox="0 0 240 40" aria-hidden="true">
+                {#each [30, 90, 150, 210] as x}<rect {x} y="8" width="2" height="24" rx="1" fill={INK[0]} />{/each}
+                <circle cx="115" cy="20" r="4" fill="#ffffff99" />
+                <rect x={j.land - 1} y="4" width="3" height="32" rx="1.5" fill="#ffb020" />
+              </svg>{j.name}
             </button>
           {/each}
         </div>

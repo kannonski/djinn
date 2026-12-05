@@ -13,7 +13,8 @@ The words djinn uses on screen and in code. The code name follows when it differ
 
 - **Deck**: A or B. Each plays one track.
 - **Load**: puts a track on a deck. Track B is cued at B's section.
-- **Jump**: moves a deck to a section. A playing deck goes there on its next beat, at the same place in the bar.
+- **Jump**: moves a deck to a section. A playing deck goes there at once, at the same place in the bar and the beat (or, set in Settings, on its next beat). A stopped deck is cued there.
+- **Unload**: empties a deck that is not playing.
 
 ## Mixing
 
@@ -26,9 +27,9 @@ A **plan** says what gets mixed and how (`plan` in the engine and on the WebSock
 - **B's section**: where in B it comes in (`entry`, a bar of B).
 - **Transition**: the technique, which is cut, blend, echo out or stem swap, plus its length in bars (`kind`, `beats`).
 
-**Plan** is also the name of the view where a plan is made. The other view is **Live**.
+There is one view, **Live**. A plan is made under the waves; B's section is the bar B is cued on (its pads), or a pick's.
 
-- **Picks**: tracks suggested to follow the one playing, either because they sound like it or because they follow the journey. In Live, a pick's section strip sits under the playing deck, and a tap on it chooses track B and B's section.
+- **Picks**: tracks suggested to follow the one playing, either because they sound like it or because they follow the journey. With picks shown with their sections, a tap on a pick's section strip chooses track B and B's section.
 - **Journey**: where the DJ wants the night to go next (Hold, Lift, Peak, Ease, Switch), steering the picks.
 - **Arm**: hands the plan to the engine, which loads B if it has to and starts the mix by itself at A's section.
 - **Now**: starts the mix on the next bar.
