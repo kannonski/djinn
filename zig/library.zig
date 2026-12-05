@@ -35,6 +35,12 @@ pub const Library = struct {
     /// starts at `fold_at[i]`, which has one more entry than there are tracks.
     folded: std.ArrayList(u8) = .empty,
     fold_at: std.ArrayList(u32) = .empty,
+    /// Each track's title, artist, album and label, folded, as `folded`;
+    /// made again by a query once tags have changed (`tags_gen`).
+    tag_folded: std.ArrayList(u8) = .empty,
+    tag_at: std.ArrayList(u32) = .empty,
+    tags_gen: std.atomic.Value(u32) = .init(0),
+    tag_fold_gen: ?u32 = null,
     tracks: std.MultiArrayList(Track) = .empty,
     /// Style labels ("Category---Style"), by id.
     labels: std.ArrayList([]const u8) = .empty,
@@ -417,6 +423,8 @@ pub const Library = struct {
         l.moved.deinit(gpa);
         l.folded.deinit(gpa);
         l.fold_at.deinit(gpa);
+        l.tag_folded.deinit(gpa);
+        l.tag_at.deinit(gpa);
         l.tracks.deinit(gpa);
         l.labels.deinit(gpa);
         l.label_ids.deinit(gpa);
@@ -648,6 +656,7 @@ pub const Library = struct {
         if (id >= l.paths.items.len) return;
         l.tracks.items(.year)[id] = year;
         l.tracks.items(.tags)[id] = own;
+        _ = l.tags_gen.fetchAdd(1, .monotonic);
         l.mark(id, Flag.tagged, null);
     }
 
@@ -1848,6 +1857,7 @@ pub const Library = struct {
         const skey = if (scope) |s| s.key else 0;
         if (l.view_gen == gen and l.view_scope == skey and l.view_sort == sort and l.view_desc == desc and std.mem.eql(u8, l.view_q.items, q)) return;
         try l.orders();
+        try l.foldTags();
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const words = try l.matchers(arena.allocator(), q);
@@ -2056,19 +2066,42 @@ pub const Library = struct {
         return out.items;
     }
 
-    /// The tracks whose folded path has `w`: one pass over all of them.
+    /// The tracks whose folded path or tags have `w`: one pass over each.
     fn pathsWith(l: *Library, a: Allocator, w: []const u8) !std.DynamicBitSetUnmanaged {
         const n = l.paths.items.len;
         var set: std.DynamicBitSetUnmanaged = try .initEmpty(a, n);
-        const hay = l.folded.items;
-        const at = l.fold_at.items;
+        findAll(&set, l.folded.items, l.fold_at.items[0 .. n + 1], w);
+        if (l.tag_at.items.len == n + 1) findAll(&set, l.tag_folded.items, l.tag_at.items, w);
+        return set;
+    }
+
+    fn findAll(set: *std.DynamicBitSetUnmanaged, hay: []const u8, at: []const u32, w: []const u8) void {
         var pos: usize = 0;
         while (findFrom(hay, pos, w)) |hit| {
-            const id = std.sort.upperBound(u32, at[0 .. n + 1], @as(u32, @intCast(hit)), orderU32) - 1;
+            const id = std.sort.upperBound(u32, at, @as(u32, @intCast(hit)), orderU32) - 1;
             set.set(id);
             pos = at[id + 1];
         }
-        return set;
+    }
+
+    /// Under `query_lock` and `lock` shared: `tag_folded` for the tags now.
+    fn foldTags(l: *Library) !void {
+        const gen = l.tags_gen.load(.monotonic);
+        if (l.tag_fold_gen == gen and l.tag_at.items.len == l.paths.items.len + 1) return;
+        const gpa = l.gpa;
+        l.tag_folded.clearRetainingCapacity();
+        l.tag_at.clearRetainingCapacity();
+        try l.tag_at.append(gpa, 0);
+        for (l.tracks.items(.tags)) |t| {
+            const from = l.tag_folded.items.len;
+            try fold(gpa, &l.tag_folded, t);
+            for (l.tag_folded.items[from..]) |*c| if (c.* == tag_sep) {
+                c.* = '\n';
+            };
+            try l.tag_folded.append(gpa, '\n');
+            try l.tag_at.append(gpa, @intCast(l.tag_folded.items.len));
+        }
+        l.tag_fold_gen = gen;
     }
 
     fn orderU32(key: u32, item: u32) std.math.Order {
@@ -3594,8 +3627,8 @@ pub fn keyName(code: u8) []const u8 {
     return if (code < 24) key_names[code] else "";
 }
 
-/// Lower case, accents off (Latin letters), combining marks dropped: what
-/// a search matches on.
+/// Lower case, accents off (Latin letters), combining marks dropped, curly
+/// quotes, dashes and no-break spaces plain: what a search matches on.
 pub fn fold(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
     try out.ensureUnusedCapacity(gpa, s.len);
     var i: usize = 0;
@@ -3605,6 +3638,26 @@ pub fn fold(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
             out.appendAssumeCapacity(std.ascii.toLower(c));
             i += 1;
             continue;
+        }
+        // No-break space, dashes and curly quotes as typed on a keyboard;
+        // phones type ’ for '.
+        if (c == 0xC2 and i + 1 < s.len and s[i + 1] == 0xA0) {
+            out.appendAssumeCapacity(' ');
+            i += 2;
+            continue;
+        }
+        if (c == 0xE2 and i + 2 < s.len and s[i + 1] == 0x80) {
+            const plain: ?u8 = switch (s[i + 2]) {
+                0x90...0x95 => '-',
+                0x98, 0x99, 0x9B, 0xB2 => '\'',
+                0x9C, 0x9D => '"',
+                else => null,
+            };
+            if (plain) |p| {
+                out.appendAssumeCapacity(p);
+                i += 3;
+                continue;
+            }
         }
         if (i + 1 < s.len and c >= 0xC3 and c <= 0xCD and s[i + 1] & 0xC0 == 0x80) {
             const cp = (@as(u21, c & 0x1F) << 6) | (s[i + 1] & 0x3F);
@@ -3656,11 +3709,12 @@ fn folded(s: []const u8) ![]u8 {
 
 test "a search ignores case and accents, composed or not" {
     const cases = [_][2][]const u8{
-        .{ "Röyksopp – Été", "royksopp – ete" },
+        .{ "Röyksopp – Été", "royksopp - ete" },
         .{ "Ete\u{301}", "ete" },
         .{ "Işık Ğüç", "isik guc" },
         .{ "Æther Straße Œuvre", "aether strasse oeuvre" },
         .{ "Łódź ×2", "lodz ×2" },
+        .{ "L\u{2019}amour \u{2013} Don\u{2019}t\u{a0}Go\u{2010}Go \u{201c}x\u{201d}", "l'amour - don't go-go \"x\"" },
         .{ "日本", "日本" },
     };
     for (cases) |c| {
@@ -3782,6 +3836,12 @@ test "views: words, keys and styles filter, columns sort, the knobs walk them" {
     try expectView(l, &.{ "Alpha - Deep One", "Beta - Night" });
     try l.query("8a", .i, false);
     try expectView(l, &.{"Alpha - Deep One"});
+    // Tags, as typed on a phone: no capitals, no accents, a curly apostrophe.
+    l.setTags(id(l, "Gamma - Deep Two"), 2001, "D\u{e9}j\u{e0} L'\u{c9}t\u{e9}\x1fAzzido Da Bass\x1f\x1f");
+    try l.query("azzido d\u{e9}j\u{e0}", .i, false);
+    try expectView(l, &.{"Gamma - Deep Two"});
+    try l.query("L\u{2019}ETE", .i, false);
+    try expectView(l, &.{"Gamma - Deep Two"});
     // Words that are one thing only: a tempo range, keys, bars.
     try l.query("bpm:120-124", .i, false);
     try expectView(l, &.{"Beta - Night"});
