@@ -10,9 +10,9 @@
 //!   GET  /api/status    one state message
 //!   GET  /api/devices   output devices and the open one
 //!   POST /api/device    {"device": name} → switch output
-//!   GET  /api/library?q=&sort=&desc=&from=&n=[&list=ID]  rows of the library (or of
-//!                       a list) filtered and sorted, which the browse knobs then walk
-//!                       (Library.window)
+//!   GET  /api/library?q=&sort=&desc=&from=&n=[&list=ID][&walk=0]  rows of the library
+//!                       (or of a list) filtered and sorted, which the browse knobs then
+//!                       walk unless walk=0 (Library.window)
 //!   POST /api/library?i=ID[&deck=a|b]  → cursor to track ID, loaded onto the deck
 //!   GET  /api/library/alike?i=ID&bpm=&key=8A[&not=ID][&n=5][&on=sound,key]  the n
 //!                       tracks most like ID on those aspects that mix with it
@@ -26,7 +26,7 @@
 //!                       [&from=artist|label][&vocals=vocal|inst][&tone=up|keep|down]
 //!                       [&dance=…][&mood=happy|sad|aggressive|relaxed|party][&style=LABEL][&not=ID,…]  the tracks
 //!                       to go to from ID on that course, the decks' and tonight's
-//!                       aside (Library.journey)
+//!                       aside (Library.journey); with walk=1 the browse knobs walk them
 //!   GET  /api/styles    [[label, tracks], …] the styles a journey can keep to
 //!   GET  /api/tonight   {"first", "last", "energy": [1-10, …]} tonight's history
 //!                       (null, [] before the first track)
@@ -102,6 +102,8 @@ pub const Server = struct {
     loads: [2]std.atomic.Value(u32) = @splat(.init(0)),
     /// Loads asked of each deck so far: the last asked goes on it.
     asked: [2]std.atomic.Value(u64) = @splat(.init(0)),
+    /// The load (`asked`) that makes each deck a double of the other, 0 for none.
+    doubles: [2]std.atomic.Value(u64) = @splat(.init(0)),
     /// Changes whenever a deck's track or its analysis does: the page then
     /// asks for its waveform.
     tracks_shown: [2]std.atomic.Value(u32) = @splat(.init(0)),
@@ -386,7 +388,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, plan, plan_cancel, analysis, sections, bpm_range },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -484,6 +486,7 @@ pub const Server = struct {
                 };
             },
             .unload => s.unload(d),
+            .double => _ = s.double(d),
             .sections => try s.editSections(d, c.track, c.list),
             // deck: the one coming in; at: the outgoing deck's bar, none
             // for its next; entry: the incoming deck's bar landing there;
@@ -512,6 +515,42 @@ pub const Server = struct {
     pub fn loadFile(s: *Server, d: u1, path: []const u8) void {
         const p = s.gpa.dupe(u8, path) catch return;
         s.tasks.concurrent(s.io, loadPath, .{ s, d, s.ask(d), p }) catch s.gpa.free(p);
+    }
+
+    /// Instant double: deck `d` gets the other deck's track, then goes on
+    /// from where that one is, playing if it plays, at its pitch. Not while
+    /// `d` plays.
+    pub fn double(s: *Server, d: u1) bool {
+        const lib = s.library orelse return false;
+        if (s.engine.decks[d].playing.load(.monotonic)) {
+            log.warn("deck {c} is playing: stop it to double", .{@as(u8, 'a') + @as(u8, d)});
+            return false;
+        }
+        const id = s.lib_ids[1 - d].load(.monotonic);
+        if (id == lib_none or id >= lib.len()) return false;
+        const path = s.gpa.dupe(u8, lib.path(id)) catch return false;
+        const gen = s.ask(d);
+        s.doubles[d].store(gen, .monotonic);
+        s.tasks.concurrent(s.io, loadPath, .{ s, d, gen, path }) catch {
+            s.gpa.free(path);
+            return false;
+        };
+        return true;
+    }
+
+    /// Deck `d`'s load `gen` is all decoded: if it was a double, the deck
+    /// goes on from the other's place.
+    pub fn wholeIn(s: *Server, d: u1, gen: u64) void {
+        if (s.doubles[d].cmpxchgStrong(gen, 0, .monotonic, .monotonic) != null) return;
+        if (s.asked[d].load(.monotonic) != gen) return;
+        const o = 1 - d;
+        if (s.lib_ids[o].load(.monotonic) != s.lib_ids[d].load(.monotonic)) return;
+        const from = &s.engine.decks[o];
+        const to = &s.engine.decks[d];
+        to.setPitch(from.pitch.load(.monotonic));
+        to.keylock.store(from.keylock.load(.monotonic), .monotonic);
+        s.engine.double(d);
+        log.info("deck {c}: a double of deck {c}", .{ @as(u8, 'a') + @as(u8, d), @as(u8, 'a') + @as(u8, o) });
     }
 
     /// Empties deck `d` unless it plays, dropping a load still on its way;
@@ -549,6 +588,7 @@ pub const Server = struct {
             else => return log.err("{s}: {t}", .{ path, err }),
         };
         s.landed(d, path);
+        s.wholeIn(d, gen);
     }
 
     /// Deck `d` got the file at `path` (null: uploaded).
@@ -1130,6 +1170,7 @@ pub const Server = struct {
         var out: Io.Writer.Allocating = .init(s.gpa);
         defer out.deinit();
         try lib.window(&out.writer, q, sort, desc, scope, from, @min(n, 1000), &.{ s.lib_ids[0].load(.monotonic), s.lib_ids[1].load(.monotonic) });
+        if (!eql(queryParam(query, "walk") orelse "", "0")) lib.stopWalk();
         try respondJson(req, out.written());
     }
 
@@ -1238,7 +1279,11 @@ pub const Server = struct {
         }
         var out: Io.Writer.Allocating = .init(s.gpa);
         defer out.deinit();
-        try lib.journey(&out.writer, i, course, not.items, std.math.clamp(n, 1, 12));
+        var picks: std.ArrayList(u32) = .empty;
+        defer picks.deinit(s.gpa);
+        const walk = eql(queryParam(query, "walk") orelse "", "1");
+        try lib.journey(&out.writer, i, course, not.items, std.math.clamp(n, 1, 12), if (walk) &picks else null);
+        if (walk) try lib.setWalk(picks.items);
         try respondJson(req, out.written());
     }
 

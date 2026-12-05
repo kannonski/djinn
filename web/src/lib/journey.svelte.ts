@@ -42,6 +42,7 @@ export const JY = $state({
   /** The library's styles: [label, tracks], the most tracks first. */
   styles: [] as [string, number][],
 });
+LIB.journey = JY.on;
 let busy = false, again = false, key = '', gen = -1, fetchedAt = 0, playing: number | null = null;
 
 /** A row's [artist, title]: its tags', else from "Artist - Title". */
@@ -53,6 +54,7 @@ export function jyName(r: JourneyRow): [string, string] {
 
 export function jyShow(on: boolean) {
   JY.on = on;
+  LIB.journey = on;
   store('djinn.mode', on ? 'journey' : 'library');
   if (on) jyState(true);
 }
@@ -108,7 +110,7 @@ function jyFetch() {
   again = false;
   fetchedAt = performance.now();
   const c = Object.entries(JY.course).map(([p, v]) => `&${p}=${encodeURIComponent(v)}`).join('');
-  fetch(`/api/journey?i=${root}${c}&n=${ui.wide ? 7 : 6}&not=${JY.trail.slice(0, -1).join(',')}`)
+  fetch(`/api/journey?i=${root}${c}&n=${ui.wide ? 7 : 6}&walk=1&not=${JY.trail.slice(0, -1).join(',')}`)
     .then((r) => (r.ok ? (r.json() as Promise<JourneyJson>) : null))
     .then((j) => {
       if (k !== key) return;

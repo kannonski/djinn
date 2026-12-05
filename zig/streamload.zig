@@ -147,6 +147,7 @@ const Loader = struct {
             try l.commit(b.a, b.b);
         }
         if (l.decoded.items.len / l.ch != l.src.frames) log.warn("{s}: {d} frames, not {d} as its header says", .{ name, l.decoded.items.len / l.ch, l.src.frames });
+        s.wholeIn(l.d, l.gen);
         try l.finish(key);
     }
 

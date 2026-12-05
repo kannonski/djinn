@@ -93,6 +93,21 @@
   </div>
 {/snippet}
 
+{#snippet folder(f: (typeof folders)[number])}
+  {@const shut = TREE.shut[f.kind]}
+  <div class="tf" role="button" tabindex="0" onclick={() => toggleFolder(f.kind)} onkeydown={(e) => e.key === 'Enter' && toggleFolder(f.kind)}>{shut ? '▸' : '▾'} {f.title}</div>
+  {#if !shut}
+    {#each f.items as x (x.id)}{@render item(x)}{/each}
+    {#if f.add && TREE.keeps}
+      {#if TREE.edit && TREE.edit.id == null && TREE.edit.kind === f.kind}
+        <div class="ti new">{@render input(f.kind, '')}</div>
+      {:else}
+        <div class="ti new" role="button" tabindex="0" onclick={() => edit(f.kind, null, '')} onkeydown={(e) => e.key === 'Enter' && edit(f.kind, null, '')}>+ {f.kind}</div>
+      {/if}
+    {/if}
+  {/if}
+{/snippet}
+
 <svelte:window
   onpointerdown={(e) => menu && !(e.target as Element).closest('.cmenu') && (menu = null)}
   onkeydown={(e) => e.key === 'Escape' && (menu = null)}
@@ -114,22 +129,10 @@
 {/if}
 
 <aside class="tree">
+  {@render folder(folders[0])}
   <div class="ti" class:on={JY.on} role="button" tabindex="0" onclick={() => jyShow(true)} onkeydown={(e) => e.key === 'Enter' && jyShow(true)}><span class="nm">⇢ Journey</span></div>
   <div class="ti" class:on={LIB.list == null && !JY.on} data-l="" role="button" tabindex="0" onclick={() => choose(null)} onkeydown={(e) => e.key === 'Enter' && choose(null)}>
     <span class="nm">♫ Library</span><span class="n">{S()?.library?.total ?? ''}</span>
   </div>
-  {#each folders as f (f.kind)}
-    {@const shut = TREE.shut[f.kind]}
-    <div class="tf" role="button" tabindex="0" onclick={() => toggleFolder(f.kind)} onkeydown={(e) => e.key === 'Enter' && toggleFolder(f.kind)}>{shut ? '▸' : '▾'} {f.title}</div>
-    {#if !shut}
-      {#each f.items as x (x.id)}{@render item(x)}{/each}
-      {#if f.add && TREE.keeps}
-        {#if TREE.edit && TREE.edit.id == null && TREE.edit.kind === f.kind}
-          <div class="ti new">{@render input(f.kind, '')}</div>
-        {:else}
-          <div class="ti new" role="button" tabindex="0" onclick={() => edit(f.kind, null, '')} onkeydown={(e) => e.key === 'Enter' && edit(f.kind, null, '')}>+ {f.kind}</div>
-        {/if}
-      {/if}
-    {/if}
-  {/each}
+  {#each folders.slice(1) as f (f.kind)}{@render folder(f)}{/each}
 </aside>

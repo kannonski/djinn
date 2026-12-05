@@ -381,6 +381,14 @@ button.play.on svg { fill: var(--on-acc); }
   font-weight: 600; font-size: .62rem; letter-spacing: .14em; text-transform: uppercase; padding: .45rem .7rem; cursor: pointer; white-space: nowrap;
 }
 .lib th.sorted { color: var(--ink); }
+.lib th { position: relative; }
+.lib .grip { position: absolute; top: 0; right: -4px; width: 9px; height: 100%; cursor: col-resize; z-index: 2; touch-action: none; }
+.lib .grip::after { content: ''; position: absolute; left: 4px; top: 25%; height: 50%; border-left: 1px solid #ffffff1c; }
+.lib .grip:hover::after { border-left-color: var(--acc); }
+.lib table.sized { table-layout: fixed; }
+.lib table.sized td, .lib table.sized th { overflow: hidden; text-overflow: ellipsis; }
+.lib table.sized td.t { width: auto; max-width: none; }
+.lib th.fill { padding: 0; }
 .lib th.md { cursor: default; }
 .lib td.md { font-size: .74rem; }
 .lib td.md em { font-style: normal; color: var(--dim); }
@@ -496,6 +504,7 @@ button.play.on svg { fill: var(--on-acc); }
 .jb { position: relative; display: flex; align-items: center; gap: .7rem; padding: .5rem .7rem; border-radius: 10px; border: 1px solid var(--line); cursor: pointer; min-height: 3.2rem; animation: jin .25s ease-out; -webkit-touch-callout: none; }
 .jb::before { content: ''; position: absolute; left: calc(-1rem - 2px); top: 50%; width: 1rem; height: 2px; background: #ffffff24; }
 .jb:hover { background: #ffffff08; border-color: #ffffff30; }
+.jb.cur { background: #ffffff17; border-color: var(--acc); }
 .jb.none { cursor: default; color: var(--dim); animation: none; }
 .jb.none:hover { background: none; border-color: var(--line); }
 .jx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .2rem; }

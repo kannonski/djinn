@@ -27,6 +27,8 @@ const period = 128;
 const ranges = [_]f32{ 0.08, 0.16, 0.5 };
 /// What PITCH BEND +/- add to the motor's speed while held.
 const bend = 0.04;
+/// A second push of a deck's knob this soon after the first: an instant double.
+const double_push_ns = 400 * std.time.ns_per_ms;
 /// Hot cue colours, Serato's first three then more: 2 bits each of red, green, blue.
 const cue_colours = [8]u8{ 0x30, 0x38, 0x03, 0x3C, 0x0C, 0x33, 0x0F, 0x22 };
 
@@ -72,6 +74,8 @@ pub const Rane = struct {
     // The controller's thread
     shift: bool = false,
     cue_held: [2]bool = .{ false, false },
+    /// When each deck's knob was last pushed (ns, awake clock).
+    pushed: [2]i96 = .{ 0, 0 },
     tempo: [2][2]u8 = @splat(.{ 64, 0 }),
     range: [2]usize = .{ 0, 0 },
     /// Where each tempo fader puts the pitch.
@@ -180,7 +184,7 @@ pub const Rane = struct {
                         if (r.loaded(d)) e.cue(d, down);
                     },
                     2 => if (down) r.toggleSync(d),
-                    6 => if (down) r.load(d),
+                    6 => if (down) r.push(d),
                     11 => r.bent[d] = if (down) bend else 0,
                     12 => r.bent[d] = if (down) -bend else 0,
                     43 => if (down) {
@@ -314,6 +318,20 @@ pub const Rane = struct {
         const lib = r.library orelse return;
         const at = lib.browse(by) orelse return;
         log.info("[{d}/{d}] {s}", .{ lib.cursor_row.load(.monotonic) +% 1, lib.view_count.load(.monotonic), lib.name(at) });
+    }
+
+    /// A deck's knob pushed: the track the knobs are on loads; pushed again
+    /// at once, the deck doubles the other.
+    fn push(r: *Rane, d: u1) void {
+        const now = Io.Timestamp.now(r.io, .awake).nanoseconds;
+        if (now - r.pushed[d] < double_push_ns) {
+            r.pushed[d] = 0;
+            // Its fader takes the pitch back once it gets there.
+            if (r.server.double(d)) r.caught[d] = false;
+            return;
+        }
+        r.pushed[d] = now;
+        r.load(d);
     }
 
     fn load(r: *Rane, d: u1) void {

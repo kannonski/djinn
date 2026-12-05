@@ -391,8 +391,10 @@ Made for hundreds of thousands of tracks (`zig/library.zig`):
 - What is learnt is appended to the journal, a line a fact (a track, its
   tempo and key, its styles, a hash of its audio), and each embedding
   written to `library.f16` at its track's offset. A start reads the journal
-  and serves at once, then walks the folder in the background: new files
-  join, those not found are hidden as missing and keep what was learnt. A
+  and serves at once, then walks the folder in the background (hidden
+  folders left out): new files join, those not found are hidden as missing
+  and keep what was learnt, those changed since their tags were read (the
+  file's date, kept in the journal) have them read again. A
   new file whose audio (tags left out, `tags.audioHash`) is a missing
   track's is that track moved, renamed or retagged: it keeps its analysis
   and its place in gigs and crates. A second djinn on the same library only
@@ -604,7 +606,13 @@ driver: the controller is class compliant (USB audio, 14 in and 10 out at
   auto loop (4 beats to start, halved or doubled by the loop buttons),
   acapella and instrumental stems.
 - Each deck's browse knob moves the library's cursor through the rows the
-  page shows; pushing it loads that track onto its deck.
+  page shows, or through the journey's picks while the page shows those;
+  pushing it loads that track onto its deck. Pushed twice within 400 ms, the
+  deck doubles the other: the same track, from the same place, playing if it
+  plays, at its pitch (the tempo fader takes over once it gets there). The
+  double lands once the track is all decoded (about 50 ms); on a stopped
+  record the other deck plays on while the motor gets going, so the deck
+  jumps to it once the record turns at its speed (`Proc.rejoin`).
 - CFX (note 82) lights or puts out its deck's filter; while lit, the
   channel's FILTER knob (CC 26, centre 64) turns it. The host filters the
   deck before its USB pair, so the Rane's mixer gets it filtered.

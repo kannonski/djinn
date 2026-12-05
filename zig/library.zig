@@ -120,6 +120,10 @@ pub const Library = struct {
     cursor_row: std.atomic.Value(u32) = .init(none),
     /// Rows in the view.
     view_count: std.atomic.Value(u32) = .init(0),
+    /// A page's journey picks, which the knobs walk instead of the view
+    /// until a page asks for the view again.
+    walk: std.ArrayList(u32) = .empty,
+    walking: bool = false,
 
     /// Tracks a page shows that want analysing or classifying first.
     wanted: [128]u32 = undefined,
@@ -185,6 +189,9 @@ pub const Library = struct {
         kbps: u16 = 0,
         /// Its label model embedding is in labels.f16.
         labelled: bool = false,
+        /// Its file's modification time (ns) when the tags were read; 0
+        /// unknown. A walk that finds the file changed since reads them again.
+        tag_time: i64 = 0,
     };
     pub const beat_steady: u8 = 0x80;
     pub const beat_none: u8 = 0xff;
@@ -558,6 +565,7 @@ pub const Library = struct {
         l.labels.deinit(gpa);
         l.label_ids.deinit(gpa);
         l.view.deinit(gpa);
+        l.walk.deinit(gpa);
         l.view_q.deinit(gpa);
         l.view_num.deinit(gpa);
         l.by_path.deinit(gpa);
@@ -790,13 +798,31 @@ pub const Library = struct {
     }
 
     fn readTags(l: *Library, id: u32) void {
+        // Before the tags: an edit while they are read is found by the next walk.
+        const when = modified(l.io, Io.Dir.cwd(), l.path(id));
         var t: djinn_tags.Tags = undefined;
         djinn_tags.read(l.io, l.path(id), &t) catch {};
         var buf: [1100]u8 = undefined;
         const packed_tags = std.fmt.bufPrint(&buf, "{s}\x1f{s}\x1f{s}\x1f{s}", .{ t.title, t.artist, t.album, t.label }) catch return;
         l.setTags(id, t.year, packed_tags);
-        var line: [1200]u8 = undefined;
-        l.append(std.fmt.bufPrint(&line, "G\t{d}\t{d}\t{s}\t{s}\t{s}\t{s}\n", .{ id, t.year, t.title, t.artist, t.album, t.label }) catch return);
+        l.setTagTime(id, when);
+        var line: [1240]u8 = undefined;
+        var w: Io.Writer = .fixed(&line);
+        w.print("G\t{d}\t{d}\t{s}\t{s}\t{s}\t{s}\n", .{ id, t.year, t.title, t.artist, t.album, t.label }) catch return;
+        if (when != 0) w.print("W\t{d}\t{d}\n", .{ id, when }) catch return;
+        l.append(w.buffered());
+    }
+
+    fn setTagTime(l: *Library, id: u32, ns: i64) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id < l.paths.items.len) l.tracks.items(.tag_time)[id] = ns;
+    }
+
+    /// `sub`'s modification time in ns; 0 if it cannot be had.
+    fn modified(io: Io, dir: Io.Dir, sub: []const u8) i64 {
+        const st = dir.statFile(io, sub, .{}) catch return 0;
+        return std.math.cast(i64, st.mtime.nanoseconds) orelse 0;
     }
 
     /// Track `id`'s tag `k` (0 title, 1 artist, 2 album, 3 label).
@@ -962,6 +988,9 @@ pub const Library = struct {
     //                          the .f16 file, written before this line)
     //   E id flux kick low high  its energy (all 0: could not be measured)
     //   G id year title artist album label  its tags (year 0: unknown)
+    //   W id ns                its file's modification time when they were
+    //                          read: a walk that finds it later, or none,
+    //                          reads them again
     //   M id voice bright dance happy sad aggressive relaxed party
     //                          djinn-moods' probabilities (none: could not be)
     //   B id bpm hex           djinn-beats' beats kept, their bpm (0: the
@@ -1000,6 +1029,11 @@ pub const Library = struct {
                     const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
                     const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
                     l.setKbps(id, std.fmt.parseInt(u16, rest[tab + 1 ..], 10) catch continue);
+                },
+                'W' => {
+                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
+                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
+                    l.setTagTime(id, std.fmt.parseInt(i64, rest[tab + 1 ..], 10) catch continue);
                 },
                 'A' => {
                     var f = std.mem.splitScalar(u8, rest, '\t');
@@ -1200,9 +1234,14 @@ pub const Library = struct {
         var added: usize = 0;
         var dir = try Io.Dir.cwd().openDir(io, l.root, .{ .iterate = true });
         defer dir.close(io);
-        var walker = try dir.walk(gpa);
+        // Hidden folders (the library's own .djinn) are not walked.
+        var walker = try dir.walkSelectively(gpa);
         defer walker.deinit();
         var buf: [std.fs.max_path_bytes]u8 = undefined;
+        // Each known track's file, and when it last changed.
+        const Stamp = struct { id: u32, ns: i64 };
+        var stamps: std.ArrayList(Stamp) = .empty;
+        defer stamps.deinit(gpa);
         // Cut short, the walk flags nothing missing.
         var whole = true;
         while (true) {
@@ -1214,13 +1253,24 @@ pub const Library = struct {
             } orelse break;
             if (e.basename.len == 0 or e.basename[0] == '.') continue;
             switch (e.kind) {
+                .directory => {
+                    walker.enter(io, e) catch |err| {
+                        if (err == error.Canceled) return error.Canceled;
+                        log.warn("{s}/{s}: {t}: not walked", .{ l.root, e.path, err });
+                        whole = false;
+                    };
+                    continue;
+                },
                 .file, .sym_link, .unknown => {},
                 else => continue,
             }
             if (!isAudio(e.basename)) continue;
             const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ l.root, e.path }) catch continue;
             if (l.find(p)) |id| {
-                if (id < known) seen.set(id);
+                if (id < known) {
+                    seen.set(id);
+                    try stamps.append(gpa, .{ .id = id, .ns = modified(io, e.dir, e.basename) });
+                }
                 continue;
             }
             try fresh.appendSlice(gpa, p);
@@ -1231,6 +1281,7 @@ pub const Library = struct {
         }
         const moved = if (whole and known > 0) try l.rehome(&fresh, &seen, known) else 0;
         added += try l.addAll(&fresh);
+        var retagged: usize = 0;
         {
             l.lock.lockUncancelable(io);
             defer l.lock.unlock(io);
@@ -1241,10 +1292,16 @@ pub const Library = struct {
                     flags[i] &= ~Flag.missing;
                 } else if (whole) flags[i] |= Flag.missing;
             }
+            // Changed since its tags were read: read again, with the analysis.
+            const times = l.tracks.items(.tag_time);
+            for (stamps.items) |s| if (flags[s.id] & Flag.tagged != 0 and (times[s.id] == 0 or s.ns > times[s.id])) {
+                flags[s.id] &= ~Flag.tagged;
+                retagged += 1;
+            };
             l.recount();
         }
         const ms = @divTrunc(t0.untilNow(io, .awake).toNanoseconds(), std.time.ns_per_ms);
-        log.info("{d} tracks in {s} ({d} new, {d} moved, {d} missing), walked in {d} ms", .{ l.total.load(.monotonic), l.root, added, moved, l.missing.load(.monotonic), ms });
+        log.info("{d} tracks in {s} ({d} new, {d} moved, {d} missing, {d} to read the tags of again), walked in {d} ms", .{ l.total.load(.monotonic), l.root, added, moved, l.missing.load(.monotonic), retagged, ms });
     }
 
     /// Of `fresh` (paths each ended by a 0), the files of tracks the walk
@@ -2365,10 +2422,35 @@ pub const Library = struct {
         l.cursor_row.store(if (at) |r| @intCast(r) else none, .monotonic);
     }
 
-    /// Moves the cursor `by` rows of the view; off the view, to its first row.
+    /// The knobs walk `ids`, the journey's picks a page shows.
+    pub fn setWalk(l: *Library, ids: []const u32) !void {
+        l.query_lock.lockUncancelable(l.io);
+        defer l.query_lock.unlock(l.io);
+        l.walk.clearRetainingCapacity();
+        try l.walk.appendSlice(l.gpa, ids);
+        l.walking = true;
+    }
+
+    /// The knobs walk the view again.
+    pub fn stopWalk(l: *Library) void {
+        l.query_lock.lockUncancelable(l.io);
+        defer l.query_lock.unlock(l.io);
+        l.walking = false;
+    }
+
+    /// Moves the cursor `by` rows of the view, or of the journey's picks
+    /// (`setWalk`); off them, to the first.
     pub fn browse(l: *Library, by: i32) ?u32 {
         l.query_lock.lockUncancelable(l.io);
         defer l.query_lock.unlock(l.io);
+        if (l.walking) {
+            const v = l.walk.items;
+            if (v.len == 0) return null;
+            const at = if (std.mem.indexOfScalar(u32, v, l.cursor.load(.monotonic))) |r| step(r, by, v.len) else 0;
+            l.cursor.store(v[at], .monotonic);
+            l.placeCursor();
+            return v[at];
+        }
         if (l.view_gen == 0) l.queryLocked("", .i, false, null) catch return null;
         const v = l.view.items;
         if (v.len == 0) return null;
@@ -3017,8 +3099,9 @@ pub const Library = struct {
     /// unknown), label, vocals (null: unknown), "dark"/"bright"/"", its mood
     /// or "", the tempo it starts and ends at (null: unknown)]. Tempi are
     /// compared from where `ref` ends to where each starts.
-    pub fn journey(l: *Library, w: *Io.Writer, ref: u32, course: Course, not: []const u32, n: usize) !void {
-        return l.journeyTo(.{ .json = w }, ref, course, not, n);
+    /// `picks`, when given, gets the picks' ids too.
+    pub fn journey(l: *Library, w: *Io.Writer, ref: u32, course: Course, not: []const u32, n: usize, picks: ?*std.ArrayList(u32)) !void {
+        return l.journeyTo(.{ .json = .{ .w = w, .ids = picks } }, ref, course, not, n);
     }
 
     /// `journey`'s picks, their ids.
@@ -3026,7 +3109,7 @@ pub const Library = struct {
         return l.journeyTo(.{ .ids = out }, ref, course, not, n);
     }
 
-    const JourneyOut = union(enum) { json: *Io.Writer, ids: *std.ArrayList(u32) };
+    const JourneyOut = union(enum) { json: struct { w: *Io.Writer, ids: ?*std.ArrayList(u32) }, ids: *std.ArrayList(u32) };
 
     fn journeyTo(l: *Library, out: JourneyOut, ref: u32, course: Course, not: []const u32, n: usize) !void {
         const io = l.io;
@@ -3036,7 +3119,7 @@ pub const Library = struct {
         l.lock.lockSharedUncancelable(io);
         defer l.lock.unlockShared(io);
         if (ref >= l.paths.items.len) return switch (out) {
-            .json => |w| w.writeAll("{\"root\":null,\"picks\":[]}"),
+            .json => |x| x.w.writeAll("{\"root\":null,\"picks\":[]}"),
             .ids => {},
         };
         const t = l.tracks.slice();
@@ -3112,7 +3195,10 @@ pub const Library = struct {
         try l.diverse(lk, likeable, sc.w, ranked[0..@min(ranked.len, 64)], picks);
 
         const w = switch (out) {
-            .json => |x| x,
+            .json => |x| blk: {
+                if (x.ids) |ids| for (picks) |c| try ids.append(gpa, c.id);
+                break :blk x.w;
+            },
             .ids => |ids| {
                 for (picks) |c| try ids.append(gpa, c.id);
                 return;
@@ -4267,7 +4353,7 @@ fn expectView(l: *Library, want: []const []const u8) !void {
 }
 
 test "the walk finds tracks, the journal keeps them, a new walk sees what went" {
-    var t = try TestLib.init(&.{ "music/b/Zed.mp3", "music/a/Été.flac", "music/a/cover.jpg", "music/.hidden.mp3" });
+    var t = try TestLib.init(&.{ "music/b/Zed.mp3", "music/a/Été.flac", "music/a/cover.jpg", "music/.hidden.mp3", "music/.djinn/sections/x.in.wav" });
     defer t.deinit();
     {
         const l = try t.open();
@@ -4290,6 +4376,54 @@ test "the walk finds tracks, the journal keeps them, a new walk sees what went" 
         try testing.expectEqual(@as(u32, 1), l.missing.load(.monotonic));
         try l.query("", .i, false);
         try expectView(l, &.{"Été"});
+    }
+}
+
+test "a file changed since its tags were read, or never stamped, has them read again" {
+    const io = testing.io;
+    var t = try TestLib.init(&.{ "music/a.mp3", "music/b.mp3" });
+    defer t.deinit();
+    // A title, then silence.
+    const id3 = struct {
+        fn of(title: []const u8, buf: []u8) []const u8 {
+            const n = title.len + 1;
+            const head = std.fmt.bufPrint(buf, "ID3\x03\x00\x00\x00\x00\x00{c}TIT2\x00\x00\x00{c}\x00\x00\x00{s}", .{ @as(u8, @intCast(10 + n)), @as(u8, @intCast(n)), title }) catch unreachable;
+            @memset(buf[head.len..], 0);
+            return buf;
+        }
+    }.of;
+    var buf: [512]u8 = undefined;
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "music/a.mp3", .data = id3("One", &buf) });
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "music/b.mp3", .data = id3("Bee", &buf) });
+    {
+        const l = try t.open();
+        defer l.deinit();
+        try l.scan();
+        for (0..2) |i| l.readTags(@intCast(i));
+        try testing.expectEqualStrings("One", Library.tag(l.tracks.slice(), l.lookup("a.mp3").?, 0));
+        try testing.expect(l.tracks.items(.tag_time)[0] != 0);
+    }
+    {
+        const l = try t.open();
+        defer l.deinit();
+        try l.scan();
+        // Not changed since: kept.
+        for (0..2) |i| try testing.expect(l.flagsOf(@intCast(i)) & Library.Flag.tagged != 0);
+        // As a journal from before the stamps, and a file retagged since its stamp.
+        const a = l.lookup("a.mp3").?;
+        const b = l.lookup("b.mp3").?;
+        l.appendFmt("W\t{d}\t0\nW\t{d}\t1\n", .{ a, b });
+    }
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "music/b.mp3", .data = id3("Two", &buf) });
+    {
+        const l = try t.open();
+        defer l.deinit();
+        try l.scan();
+        const b = l.lookup("b.mp3").?;
+        for (0..2) |i| try testing.expect(l.flagsOf(@intCast(i)) & Library.Flag.tagged == 0);
+        l.readTags(b);
+        try testing.expectEqualStrings("Two", Library.tag(l.tracks.slice(), b, 0));
+        try testing.expect(l.flagsOf(b) & Library.Flag.tagged != 0);
     }
 }
 
@@ -4386,6 +4520,15 @@ test "views: words, keys and styles filter, columns sort, the knobs walk them" {
     try testing.expectEqual(id(l, "Beta - Night"), l.browse(-1).?);
     try testing.expectEqual(@as(u32, 0), l.cursor_row.load(.monotonic));
     try l.query("nothing like it", .i, false);
+    try testing.expectEqual(@as(?u32, null), l.browse(1));
+    // A journey's picks shown: the knobs walk them instead, until the view again.
+    const picks = [_]u32{ id(l, "Gamma - Deep Two"), id(l, "Alpha - Deep One") };
+    try l.setWalk(&picks);
+    try testing.expectEqual(picks[0], l.browse(1).?);
+    try testing.expectEqual(picks[1], l.browse(1).?);
+    try testing.expectEqual(picks[1], l.browse(3).?);
+    try testing.expectEqual(picks[0], l.browse(-1).?);
+    l.stopWalk();
     try testing.expectEqual(@as(?u32, null), l.browse(1));
 
     var buf: [512]u8 = undefined;

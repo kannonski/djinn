@@ -22,6 +22,8 @@ export const LIB = $state({
   /** The rows of the tracks on the decks. */
   deckRows: [null, null] as [LibRow | null, LibRow | null],
   cursor: null as number | null,
+  /** Journey shows instead: the knobs walk its picks, not these rows. */
+  journey: false,
   /** A row to scroll to, once. */
   reveal: null as number | null,
   // The list's box, as it scrolls.
@@ -43,7 +45,7 @@ export function libFetch() {
   again = false;
   fetchedAt = performance.now();
   const scope = LIB.plan ? '&plan=1' : LIB.list != null ? '&list=' + LIB.list : '';
-  fetch(`/api/library?q=${LIB.plan ? '' : encodeURIComponent(LIB.q)}&sort=${LIB.sort}&desc=${+LIB.desc}&from=${from}&n=${n + 80}${scope}`)
+  fetch(`/api/library?q=${LIB.plan ? '' : encodeURIComponent(LIB.q)}&sort=${LIB.sort}&desc=${+LIB.desc}&from=${from}&n=${n + 80}${scope}${LIB.journey ? '&walk=0' : ''}`)
     .then((r) => r.json() as Promise<LibWindow>)
     .then((j) => {
       if (k !== key()) return;

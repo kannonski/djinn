@@ -8,7 +8,7 @@
   import { DRAG, dragArm } from '../lib/drag';
   import { PK, likes, rowsShown } from '../lib/next.svelte';
   import { ui } from '../lib/ui.svelte';
-  import { bpmClass, bpmOff, keyMatch, styles } from '../lib/util';
+  import { bpmClass, bpmOff, keyMatch, store, stored, styles } from '../lib/util';
   import Picks from './Picks.svelte';
   import Filters from './Filters.svelte';
   import { openInfo } from '../lib/info.svelte';
@@ -110,6 +110,38 @@
     wordsCrate();
   }
 
+  // Column widths the DJ dragged, on the Mac layout; none: as the rows make them.
+  const COLS = 7;
+  let widths = $state<number[] | null>(stored('djinn.cols', null, (s) => {
+    const w = JSON.parse(s);
+    return Array.isArray(w) && w.length === COLS && w.every((x) => typeof x === 'number' && x > 0) ? w : null;
+  }));
+  const W = $derived(ui.wide ? widths : null);
+  let head = $state<HTMLTableRowElement>();
+  function grab(e: PointerEvent, k: number) {
+    e.preventDefault();
+    e.stopPropagation();
+    const ths = [...head!.querySelectorAll('th')].slice(0, COLS);
+    const w = W ? [...W] : ths.map((th) => Math.ceil(th.getBoundingClientRect().width) + 1);
+    const x0 = e.clientX, w0 = w[k];
+    const grip = e.currentTarget as HTMLElement;
+    grip.setPointerCapture(e.pointerId);
+    widths = w;
+    const move = (m: PointerEvent) => (widths = w.map((v, j) => (j === k ? Math.max(28, Math.round(w0 + m.clientX - x0)) : v)));
+    const up = () => {
+      grip.removeEventListener('pointermove', move);
+      store('djinn.cols', JSON.stringify(widths));
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up, { once: true });
+    grip.addEventListener('pointercancel', up, { once: true });
+  }
+  function unsize(e: MouseEvent) {
+    e.stopPropagation();
+    widths = null;
+    store('djinn.cols', 'null');
+  }
+
   function sortBy(s: string) {
     LIB.desc = LIB.sort === s ? !LIB.desc : false;
     LIB.sort = s;
@@ -178,13 +210,16 @@
     </div>
   {/if}
   <div class="lib-list" bind:this={box} bind:clientHeight={boxH} onscroll={() => (LIB.scrollTop = box!.scrollTop)}>
-    <table>
+    <table class:sized={!!W}>
+      {#if W}<colgroup>{#each W as w, k (k)}<col style:width="{w}px" />{/each}<col /></colgroup>{/if}
       <thead bind:offsetHeight={headH}>
-        <tr>
-          {#each [['i', '#', 'n'], ['name', 'Track', ''], ['bpm', 'BPM', ''], ['key', 'Key', ''], ['', 'Mood', 'md'], ['style', 'Styles', '']] as [s, label, cls]}
-            <th class={cls} class:sorted={s && LIB.sort === s} onclick={() => s && sortBy(s)}>{label}</th>
+        <tr bind:this={head}>
+          {#each [['i', '#', 'n'], ['name', 'Track', ''], ['bpm', 'BPM', ''], ['key', 'Key', ''], ['', 'Mood', 'md'], ['style', 'Styles', ''], ['', 'Load', '']] as [s, label, cls], k (k)}
+            <th class={cls} class:sorted={s && LIB.sort === s} onclick={() => s && sortBy(s)}
+              >{label}{#if ui.wide}<span class="grip" role="button" tabindex="-1" aria-label="Column width" onpointerdown={(e) => grab(e, k)} onclick={(e) => e.stopPropagation()} ondblclick={unsize} onkeydown={() => {}}></span>{/if}</th
+            >
           {/each}
-          <th>Load</th>
+          {#if W}<th class="fill"></th>{/if}
         </tr>
         {#if pinFrom}
           {@const to = other(pinFrom)}

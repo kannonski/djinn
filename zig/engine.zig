@@ -486,6 +486,7 @@ pub const Cmd = union(enum) {
     load: struct { deck: u1, track: ?*Track },
     seek: struct { deck: u1, frame: u64 },
     play: struct { deck: u1, on: bool },
+    double: u1,
     handover: struct { to: u1, beats: f32 },
     cue: struct { deck: u1, down: bool },
     hot_cue: struct { deck: u1, slot: u3, clear: bool },
@@ -649,6 +650,12 @@ pub const Engine = struct {
     /// stopped on it, the deck plays while the button is held.
     pub fn cue(e: *Engine, deck: u1, down: bool) void {
         e.send(.{ .cue = .{ .deck = deck, .down = down } });
+    }
+
+    /// Instant double: deck `deck`, holding the other's track, goes on from
+    /// where that one is, playing if it plays.
+    pub fn double(e: *Engine, deck: u1) void {
+        e.send(.{ .double = deck });
     }
 
     /// Plays from hot cue `slot`, or sets it here if it is empty.
@@ -886,6 +893,9 @@ pub const Proc = struct {
     /// Stopped at the cue point: the motor's braking and the record's
     /// bounce back after it do not move the deck, a hand does.
     vhold: [2]Hold = .{ .none, .none },
+    /// Frames left for a record-driven double to line up with the other
+    /// deck again once its motor is up to speed; 0: none waits.
+    rejoin: [2]u32 = .{ 0, 0 },
 
     pub fn create(gpa: Allocator, sample_rate: u32) !*Proc {
         const p = try gpa.create(Proc);
@@ -966,6 +976,13 @@ pub const Proc = struct {
             .play => |c| {
                 p.previewing[c.deck] = false;
                 p.setPlaying(c.deck, c.on);
+            },
+            .double => |d| if (p.tracks[d]) |t| if (p.tracks[1 - d] != null) {
+                p.setLeap(e, d, null);
+                p.seek(d, t, @min(p.heads[1 - d], @as(u64, t.frames) << fp_shift));
+                p.previewing[d] = false;
+                p.setPlaying(d, p.playing[1 - d]);
+                if (p.vin[d] and p.playing[d]) p.rejoin[d] = @intFromFloat(rejoin_secs * p.sr);
             },
             .handover => |c| p.pending_glide = .{ .to = c.to, .beats = c.beats },
             .cue => |c| p.cueButton(c.deck, c.down, q),
@@ -1427,6 +1444,7 @@ pub const Proc = struct {
             const rates = p.follow(e, &par, m);
             const t = now + @as(i64, @intFromFloat(@as(f64, @floatFromInt(at)) / p.sr * 1e9));
             var turns: [2]?Ramp = undefined;
+            inline for (0..2) |d| p.rejoinStep(e, d, m);
             inline for (0..2) |d| turns[d] = p.record(e, d, now, t);
             const filtering = p.filter.begin(par.filter, m);
             var fx_live: [2]bool = undefined;
@@ -1638,6 +1656,24 @@ pub const Proc = struct {
         p.glide = null;
         p.pending_glide = null;
         return out;
+    }
+
+    /// A double on a record: the other deck played on while the motor got
+    /// the record going, so once it turns at its speed the deck jumps to
+    /// where the other is.
+    fn rejoinStep(p: *Proc, e: *Engine, comptime d: u1, m: usize) void {
+        if (p.rejoin[d] == 0) return;
+        p.rejoin[d] -|= @intCast(m);
+        const t = p.tracks[d] orelse return;
+        if (p.tracks[1 - d] == null or !p.vin[d] or !p.playing[d] or !p.playing[1 - d]) {
+            p.rejoin[d] = 0;
+            return;
+        }
+        const s = e.decks[d].vinyl.get() orelse return;
+        if (s.steady == 0) return;
+        p.rejoin[d] = 0;
+        p.seek(d, t, @min(p.heads[1 - d], @as(u64, t.frames) << fp_shift));
+        p.vpos[d] = null;
     }
 
     /// The rates across the next chunk that take deck `d` where its
@@ -1901,6 +1937,8 @@ inline fn advance(h: u64, rate: f32) u64 {
 
 /// Jumps, loops, starts and stops fade across this long.
 const fade_secs = 0.005;
+/// How long a record-driven double waits for its motor (Proc.rejoin).
+const rejoin_secs = 3.0;
 const max_fade = 1024;
 
 const Fade = struct {
@@ -2238,6 +2276,73 @@ test "a record takes a deck before its track's start and past its end, into sile
         for (0..480) |j| peak = @max(peak, @abs(buf[4 * j]));
         try std.testing.expect(if (mv.loud) peak > 0.4 else peak == 0);
     }
+}
+
+test "an instant double goes on from the other deck's place, playing as it does" {
+    const gpa = std.testing.allocator;
+    const sr = 48000;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, sr);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try e.load(0, try testSine(gpa, &e, sr, 4));
+    try e.load(1, try testSine(gpa, &e, sr, 4));
+    var buf: [480 * 2]f32 = undefined;
+    e.play(0, true);
+    for (0..50) |_| proc.render(&e, &buf, 2);
+    e.double(1);
+    proc.render(&e, &buf, 2);
+    try std.testing.expect(e.decks[1].playing.load(.monotonic));
+    try std.testing.expectEqual(e.decks[0].frame(), e.decks[1].frame());
+    for (0..20) |_| proc.render(&e, &buf, 2);
+    try std.testing.expectEqual(e.decks[0].frame(), e.decks[1].frame());
+    // Stopped, the double is cued there.
+    e.play(0, false);
+    e.play(1, false);
+    for (0..10) |_| proc.render(&e, &buf, 2);
+    e.seekSecs(0, 1.25);
+    proc.render(&e, &buf, 2);
+    e.double(1);
+    proc.render(&e, &buf, 2);
+    try std.testing.expect(!e.decks[1].playing.load(.monotonic));
+    try std.testing.expectEqual(@as(u64, 60000), e.decks[1].frame());
+}
+
+test "a double on a record lines up again once the motor is up to speed" {
+    const gpa = std.testing.allocator;
+    const sr = 48000;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, sr);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try e.load(0, try testSine(gpa, &e, sr, 6));
+    try e.load(1, try testSine(gpa, &e, sr, 6));
+    e.split.store(true, .monotonic);
+    const v = &e.decks[1].vinyl;
+    v.on.store(true, .monotonic);
+    var buf: [480 * 4]f32 = undefined;
+    var now: i64 = std.time.ns_per_s;
+    var pos: f64 = 0;
+    e.play(0, true);
+    for (0..100) |_| {
+        v.set(.{ .pos = pos, .rate = 0, .at = now, .step = 1.0 / 2000.0 });
+        proc.test_now = now;
+        proc.render(&e, &buf, 4);
+        now += 10 * std.time.ns_per_ms;
+    }
+    e.double(1);
+    // The motor takes 0.4 s to get the record to its speed.
+    for (0..100) |k| {
+        const rate: f64 = @min(1, @as(f64, @floatFromInt(k)) / 40);
+        v.set(.{ .pos = pos, .rate = rate, .at = now, .step = 1.0 / 2000.0, .steady = if (k >= 45) 1 else 0 });
+        proc.test_now = now;
+        proc.render(&e, &buf, 4);
+        pos += rate * 0.01;
+        now += 10 * std.time.ns_per_ms;
+    }
+    const a: f64 = @floatFromInt(e.decks[0].frame());
+    const b: f64 = @floatFromInt(e.decks[1].frame());
+    try std.testing.expectApproxEqAbs(a, b, 0.002 * sr);
 }
 
 /// A 1 kHz sine of `secs`, at `sr`, which `e` then runs at.

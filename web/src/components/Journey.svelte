@@ -4,7 +4,7 @@
   import { S } from '../lib/live.svelte';
   import { ALSO, GOS, JY, jyName, loadStyles, setCourse, setStyle, trailPush, trailTo } from '../lib/journey.svelte';
   import { ui } from '../lib/ui.svelte';
-  import { loadTrack } from '../lib/library.svelte';
+  import { LIB, loadTrack } from '../lib/library.svelte';
   import { DRAG, dragArm } from '../lib/drag';
   import { bpmOff, keyMatch } from '../lib/util';
 
@@ -149,6 +149,7 @@
           {@const de = p[4] && root[4] ? p[4] - root[4] : 0}
           <div
             class="jb"
+            class:cur={p[0] === LIB.cursor}
             role="button"
             tabindex="0"
             onclick={() => !DRAG.dropped && trailPush(p[0])}
