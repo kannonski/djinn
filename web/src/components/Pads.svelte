@@ -11,6 +11,7 @@
   import { barBeat, barNow, decks, secOf, LABEL_INK, type Pad } from '../lib/track.svelte';
   import { drawChip } from '../lib/wave';
   import { tick, toast, ui } from '../lib/ui.svelte';
+  import { pop } from '../lib/motion';
 
   let { d }: { d: DeckId } = $props();
   const SLOTS = 8;
@@ -171,7 +172,7 @@
 {#if menu && pads?.[menu.i]}
   {@const i = menu.i}
   {@const p = pads[i]}
-  <div class="cmenu smenu" role="menu" style:left="{menu.left}px" style:top={menu.top == null ? null : `${menu.top}px`} style:bottom={menu.bottom == null ? null : `${menu.bottom}px`}>
+  <div class="cmenu smenu" role="menu" transition:pop style:left="{menu.left}px" style:top={menu.top == null ? null : `${menu.top}px`} style:bottom={menu.bottom == null ? null : `${menu.bottom}px`}>
     <div class="smh">Section at bar {p.bar} · {barsOf(i)} bars</div>
     <div class="snames">
       {#each menu.songs ? SONG : CLUB as name (name)}

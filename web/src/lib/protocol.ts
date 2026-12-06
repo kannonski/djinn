@@ -8,6 +8,13 @@ export const other = (d: DeckId): DeckId => (d === 'a' ? 'b' : 'a');
 export type Fx = { on: boolean; amount: number; beats: number };
 export const FX_KINDS = ['echo', 'ping', 'dub', 'spiral', 'reverb', 'flanger', 'phaser', 'chorus', 'sweep', 'gate', 'pan', 'roll', 'reverse', 'brake', 'pitch', 'crush', 'drive', 'noise'] as const;
 export type FxKind = (typeof FX_KINDS)[number];
+/** The effects by family, as the menu and Settings show them. */
+export const FX_GROUPS: [string, FxKind[]][] = [
+  ['Delay', ['echo', 'ping', 'dub', 'spiral', 'reverb']],
+  ['Mod', ['flanger', 'phaser', 'chorus', 'sweep']],
+  ['Rhythm', ['gate', 'pan', 'roll', 'reverse']],
+  ['Colour', ['brake', 'pitch', 'crush', 'drive', 'noise']],
+];
 /** Effects whose `beats` mean nothing. */
 export const FX_BEATLESS: FxKind[] = ['pitch', 'crush', 'drive'];
 /** Six effects both decks share (zig/rack.zig): a paddle turns the armed ones on for its deck. */
@@ -15,7 +22,10 @@ export interface RackState {
   kinds: FxKind[];
   armed: boolean[];
   paddle: [boolean, boolean];
+  /** The favourites the menu and PARAMETER keep to: bit k for FX_KINDS[k]. */
+  fav: number;
 }
+export const isFav = (r: RackState, k: FxKind) => ((r.fav >> FX_KINDS.indexOf(k)) & 1) === 1;
 export type StemName = 'drums' | 'bass' | 'other' | 'vocals';
 export type StemPreset = 'all' | 'acapella' | 'instrumental' | 'beat';
 export type Progress = 'none' | 'waiting' | 'splitting' | 'ready' | string;
@@ -129,7 +139,7 @@ export type Command =
   | { type: 'stem_pads'; deck: DeckId; on: boolean }
   | { type: 'fx'; deck: DeckId; fx: FxKind; on?: boolean; value?: number; beats?: number }
   /** A slot's effect, armed, amount or beats; without a slot, every armed one's. */
-  | { type: 'rack'; slot?: number; fx?: FxKind; on?: boolean; value?: number; beats?: number; step?: number }
+  | { type: 'rack'; slot?: number; fx?: FxKind; on?: boolean; value?: number; beats?: number; step?: number; fav?: boolean }
   | { type: 'paddle'; deck: DeckId; on: boolean }
   /** The DJ's sections, kept with the track; no list goes back to the analysis'. */
   | { type: 'sections'; deck: DeckId; track: number; list?: { start: number; label: string }[] }

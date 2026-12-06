@@ -7,6 +7,7 @@
   import { LIB, loadTrack } from '../lib/library.svelte';
   import { DRAG, dragArm } from '../lib/drag';
   import { bpmOff, keyMatch } from '../lib/util';
+  import { dim, pop as popIn } from '../lib/motion';
 
   const MOOD: Record<string, string> = { happy: 'happy', sad: 'sad', aggressive: 'hard', relaxed: 'chill', party: 'party' };
   const on = (id: number) => DECKS.filter((_, k) => S()?.library?.decks[k] === id);
@@ -68,7 +69,7 @@
   {#each feel(r) as x}<span class="jf">{x}</span>{/each}{#if r[8]}<span>{r[8]}</span>{/if}{#if r[9]}<span class="ja">{r[9]}</span>{/if}
 {/snippet}
 
-<div class="jy">
+<div class="jy" in:dim|global>
   <div class="jgo">
     {#each GOS as [go, face, shape]}
       <button class:on={JY.course.go === go} onclick={() => setCourse('go', go)}>
@@ -87,7 +88,7 @@
       <span class="cl">Style</span>
       <button class="sty" class:on={!!style} onclick={openPop}>{style || 'any'} ▾</button>
       {#if pop}
-        <div class="spop" style={at}>
+        <div class="spop" style={at} transition:popIn>
           <label class="sps">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 10.5m-6 0a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M15 15l5 5" /></svg>
             <input placeholder="style" bind:value={q} use:focus onkeydown={(e) => (e.stopPropagation(), e.key === 'Escape' && (pop = false))} />

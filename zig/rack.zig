@@ -20,13 +20,25 @@ pub const Rack = struct {
     kinds: [slots]fx.Kind = .{ .echo, .reverb, .sweep, .roll, .gate, .dub },
     armed: [slots]bool = @splat(false),
     paddle: [2]bool = .{ false, false },
+    /// The DJ's favourites: what the page's menu offers and PARAMETER turns
+    /// through. Never empty.
+    fav: Set = .full,
 
-    pub const View = struct { kinds: [slots]fx.Kind, armed: [slots]bool, paddle: [2]bool };
+    /// `fav` has bit k for the kind numbered k.
+    pub const View = struct { kinds: [slots]fx.Kind, armed: [slots]bool, paddle: [2]bool, fav: u32 };
 
     pub fn view(r: *Rack, io: Io) View {
         r.lock.lockUncancelable(io);
         defer r.lock.unlock(io);
-        return .{ .kinds = r.kinds, .armed = r.armed, .paddle = r.paddle };
+        return .{ .kinds = r.kinds, .armed = r.armed, .paddle = r.paddle, .fav = r.fav.bits.mask };
+    }
+
+    /// `kind` among the favourites or not; the last one stays.
+    pub fn setFav(r: *Rack, io: Io, kind: fx.Kind, on: bool) void {
+        r.lock.lockUncancelable(io);
+        defer r.lock.unlock(io);
+        if (!on and r.fav.count() == 1) return;
+        r.fav.setPresent(kind, on);
     }
 
     /// Slot `i` holds `kind`; the slot that held it takes `i`'s.
@@ -39,7 +51,7 @@ pub const Rack = struct {
         r.follow(decks, before);
     }
 
-    /// The next effect (`by` 1) or the one before (-1) not in another slot.
+    /// The next favourite (`by` 1) or the one before (-1) not in another slot.
     pub fn turnKind(r: *Rack, io: Io, decks: *[2]Deck, i: usize, by: i32) void {
         r.lock.lockUncancelable(io);
         defer r.lock.unlock(io);
@@ -47,7 +59,7 @@ pub const Rack = struct {
         var k: i32 = @intFromEnum(r.kinds[i]);
         for (0..fx.kinds) |_| {
             k = @mod(k + by, @as(i32, fx.kinds));
-            if (std.mem.findScalar(fx.Kind, &r.kinds, @enumFromInt(k)) == null) break;
+            if (r.fav.contains(@enumFromInt(k)) and std.mem.findScalar(fx.Kind, &r.kinds, @enumFromInt(k)) == null) break;
         }
         r.kinds[i] = @enumFromInt(k);
         r.follow(decks, before);
@@ -105,12 +117,15 @@ pub const Rack = struct {
         for (decks) |*d| d.setFx(r.kinds[i], null, null, beats);
     }
 
-    /// What `parse` reads back: the effects in order, armed ones marked `*`.
+    /// What `parse` reads back: the effects in order, armed ones marked `*`,
+    /// then those not among the favourites marked `-`.
     pub fn line(r: *Rack, io: Io, buf: []u8) []const u8 {
         r.lock.lockUncancelable(io);
         defer r.lock.unlock(io);
         var w: Io.Writer = .fixed(buf);
         for (r.kinds, r.armed, 0..) |k, a, i| w.print("{s}{s}{s}", .{ if (i > 0) " " else "", @tagName(k), if (a) "*" else "" }) catch break;
+        var out = r.fav.complement().iterator();
+        while (out.next()) |k| w.print(" -{s}", .{@tagName(k)}) catch break;
         return w.buffered();
     }
 
@@ -119,7 +134,12 @@ pub const Rack = struct {
         var it = std.mem.tokenizeAny(u8, s, " \n");
         var i: usize = 0;
         while (it.next()) |word| {
-            if (i == slots) break;
+            if (word[0] == '-') {
+                const k = std.meta.stringToEnum(fx.Kind, word[1..]) orelse continue;
+                if (r.fav.count() > 1) r.fav.remove(k);
+                continue;
+            }
+            if (i == slots) continue;
             const armed = std.mem.endsWith(u8, word, "*");
             const k = std.meta.stringToEnum(fx.Kind, word[0 .. word.len - @intFromBool(armed)]) orelse continue;
             if (std.mem.findScalar(fx.Kind, r.kinds[0..i], k) != null) continue;
@@ -203,6 +223,25 @@ test "turning a slot skips the effects of the others" {
     try std.testing.expectEqual(fx.Kind.noise, r.kinds[0]);
 }
 
+test "turning a slot keeps to the favourites" {
+    const io = std.testing.io;
+    var decks: [2]Deck = .{ .{}, .{} };
+    var r: Rack = .{};
+    for ([_]fx.Kind{ .ping, .dub, .spiral, .flanger, .phaser }) |k| r.setFav(io, k, false);
+    r.turnKind(io, &decks, 0, 1);
+    try std.testing.expectEqual(fx.Kind.chorus, r.kinds[0]);
+    r.turnKind(io, &decks, 0, -1);
+    try std.testing.expectEqual(fx.Kind.echo, r.kinds[0]);
+    // None left to turn to: it stays.
+    r.fav = .initMany(&.{ .echo, .reverb, .sweep, .roll, .gate, .dub });
+    r.turnKind(io, &decks, 0, 1);
+    try std.testing.expectEqual(fx.Kind.echo, r.kinds[0]);
+    // The last favourite stays one.
+    r.fav = .initOne(.echo);
+    r.setFav(io, .echo, false);
+    try std.testing.expect(r.fav.contains(.echo));
+}
+
 test "beats step within the effect's range, on both decks" {
     const io = std.testing.io;
     var decks: [2]Deck = .{ .{}, .{} };
@@ -224,9 +263,11 @@ test "the rack reads back what it wrote" {
     var r: Rack = .{};
     r.setKind(io, &decks, 1, .pitch);
     r.arm(io, &decks, 3, true);
+    r.setFav(io, .noise, false);
+    r.setFav(io, .ping, false);
     var buf: [128]u8 = undefined;
     const s = r.line(io, &buf);
-    try std.testing.expectEqualStrings("echo pitch sweep roll* gate dub", s);
+    try std.testing.expectEqualStrings("echo pitch sweep roll* gate dub -ping -noise", s);
     var q: Rack = .{};
     q.parse(s);
     try std.testing.expectEqualDeep(r.view(io), q.view(io));

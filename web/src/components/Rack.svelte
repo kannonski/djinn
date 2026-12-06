@@ -3,18 +3,15 @@
   // effect and is armed or not; a deck's paddle turns the armed ones on for
   // it (a click latches, a hold lasts while held). A slot's A and B turn its
   // effect on for that deck alone.
-  import { DECKS, FX_BEATLESS, type DeckId, type FxKind } from '../lib/protocol';
+  import { DECKS, FX_BEATLESS, FX_GROUPS, isFav, type DeckId, type FxKind } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
   import { clamp } from '../lib/util';
+  import { fold, pop } from '../lib/motion';
 
   const r = $derived(S()?.rack);
   const fx = (d: DeckId, k: FxKind) => S()?.decks[d].fx[k];
-  const GROUPS: FxKind[][] = [
-    ['echo', 'ping', 'dub', 'spiral', 'reverb'],
-    ['flanger', 'phaser', 'chorus', 'sweep'],
-    ['gate', 'pan', 'roll', 'reverse'],
-    ['brake', 'pitch', 'crush', 'drive', 'noise'],
-  ];
+  // The favourites only (Settings → Effects).
+  const groups = $derived(r ? FX_GROUPS.map(([, g]) => g.filter((k) => isFav(r, k))).filter((g) => g.length) : []);
 
   function beatsText(k: FxKind, b: number | undefined, amount: number | undefined): string {
     if (k === 'pitch') {
@@ -103,7 +100,7 @@
 {/snippet}
 
 {#if r}
-  <section class="panel rack" aria-label="Effects">
+  <section class="panel rack" aria-label="Effects" transition:fold|global>
     {@render paddle('a')}
     <div class="rslots">
       {#each r.kinds as k, i (i)}
@@ -171,8 +168,8 @@
     {@render paddle('b')}
   </section>
   {#if menu !== null}
-    <div class="spop rpop" style={at} role="menu">
-      {#each GROUPS as g}
+    <div class="spop rpop" style={at} role="menu" transition:pop>
+      {#each groups as g}
         <div class="spc">
           {#each g as k (k)}
             {@const j = r.kinds.indexOf(k)}

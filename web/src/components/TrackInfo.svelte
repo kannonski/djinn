@@ -7,6 +7,7 @@
   import { keyColor } from '../lib/util';
   import { DECKS, other } from '../lib/protocol';
   import { S } from '../lib/live.svelte';
+  import { dim, drawer } from '../lib/motion';
 
   const t = $derived(INFO.t);
   // A track already on a deck goes onto the other one.
@@ -46,8 +47,8 @@
 <svelte:window onkeydown={(e) => INFO.id != null && e.key === 'Escape' && closeInfo()} />
 
 {#if INFO.id != null}
-  <div class="sdim" role="presentation" onclick={closeInfo}></div>
-  <aside class="sset tinfo" aria-label="Track">
+  <div class="sdim" role="presentation" onclick={closeInfo} transition:dim></div>
+  <aside class="sset tinfo" aria-label="Track" transition:drawer>
     <div class="shead">
       <div class="tihd">
         <b>{t ? t.title || t.name : '…'}</b>

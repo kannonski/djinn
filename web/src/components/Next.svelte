@@ -5,6 +5,7 @@
   // loads it too). Else compact chips that load a track onto the other deck.
   import type { DeckId } from '../lib/protocol';
   import { DECKS, other } from '../lib/protocol';
+  import { dim } from '../lib/motion';
   import { S, send } from '../lib/live.svelte';
   import { JY } from '../lib/journey.svelte';
   import { loadTrack } from '../lib/library.svelte';
@@ -92,7 +93,7 @@
       </div>
     {/each}
     {#if dock}
-      <div class="nxd" class:armed>
+      <div class="nxd" class:armed transition:dim>
         <span class="deck-tag">{o.toUpperCase()}</span>
         <div class="nxdt">
           <b>{dock.name}</b>

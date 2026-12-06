@@ -12,6 +12,7 @@
   import Picks from './Picks.svelte';
   import Filters from './Filters.svelte';
   import { openInfo } from '../lib/info.svelte';
+  import { dim, fold } from '../lib/motion';
 
   let box = $state<HTMLDivElement>();
   let body = $state<HTMLTableSectionElement>();
@@ -173,7 +174,7 @@
   </td>
 {/snippet}
 
-<div class="lib-main">
+<div class="lib-main" in:dim|global>
   <Picks />
   <div class="lib-head">
     <input
@@ -196,7 +197,7 @@
   </div>
   {#if LIB.plan}
     {@const P = LIB.plan}
-    <div class="wbar">
+    <div class="wbar" transition:fold>
       {#each P.parts as p, k}
         {#if k}<span class="wto">→</span>{/if}
         <span class="wpart" title="{p.picks} of {p.pool}">{p.styles.join(' · ') || '♫'}{GO[p.go]}</span>

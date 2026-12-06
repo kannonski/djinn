@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { slide } from 'svelte/transition';
+  import { fold, rise } from '../lib/motion';
   import { DECKS } from '../lib/protocol';
   import { S } from '../lib/live.svelte';
   import { JY } from '../lib/journey.svelte';
@@ -46,7 +46,7 @@
     <section class="panel waves" style="grid-area:w">
       <ViewBar />
       {#each DECKS as d}<Zoom {d} />{/each}
-      {#if plan}<div transition:slide={{ duration: 200 }}><Mix /></div>{/if}
+      {#if plan}<div transition:fold><Mix /></div>{/if}
     </section>
     {#each DECKS as d}<Deck {d} />{/each}
     {#if rack}<Rack />{/if}
@@ -54,10 +54,10 @@
     <div class="vtop"><ViewBar /></div>
     {#each DECKS as d}<Deck {d} {look} />{/each}
     {#if rack}<Rack />{/if}
-    {#if plan}<section class="panel planp" transition:slide={{ duration: 200 }}><Mix /></section>{/if}
+    {#if plan}<section class="panel planp" transition:fold><Mix /></section>{/if}
     {@render library()}
   {/if}
 </div>
 <Settings />
 <TrackInfo />
-<div id="toast" class:ok={ui.toastOk} style:display={ui.toast ? 'block' : 'none'}>{ui.toast}</div>
+{#if ui.toast}<div id="toast" class:ok={ui.toastOk} transition:rise>{ui.toast}</div>{/if}

@@ -406,6 +406,8 @@ pub const Server = struct {
         slot: ?u8 = null,
         /// `rack`: steps longer the beats go, or shorter when negative.
         step: ?i8 = null,
+        /// `rack` with `fx` and no slot: that effect among the favourites or not.
+        fav: ?bool = null,
         stem: ?djinn.engine.Stem = null,
         preset: ?djinn.engine.StemPreset = null,
         kind: ?djinn.plan.Kind = null,
@@ -1812,6 +1814,10 @@ pub const Server = struct {
         }
         if (c.value) |v| s.rack.setAmount(s.io, decks, i, v);
         if (c.step) |by| s.rack.stepBeats(s.io, decks, i, by);
+        if (c.fav) |on| if (i == null) {
+            s.rack.setFav(s.io, c.fx orelse return error.MissingValue, on);
+            s.keepRack();
+        };
     }
 
     /// The rack's effects and those armed stay so on the next launch.

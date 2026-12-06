@@ -1,10 +1,11 @@
 <script lang="ts">
   // Settings: a drawer on the Mac, a sheet on a phone.
   import { S, live, send } from '../lib/live.svelte';
-  import type { Pass } from '../lib/protocol';
+  import { FX_GROUPS, FX_KINDS, isFav, type Pass } from '../lib/protocol';
   import { LAYOUT_NAME, LAYOUTS, SECS, setLayout, setPhase, setPicks, setRack, setSec, setWave, toast, ui, type Layout, type PhaseLook, type PicksLook, type Sec } from '../lib/ui.svelte';
   import { COL } from '../lib/wave';
   import { qr } from '../lib/qr';
+  import { dim, drawer } from '../lib/motion';
 
   type Info = { library: string | null; address: string; name: string; controller: string | null };
   let info = $state<Info | null>(null);
@@ -21,9 +22,12 @@
     ctrl: 'M3 6h18v12H3z M8.5 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M15.5 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0',
     lib: 'M3 6.5h6l2 2h10V19H3z',
     look: 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z M12 12m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0',
+    fx: 'M12 3v3 M12 18v3 M3 12h3 M18 12h3 M5.6 5.6l2.1 2.1 M16.3 16.3l2.1 2.1 M5.6 18.4l2.1-2.1 M16.3 7.7l2.1-2.1',
     phones: 'M8 3h8v18H8z M11 18h2',
   };
-  const NAME: Record<Sec, string> = { audio: 'Audio', ctrl: 'Controller', lib: 'Library', look: 'Display', phones: 'Phones' };
+  const NAME: Record<Sec, string> = { audio: 'Audio', ctrl: 'Controller', lib: 'Library', look: 'Display', fx: 'Effects', phones: 'Phones' };
+  const rk = $derived(S()?.rack);
+  const favs = $derived(rk ? FX_KINDS.filter((k) => isFav(rk, k)).length : 0);
   const shown = $derived(SECS.filter((s) => s !== 'ctrl' || info?.controller));
   const sec = $derived(shown.includes(ui.sec) ? ui.sec : 'audio');
 
@@ -148,7 +152,7 @@
     ['mixer', 'EQ · Faders · Crossfader', 'in the Rane'],
     ['fx', 'HW / SW FX', 'SW: the FX section plays djinn’s rack'],
     ['fx', 'FX 1–6 · Paddles', 'arm a slot · the armed effects on the deck'],
-    ['fx', 'Hold FX + Parameter', 'that slot’s effect'],
+    ['fx', 'Hold FX + Parameter', 'that slot’s next favourite'],
     ['fx', 'Depth · Joystick ▴ ▾', 'the armed effects’ amount · beats'],
   ];
 
@@ -159,8 +163,8 @@
 <svelte:window onkeydown={(e) => ui.settings && e.key === 'Escape' && close()} />
 
 {#if ui.settings}
-  <div class="sdim" role="presentation" onclick={close}></div>
-  <aside class="sset" aria-label="Settings">
+  <div class="sdim" role="presentation" onclick={close} transition:dim></div>
+  <aside class="sset" aria-label="Settings" transition:drawer>
     <div class="shead">
       <nav class="snav">
         {#each shown as s}
@@ -170,7 +174,7 @@
       <button class="sx" aria-label="Close" onclick={close}>✕</button>
     </div>
 
-    <div class="sbody">
+    {#key sec}<div class="sbody" in:dim>
       {#if sec === 'audio'}
         <h3>Output</h3>
         <div class="scards">
@@ -232,17 +236,7 @@
             <input type="number" inputmode="numeric" min="20" max="400" aria-label="Highest BPM" value={L.bpm[1]} onchange={(e) => bpmRange(1, e.currentTarget)} />
           </div>
         {/if}
-      {:else if sec === 'look'}
-        <h3>Layout</h3>
-        <div class="sthree">
-          {#each LAYOUTS as l (l)}
-            <button class="swave" class:on={ui.layout === l} onclick={() => setLayout(l)}>
-              <svg viewBox="0 0 240 40" aria-hidden="true">
-                {#each LAYS[l] as [x, y, w, h, c]}<rect {x} {y} width={w} height={h} rx="2" fill={INK[c]} />{/each}
-              </svg>{LAYOUT_NAME[l]}
-            </button>
-          {/each}
-        </div>
+      {:else if sec === 'fx'}
         <h3>FX rack</h3>
         <div class="stwo">
           {#each [true, false] as on}
@@ -252,6 +246,38 @@
                 <rect x="10" y="15" width="220" height="9" rx="2" fill={INK[2]} />
                 {#if on}{#each [0, 1, 2, 3, 4, 5] as j}<rect x={30 + j * 31} y="27" width="27" height="9" rx="2" fill={INK[j === 0 || j === 2 ? 5 : 0]} />{/each}<rect x="10" y="27" width="16" height="9" rx="2" fill={INK[6]} /><rect x="214" y="27" width="16" height="9" rx="2" fill={INK[0]} />{/if}
               </svg>{on ? 'Shown' : 'Hidden'}
+            </button>
+          {/each}
+        </div>
+        {#if rk}
+          <h3>Favourites<span class="spill">{favs} of {FX_KINDS.length}</span></h3>
+          <div class="sfx">
+            <span class="cl">Rack</span>
+            <div class="spc">
+              {#each rk.kinds as k, i (i)}<span class="sty sslot"><em>{i + 1}</em>{k}</span>{/each}
+            </div>
+            {#each FX_GROUPS as [name, g] (name)}
+              <span class="cl">{name}</span>
+              <div class="spc">
+                {#each g as k (k)}
+                  {@const on = isFav(rk, k)}
+                  {@const j = rk.kinds.indexOf(k)}
+                  <button class="sty sfav" class:on aria-pressed={on} onclick={() => send({ type: 'rack', fx: k, fav: !on })}
+                    >{#if on}<i>★</i>{/if}{k}{#if j >= 0}<em>{j + 1}</em>{/if}</button
+                  >
+                {/each}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {:else if sec === 'look'}
+        <h3>Layout</h3>
+        <div class="sthree">
+          {#each LAYOUTS as l (l)}
+            <button class="swave" class:on={ui.layout === l} onclick={() => setLayout(l)}>
+              <svg viewBox="0 0 240 40" aria-hidden="true">
+                {#each LAYS[l] as [x, y, w, h, c]}<rect {x} {y} width={w} height={h} rx="2" fill={INK[c]} />{/each}
+              </svg>{LAYOUT_NAME[l]}
             </button>
           {/each}
         </div>
@@ -301,7 +327,7 @@
           </div>
         {/if}
       {/if}
-    </div>
+    </div>{/key}
     <div class="sfoot">
       <span class="vled" class:on={live.connected}></span>
       {S() ? `djinn ${S()!.version} · ${S()!.build}` : '…'}

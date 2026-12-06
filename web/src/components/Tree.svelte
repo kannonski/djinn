@@ -2,6 +2,7 @@
   import { S } from '../lib/live.svelte';
   import { LIB, TREE, deleteTap, listChange, listName, showList, toggleFolder } from '../lib/library.svelte';
   import { toast } from '../lib/ui.svelte';
+  import { pop } from '../lib/motion';
   import { JY, jyShow } from '../lib/journey.svelte';
   import type { List, ListKind } from '../lib/protocol';
 
@@ -116,7 +117,7 @@
 
 {#if menu}
   {@const x = menu.x}
-  <div class="cmenu" role="menu" style:left="{menu.left}px" style:top="{menu.top}px">
+  <div class="cmenu" role="menu" style:left="{menu.left}px" style:top="{menu.top}px" transition:pop>
     <button
       role="menuitem"
       onclick={() => {
