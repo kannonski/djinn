@@ -11,6 +11,8 @@ picked or drew yourself.
 The engine is written in Zig and owns the sound card; the interface is a web
 page it serves, on the same computer or on a phone on the same Wi-Fi.
 
+![Two decks with their sections, stem pads on deck B, the effects rack, a blend armed for bar 97, and the library searched for "house"](docs/screens/mix.png)
+
 ## What it does
 
 - **Two decks** with beat grids, a bar 1 you can correct, hot cues, loops,
@@ -31,6 +33,16 @@ page it serves, on the same computer or on a phone on the same Wi-Fi.
 - **Controllers**: a Rane ONE MKII with its motor platters, or any MIDI
   controller described in a JSON file in [controllers/](controllers/).
 - **Phone**: scan the QR code in Settings to play from a phone.
+
+The journey: where the night goes, and the tracks that take it there from the
+one playing.
+
+![Journey: Hold, Lift, Peak, Ease and Switch above the next tracks, each with its tempo, key, energy, style and mood](docs/screens/journey.png)
+
+A transition of your own, drawn in Settings: one ramp per control and deck,
+and an effect over part of it.
+
+<img src="docs/screens/transitions.png" width="600" alt="The transition editor: Reverb wash, eight bars of volume, EQ and a reverb on deck A">
 
 ## Platforms
 
