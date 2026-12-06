@@ -1,6 +1,5 @@
 //! Track perception: tempo and beats, key (Camelot), loudness, waveform.
-//! Works on mono f32 and knows nothing of files. Loudness and waveform are
-//! crates/dsp/src/lib.rs's; tempo and beats were rewritten and scored
+//! Works on mono f32 and knows nothing of files. Tempo and beats are scored
 //! against madmom (zig/README.md); the key is keynet.zig's.
 
 const std = @import("std");

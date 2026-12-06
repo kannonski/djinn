@@ -52,7 +52,7 @@ pub fn build(b: *std.Build) void {
     run.setCwd(b.path("."));
     run.addArg(".zig-cache/bench");
     run.has_side_effects = true;
-    b.step("bench", "Time track loading and mixing against the Rust engine's numbers").dependOn(&run.step);
+    b.step("bench", "Time track loading and mixing").dependOn(&run.step);
 
     const mixcheck = b.addExecutable(.{
         .name = "djinn-mixcheck",
@@ -296,11 +296,39 @@ fn addHost(b: *std.Build, mod: *std.Build.Module) void {
     mod.addOptions("web", web);
     const dist = webDist(b);
     for (web_built) |f| mod.addAnonymousImport(b.fmt("web/{s}", .{f}), .{ .root_source_file = dist.path(b, f) });
-    for (web_pkg) |f| mod.addAnonymousImport(b.fmt("web/{s}", .{f}), .{ .root_source_file = b.path(b.fmt("web/{s}", .{f})) });
+    embedDir(b, mod, "controllers");
+    embedDir(b, mod, "transitions");
     if (mod.resolved_target.?.result.os.tag == .macos) {
         mod.linkFramework("CoreMIDI", .{});
         mod.linkFramework("CoreFoundation", .{});
     }
+}
+
+/// Every .json in `sub` built in: `@import(sub).files` names them, and
+/// `@embedFile(sub ++ "/" ++ name)` reads one. Contributors add a file; no list to edit.
+fn embedDir(b: *std.Build, mod: *std.Build.Module, comptime sub: []const u8) void {
+    const io = b.graph.io;
+    var names: std.ArrayList([]const u8) = .empty;
+    b.dependOnDirectoryMetadata(b.path(sub));
+    if (b.root.openDir(io, sub, .{ .iterate = true })) |d| {
+        var dir = d;
+        defer dir.close(io);
+        var it = dir.iterate();
+        while (it.next(io) catch |e| std.debug.panic("{s}: {t}", .{ sub, e })) |e| {
+            if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".json")) continue;
+            const name = b.dupe(e.name);
+            names.append(b.allocator, name) catch @panic("OOM");
+            mod.addAnonymousImport(b.fmt(sub ++ "/{s}", .{name}), .{ .root_source_file = b.path(b.fmt(sub ++ "/{s}", .{name})) });
+        }
+    } else |_| {}
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lt(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.lt);
+    const o = b.addOptions();
+    o.addOption([]const []const u8, "files", names.items);
+    mod.addOptions(sub, o);
 }
 
 /// `av`: FFmpeg's libraries built in (av.c), not ffmpeg on PATH.
@@ -310,10 +338,9 @@ fn addConfig(b: *std.Build, mod: *std.Build.Module, av: bool) void {
     mod.addOptions("config", o);
 }
 
-/// Served by the host, embedded in its binary: the page as Vite builds it, and the DSP's WASM.
+/// Served by the host, embedded in its binary: the page as Vite builds it.
 const web_built = [_][]const u8{ "index.html", "app.js", "app.css", "sw.js", "manifest.webmanifest", "icon.svg" };
-const web_pkg = [_][]const u8{ "pkg/djinn_dsp.js", "pkg/djinn_dsp_bg.wasm" };
-const web_files = web_built ++ web_pkg;
+const web_files = web_built;
 
 var web_dist: ?std.Build.LazyPath = null;
 
@@ -367,7 +394,7 @@ fn addPffft(b: *std.Build, mod: *std.Build.Module) void {
     mod.addCSourceFiles(.{
         .root = dep.path("src"),
         .files = &.{ "pffft.c", "pffft_common.c" },
-        .flags = &.{"-D_USE_MATH_DEFINES"},
+        .flags = &.{ "-D_USE_MATH_DEFINES", "-DPFFFT_STATIC_DEFINE" },
     });
 }
 

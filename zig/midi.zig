@@ -1,195 +1,114 @@
-//! CoreMIDI (macOS): one device's input, as whole messages with the host
-//! time they arrived, and its output.
+//! MIDI in and out of one device, found by a part of its name, and a watch
+//! for devices plugged in or out. Each OS has a backend in midi/ with the
+//! same `Device` and `Watch`:
+//!
+//!   Device.open(gpa, name, handler) !*Device   first source and destination whose name contains `name`
+//!   Device.close(d)
+//!   Device.send(d, bytes)                      whole messages, any number, SysEx alone
+//!   Watch.open() !Watch, Watch.close(w)
+//!   Watch.wait(w, seconds)                     sleeps, letting plug events in
+//!   Watch.has(w, name) bool                    a source and a destination named so are there
+//!   Watch.sources(w, ctx, f)                   f(ctx, name) for each source
+//!
+//! A backend calls `Parser.feed` with the bytes it reads; the parser hands
+//! whole messages to the handler. CoreMIDI is done; ALSA (Linux) and WinMM
+//! (Windows) are open for a port, see docs/porting.md.
 
 const std = @import("std");
 const builtin = @import("builtin");
-const Allocator = std.mem.Allocator;
 
-const OSStatus = i32;
-const Ref = u32;
-const ItemCount = c_ulong;
-const CFStringRef = *const anyopaque;
-const PacketList = opaque {};
-const Packet = opaque {};
-const ReadProc = *const fn (list: *const PacketList, port_ctx: ?*anyopaque, src_ctx: ?*anyopaque) callconv(.c) void;
+const backend = switch (builtin.os.tag) {
+    .macos => @import("midi/coremidi.zig"),
+    .linux => @import("midi/alsa.zig"),
+    .windows => @import("midi/winmm.zig"),
+    else => @import("midi/none.zig"),
+};
 
-extern "c" fn MIDIClientCreate(name: CFStringRef, notify: ?*const anyopaque, ctx: ?*anyopaque, out: *Ref) OSStatus;
-extern "c" fn MIDIClientDispose(client: Ref) OSStatus;
-extern "c" fn MIDIInputPortCreate(client: Ref, name: CFStringRef, read: ReadProc, ctx: ?*anyopaque, out: *Ref) OSStatus;
-extern "c" fn MIDIOutputPortCreate(client: Ref, name: CFStringRef, out: *Ref) OSStatus;
-extern "c" fn MIDIGetNumberOfSources() ItemCount;
-extern "c" fn MIDIGetSource(i: ItemCount) Ref;
-extern "c" fn MIDIGetNumberOfDestinations() ItemCount;
-extern "c" fn MIDIGetDestination(i: ItemCount) Ref;
-extern "c" fn MIDIObjectGetStringProperty(obj: Ref, prop: CFStringRef, out: *?CFStringRef) OSStatus;
-extern "c" fn MIDIPortConnectSource(port: Ref, src: Ref, ctx: ?*anyopaque) OSStatus;
-extern "c" fn MIDISend(port: Ref, dest: Ref, list: *const PacketList) OSStatus;
-extern "c" fn MIDIPacketListInit(list: *PacketList) *Packet;
-extern "c" fn MIDIPacketListAdd(list: *PacketList, size: c_ulong, cur: *Packet, time: u64, n: c_ulong, data: [*]const u8) ?*Packet;
-extern "c" const kMIDIPropertyDisplayName: CFStringRef;
-extern "c" fn CFStringCreateWithCString(alloc: ?*anyopaque, s: [*:0]const u8, encoding: u32) ?CFStringRef;
-extern "c" fn CFStringGetCString(s: CFStringRef, buf: [*]u8, size: c_long, encoding: u32) u8;
-extern "c" fn CFRelease(x: *const anyopaque) void;
-extern "c" fn mach_absolute_time() u64;
-extern "c" fn CFRunLoopRunInMode(mode: CFStringRef, seconds: f64, return_after_source: u8) i32;
-extern "c" const kCFRunLoopDefaultMode: CFStringRef;
-extern "c" fn mach_timebase_info(info: *extern struct { numer: u32, denom: u32 }) c_int;
-const utf8: u32 = 0x08000100;
+pub const Device = backend.Device;
+pub const Watch = backend.Watch;
+/// The backend can open devices.
+pub const supported = backend.supported;
 
-/// Called on CoreMIDI's thread with each message (SysEx whole) and when it
-/// arrived, in ns of Io.Clock.awake.
+/// Called on the backend's thread with each message (SysEx whole) and when
+/// it arrived, in ns of Io.Clock.awake.
 pub const Handler = struct {
     ctx: *anyopaque,
     on: *const fn (ctx: *anyopaque, msg: []const u8, host_ns: i64) void,
 };
 
-pub const Device = struct {
-    gpa: Allocator,
-    client: Ref = 0,
-    in: Ref = 0,
-    out: Ref = 0,
-    dst: Ref,
+/// Bytes as read, running status and SysEx split over reads included, into
+/// whole messages.
+pub const Parser = struct {
     handler: Handler,
-    numer: u64,
-    denom: u64,
     sysex: [512]u8 = undefined,
     sysex_len: ?usize = null,
+    /// The last channel status, for messages that leave it out.
+    running: ?u8 = null,
 
-    /// The first source and destination whose name contains `name`.
-    pub fn open(gpa: Allocator, name: []const u8, handler: Handler) !*Device {
-        const src = find(MIDIGetNumberOfSources, MIDIGetSource, name) orelse return error.NoMidiSource;
-        const dst = find(MIDIGetNumberOfDestinations, MIDIGetDestination, name) orelse return error.NoMidiDestination;
-        var tb: extern struct { numer: u32, denom: u32 } = undefined;
-        _ = mach_timebase_info(@ptrCast(&tb));
-        const d = try gpa.create(Device);
-        errdefer gpa.destroy(d);
-        d.* = .{ .gpa = gpa, .dst = dst, .handler = handler, .numer = tb.numer, .denom = tb.denom };
-        const cname = CFStringCreateWithCString(null, "djinn", utf8) orelse return error.Midi;
-        defer CFRelease(cname);
-        if (MIDIClientCreate(cname, null, null, &d.client) != 0) return error.Midi;
-        errdefer _ = MIDIClientDispose(d.client);
-        if (MIDIInputPortCreate(d.client, cname, read, d, &d.in) != 0) return error.Midi;
-        if (MIDIOutputPortCreate(d.client, cname, &d.out) != 0) return error.Midi;
-        if (MIDIPortConnectSource(d.in, src, null) != 0) return error.Midi;
-        return d;
-    }
-
-    pub fn close(d: *Device) void {
-        _ = MIDIClientDispose(d.client);
-        d.gpa.destroy(d);
-    }
-
-    /// Whole messages, any number, SysEx alone.
-    pub fn send(d: *Device, bytes: []const u8) void {
-        var buf: [2048]u8 align(8) = undefined;
-        const list: *PacketList = @ptrCast(&buf);
-        const p = MIDIPacketListInit(list);
-        if (MIDIPacketListAdd(list, buf.len, p, 0, @min(bytes.len, buf.len - 64), bytes.ptr) == null) return;
-        _ = MIDISend(d.out, d.dst, list);
-    }
-
-    fn read(list: *const PacketList, port_ctx: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
-        const d: *Device = @ptrCast(@alignCast(port_ctx.?));
-        const base: [*]const u8 = @ptrCast(list);
-        const count = std.mem.readInt(u32, base[0..4], .little);
-        var p = base + 4;
-        for (0..count) |_| {
-            const time = std.mem.readInt(u64, p[0..8], .little);
-            const len = std.mem.readInt(u16, p[8..10], .little);
-            const data = p[10..][0..len];
-            d.parse(data, d.ns(if (time != 0) time else mach_absolute_time()));
-            var next = @intFromPtr(data.ptr) + len;
-            if (builtin.cpu.arch.isAARCH64() or builtin.cpu.arch.isArm()) next = std.mem.alignForward(usize, next, 4);
-            p = @ptrFromInt(next);
-        }
-    }
-
-    fn ns(d: *const Device, ticks: u64) i64 {
-        return @intCast(@as(u128, ticks) * d.numer / d.denom);
-    }
-
-    fn parse(d: *Device, data: []const u8, t: i64) void {
+    pub fn feed(p: *Parser, data: []const u8, t: i64) void {
         var i: usize = 0;
         while (i < data.len) {
             const b = data[i];
-            if (d.sysex_len) |*n| {
+            if (p.sysex_len) |*n| {
                 if (b < 0x80 or b == 0xF7) {
-                    if (n.* < d.sysex.len) d.sysex[n.*] = b;
+                    if (n.* < p.sysex.len) p.sysex[n.*] = b;
                     n.* += 1;
                     i += 1;
                     if (b == 0xF7) {
-                        d.handler.on(d.handler.ctx, d.sysex[0..@min(n.*, d.sysex.len)], t);
-                        d.sysex_len = null;
+                        p.handler.on(p.handler.ctx, p.sysex[0..@min(n.*, p.sysex.len)], t);
+                        p.sysex_len = null;
                     }
                     continue;
                 }
-                d.sysex_len = null;
+                p.sysex_len = null;
             }
             if (b == 0xF0) {
-                d.sysex[0] = b;
-                d.sysex_len = 1;
+                p.sysex[0] = b;
+                p.sysex_len = 1;
+                p.running = null;
                 i += 1;
                 continue;
             }
-            const len: usize = switch (b & 0xF0) {
-                0x80, 0x90, 0xA0, 0xB0, 0xE0 => 3,
-                0xC0, 0xD0 => 2,
-                0xF0 => 1,
-                else => {
-                    i += 1; // stray data byte
-                    continue;
-                },
+            const status, const at = if (b >= 0x80) .{ b, i + 1 } else if (p.running) |r| .{ r, i } else {
+                i += 1; // stray data byte
+                continue;
             };
-            if (i + len > data.len) return;
-            d.handler.on(d.handler.ctx, data[i..][0..len], t);
-            i += len;
+            const len: usize = switch (status & 0xF0) {
+                0x80, 0x90, 0xA0, 0xB0, 0xE0 => 2,
+                0xC0, 0xD0 => 1,
+                else => 0,
+            };
+            if (status < 0xF0) p.running = status;
+            if (at + len > data.len) return;
+            var msg: [3]u8 = undefined;
+            msg[0] = status;
+            @memcpy(msg[1..][0..len], data[at..][0..len]);
+            p.handler.on(p.handler.ctx, msg[0 .. 1 + len], t);
+            i = at + len;
         }
     }
 };
 
-/// Devices plugged in or out after the process started reach it only
-/// through a client with a notify proc, on the run loop of the thread that
-/// made the process's first client: open this first, then `wait` on that
-/// thread.
-pub const Watch = struct {
-    client: Ref = 0,
-
-    pub fn open() !Watch {
-        var w: Watch = .{};
-        const cname = CFStringCreateWithCString(null, "djinn watch", utf8) orelse return error.Midi;
-        defer CFRelease(cname);
-        if (MIDIClientCreate(cname, @ptrCast(&notified), null, &w.client) != 0) return error.Midi;
-        return w;
-    }
-
-    pub fn close(w: *Watch) void {
-        _ = MIDIClientDispose(w.client);
-    }
-
-    /// Runs the thread's run loop for up to `seconds`.
-    pub fn wait(_: *const Watch, seconds: f64) void {
-        _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 0);
-    }
-
-    /// A source and a destination whose names contain `name` are there.
-    pub fn has(_: *const Watch, name: []const u8) bool {
-        return find(MIDIGetNumberOfSources, MIDIGetSource, name) != null and
-            find(MIDIGetNumberOfDestinations, MIDIGetDestination, name) != null;
-    }
-
-    fn notified(_: *const anyopaque, _: ?*anyopaque) callconv(.c) void {}
-};
-
-fn find(count: *const fn () callconv(.c) ItemCount, get: *const fn (ItemCount) callconv(.c) Ref, name: []const u8) ?Ref {
-    var buf: [256]u8 = undefined;
-    for (0..count()) |i| {
-        const obj = get(i);
-        var s: ?CFStringRef = null;
-        if (MIDIObjectGetStringProperty(obj, kMIDIPropertyDisplayName, &s) != 0) continue;
-        const str = s orelse continue;
-        defer CFRelease(str);
-        if (CFStringGetCString(str, &buf, buf.len, utf8) == 0) continue;
-        if (std.mem.indexOf(u8, std.mem.sliceTo(&buf, 0), name) != null) return obj;
-    }
-    return null;
+test "whole messages, running status and SysEx" {
+    const Got = struct {
+        list: [8][4]u8 = undefined,
+        lens: [8]usize = undefined,
+        n: usize = 0,
+        fn on(ctx: *anyopaque, msg: []const u8, _: i64) void {
+            const g: *@This() = @ptrCast(@alignCast(ctx));
+            @memcpy(g.list[g.n][0..@min(msg.len, 4)], msg[0..@min(msg.len, 4)]);
+            g.lens[g.n] = msg.len;
+            g.n += 1;
+        }
+    };
+    var g: Got = .{};
+    var p: Parser = .{ .handler = .{ .ctx = &g, .on = Got.on } };
+    p.feed(&.{ 0x90, 60, 100, 61, 0, 0xB0, 7, 64, 0xF0, 1, 2 }, 0);
+    p.feed(&.{ 3, 0xF7, 0xC1, 5 }, 0);
+    try std.testing.expectEqual(5, g.n);
+    try std.testing.expectEqualSlices(u8, &.{ 0x90, 60, 100 }, g.list[0][0..g.lens[0]]);
+    try std.testing.expectEqualSlices(u8, &.{ 0x90, 61, 0 }, g.list[1][0..g.lens[1]]);
+    try std.testing.expectEqualSlices(u8, &.{ 0xB0, 7, 64 }, g.list[2][0..g.lens[2]]);
+    try std.testing.expectEqual(5, g.lens[3]);
+    try std.testing.expectEqualSlices(u8, &.{ 0xC1, 5 }, g.list[4][0..g.lens[4]]);
 }

@@ -1,5 +1,5 @@
-//! Turning decoded audio into a deck-ready Track (crates/engine/src/deck.rs
-//! `build_track`): analyze the original, convert to engine-rate stereo.
+//! Turning decoded audio into a deck-ready Track: analyze the original,
+//! convert to engine-rate stereo.
 
 const std = @import("std");
 const analysis = @import("analysis.zig");

@@ -1,11 +1,12 @@
-# djinn engine in Zig
+# djinn's engine
 
-Port of `crates/engine` (mixer, decks, realtime render) and `crates/dsp`
-(analysis), plus rubato's sinc resampler and Signalsmith Stretch for key lock.
+The mixer, decks and realtime render, the analysis, the host serving the
+page, and the tools around the models, part by part. rubato's sinc
+resampler and Signalsmith Stretch (key lock) are ported in.
 
 ```sh
 zig build test     # unit tests
-zig build bench    # load and mix timings (ReleaseFast) next to the Rust engine's
+zig build bench    # load and mix timings (ReleaseFast)
 zig build          # zig-out/bin/djinn (host) and djinn-play
 zig build run -- --device NAME   # host: open the address it logs on the phone
 zig build -Dtarget=aarch64-linux-gnu   # same for a Raspberry Pi 4 (64-bit OS)
@@ -28,11 +29,11 @@ FRAMES] [--exclusive] track.flac`. It prints the callback's render load, the
 longest gap between callbacks, gaps longer than the device buffer, and on
 Linux the ALSA underrun count and the audio thread's scheduling policy.
 
-`djinn` is the engine host: same control plane as the Rust engine
-(`zig/server.zig`, on `std.http` and `std.Io`), so `web/` works unchanged and
-is embedded in the binary.
+`djinn` is the engine host: the control plane (`zig/server.zig`, on
+`std.http` and `std.Io`) serves `web/`, embedded in the binary.
 
-Differences from the Rust engine:
+It began as a port of a Rust engine, since removed. What it does differently,
+and why:
 
 - FFTs use [PFFFT](https://github.com/marton78/pffft) (real transforms, NEON/SSE),
   pinned in `build.zig.zon` and compiled from C by `zig build`.
@@ -621,8 +622,16 @@ sad aggressive relaxed party`.
 
 ## Controller mode (macOS)
 
-A Rane ONE MKII plays the decks while it is plugged in (`zig/rane.zig`),
-unless djinn runs with `--no-rane`. Plugged in, before or after djinn
+`zig/controllers.zig` watches for a controller and plays the decks from the
+one plugged in, unless djinn runs with `--no-controllers` (`--no-rane`): a
+native one in code (the Rane, below) or a mapping, a JSON file in
+controllers/ or the config dir's controllers/ (`zig/mapping.zig`,
+docs/controllers.md) whose messages become the page's commands and whose
+lights follow the decks. MIDI goes through `zig/midi.zig`, one backend per
+OS in zig/midi/; only CoreMIDI is written (docs/porting.md).
+
+A Rane ONE MKII plays the decks while it is plugged in (`zig/rane.zig`).
+Plugged in, before or after djinn
 starts, its sound card becomes the output (128-frame periods) and djinn takes
 control of it; unplugged, the decks pause and the output goes back to the one
 before. Quitting hands it back, from the menu bar as well. A process only

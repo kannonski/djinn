@@ -3,7 +3,7 @@
   // DJ's own as lanes: each control of each deck ramps once, its ends
   // dragged along the bars and up or down; an effect over a stretch.
   import { FX_GROUPS, type FxKind } from '../lib/protocol';
-  import { BARS, BUILT_IN, EQ_LANES, STEM_LANES, TR, copyOf, saveSoon, stretch, type Effect, type Lane, type Ramp, type Tr } from '../lib/transitions.svelte';
+  import { BARS, BUILT_IN, EQ_LANES, STEM_LANES, TR, copyOf, download, saveSoon, stretch, upload, type Effect, type Lane, type Ramp, type Tr } from '../lib/transitions.svelte';
   import { COL } from '../lib/wave';
   import { pop } from '../lib/motion';
 
@@ -15,7 +15,8 @@
 
   let sel = $state<string>('blend');
   const own = $derived(TR.list.find((x) => x.id === sel) ?? null);
-  const t = $derived<Tr>(own ?? BUILT_IN[sel as keyof typeof BUILT_IN] ?? BUILT_IN.blend);
+  const shared = $derived(TR.shared.find((x) => x.id === sel) ?? null);
+  const t = $derived<Tr>(own ?? shared ?? BUILT_IN[sel as keyof typeof BUILT_IN] ?? BUILT_IN.blend);
   const lanes = $derived(t.stems ? STEM_LANES : EQ_LANES);
   let sure = $state(false);
   let menu = $state<{ side: Side; x: number; y: number } | null>(null);
@@ -102,6 +103,13 @@
     sel = c.id;
     saveSoon();
   }
+  async function pickFile(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const f = input.files?.[0];
+    input.value = '';
+    const c = f ? await upload(f) : null;
+    if (c) sel = c.id;
+  }
   function remove() {
     if (!own) return;
     if (!sure) return void (sure = true);
@@ -143,19 +151,24 @@
     {#each BUILT as k (k)}
       <button class="sty trb" class:on={sel === k} onclick={() => (sel = k)}>{k}</button>
     {/each}
+    {#each TR.shared as x (x.id)}
+      <button class="sty trb" class:on={sel === x.id} onclick={() => (sel = x.id)}>{x.name}</button>
+    {/each}
     {#each TR.list as x (x.id)}
       <button class="sty" class:on={sel === x.id} onclick={() => (sel = x.id)}>{x.name || 'untitled'}</button>
     {/each}
     <button class="sty tradd" aria-label="New transition" onclick={create}>+</button>
+    <label class="sty tradd" title="Open a transition file">Open<input type="file" accept=".json,application/json" hidden onchange={pickFile} /></label>
   </div>
 
   <div class="trhead">
     {#if own}
       <input class="trname" aria-label="Name" maxlength="24" bind:value={own.name} oninput={saveSoon} />
     {:else}
-      <b class="trname">{t.name}<small>built in</small></b>
+      <b class="trname">{t.name}<small>{shared ? 'shared' : 'built in'}</small></b>
     {/if}
     <button class="sty" onclick={duplicate}>Duplicate</button>
+    {#if own}<button class="sty" title="Save as a file for transitions/ in the repo" onclick={() => download(own)}>Save file</button>{/if}
     {#if own}<button class="sty trdel" class:on={sure} onclick={remove}>{sure ? 'Delete it?' : 'Delete'}</button>{/if}
   </div>
 

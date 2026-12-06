@@ -1,0 +1,27 @@
+name: Port
+description: djinn on Linux or Windows: what works, what doesn't.
+labels: [port]
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options: [Linux, Windows, other]
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Machine and sound card
+      placeholder: ThinkPad T14, Ubuntu 26.04, Focusrite Scarlett 2i2
+  - type: textarea
+    id: play
+    attributes:
+      label: What zig build play printed
+      render: text
+  - type: textarea
+    id: what
+    attributes:
+      label: What worked, what didn't
+    validations:
+      required: true

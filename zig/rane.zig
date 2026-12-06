@@ -5,10 +5,8 @@
 //! Serato DJ Pro's, read off the wire; see README.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const djinn = @import("djinn");
 const midi = @import("midi.zig");
-const output = @import("output.zig");
 const Server = @import("server.zig").Server;
 const sectioncache = @import("sectioncache.zig");
 const Library = @import("library.zig").Library;
@@ -21,7 +19,7 @@ const log = std.log.scoped(.rane);
 /// Its MIDI ports' and its audio device's names contain this.
 pub const name: [:0]const u8 = "Rane ONE";
 /// Frames a period on its sound card, for the platters.
-const period = 128;
+pub const period = 128;
 
 /// Tempo fader ranges, cycled by RANGE.
 const ranges = [_]f32{ 0.08, 0.16, 0.5 };
@@ -146,7 +144,7 @@ pub const Rane = struct {
     depth: ?u7 = null,
     depth_tick: u64 = 0,
 
-    fn start(r: *Rane) !void {
+    pub fn start(r: *Rane) !void {
         r.dev = try midi.Device.open(r.gpa, name, .{ .ctx = r, .on = onMidi });
         errdefer r.dev.close();
         for (&r.engine.decks) |*k| k.vinyl.on.store(true, .monotonic);
@@ -156,7 +154,7 @@ pub const Rane = struct {
     }
 
     /// Hands the Rane back: LEDs off, motors stopped, out of host mode.
-    fn stop(r: *Rane) void {
+    pub fn stop(r: *Rane) void {
         r.quit.store(true, .release);
         if (r.task) |*t| t.await(r.io);
         r.task = null;
@@ -578,145 +576,6 @@ pub const Rane = struct {
     }
 };
 
-/// Takes the Rane once it is plugged in: its sound card becomes the output
-/// and it plays the decks. Unplugged, the decks pause and the output goes
-/// back to the one before.
-pub const Watcher = struct {
-    gpa: Allocator,
-    io: Io,
-    engine: *Engine,
-    server: *Server,
-    library: ?*Library = null,
-    /// Set by SIGINT or SIGTERM: hand the Rane back, then exit.
-    interrupted: *const std.atomic.Value(bool),
-    thread: ?std.Thread = null,
-    done: std.atomic.Value(bool) = .init(false),
-    /// Guards `rane` against the exit handler.
-    lock: Io.Mutex = .init,
-    rane: ?*Rane = null,
-    /// The output before the Rane's, null for the default.
-    before: ?[]const u8 = null,
-    before_buf: [256]u8 = undefined,
-    before_period: u32 = 0,
-
-    var exiting: ?*Watcher = null;
-
-    pub fn start(w: *Watcher) !void {
-        // Its MIDI goes through CoreMIDI only.
-        if (builtin.os.tag != .macos) return;
-        output.follow();
-        w.thread = try std.Thread.spawn(.{}, watch, .{w});
-        if (exiting == null) _ = atexit(onExit);
-        exiting = w;
-    }
-
-    pub fn stop(w: *Watcher) void {
-        const t = w.thread orelse return;
-        w.done.store(true, .release);
-        t.join();
-        w.thread = null;
-        exiting = null;
-    }
-
-    /// The app's Quit ends in exit(): the Rane is handed back all the same.
-    fn onExit() callconv(.c) void {
-        if (exiting) |w| w.handBack();
-    }
-
-    fn watch(w: *Watcher) void {
-        var midi_watch = midi.Watch.open() catch |err| return log.warn("{s} not watched for: {t}", .{ name, err });
-        defer midi_watch.close();
-        var state: enum { away, waiting, failed, on } = .away;
-        while (!w.done.load(.acquire)) {
-            if (w.interrupted.load(.acquire)) {
-                w.handBack();
-                std.process.exit(130);
-            }
-            const here = midi_watch.has(name);
-            switch (state) {
-                .away, .waiting => if (here) {
-                    // Its sound card may come up after its MIDI.
-                    if (!output.has(name)) {
-                        if (state == .away) log.info("{s}: waiting for its sound card", .{name});
-                        state = .waiting;
-                    } else state = if (w.join()) .on else .failed;
-                } else {
-                    state = .away;
-                },
-                .failed => if (!here) {
-                    state = .away;
-                },
-                .on => if (!here) {
-                    w.leave();
-                    state = .away;
-                },
-            }
-            midi_watch.wait(0.25);
-        }
-        w.handBack();
-    }
-
-    fn join(w: *Watcher) bool {
-        const o = w.server.out;
-        w.before = if (o.cfg.device) |d| blk: {
-            const n = @min(std.mem.len(d), w.before_buf.len);
-            @memcpy(w.before_buf[0..n], d[0..n]);
-            break :blk w.before_buf[0..n];
-        } else null;
-        w.before_period = o.cfg.period_frames;
-        o.switchDevice(name, period) catch |err| {
-            log.warn("{s}: no sound: {t}", .{ name, err });
-            w.back();
-            return false;
-        };
-        var buf: [256]u8 = undefined;
-        if (std.ascii.findIgnoreCase(o.deviceName(&buf), name) == null) {
-            log.warn("{s}: its sound card did not open", .{name});
-            w.back();
-            return false;
-        }
-        const r = w.gpa.create(Rane) catch {
-            w.back();
-            return false;
-        };
-        r.* = .{ .gpa = w.gpa, .io = w.io, .engine = w.engine, .server = w.server, .library = w.library };
-        r.start() catch |err| {
-            log.warn("{s}: {t}", .{ name, err });
-            w.gpa.destroy(r);
-            w.back();
-            return false;
-        };
-        w.lock.lockUncancelable(w.io);
-        w.rane = r;
-        w.lock.unlock(w.io);
-        w.server.controller.store(name.ptr, .monotonic);
-        return true;
-    }
-
-    /// Unplugged: decks paused rather than heard on the output before.
-    fn leave(w: *Watcher) void {
-        for (&w.engine.decks, 0..) |*k, d| if (k.playing.load(.monotonic)) w.engine.play(@intCast(d), false);
-        w.handBack();
-        w.back();
-        log.info("{s} unplugged: decks paused, output back to {s}", .{ name, w.before orelse "the default" });
-    }
-
-    fn back(w: *Watcher) void {
-        w.server.out.switchDevice(w.before, w.before_period) catch |err| log.warn("output: {t}", .{err});
-    }
-
-    fn handBack(w: *Watcher) void {
-        w.lock.lockUncancelable(w.io);
-        defer w.lock.unlock(w.io);
-        const r = w.rane orelse return;
-        w.server.controller.store(null, .monotonic);
-        r.stop();
-        w.gpa.destroy(r);
-        w.rane = null;
-    }
-};
-
-extern "c" fn atexit(f: *const fn () callconv(.c) void) c_int;
 
 /// Short messages sent together.
 const Batch = struct {

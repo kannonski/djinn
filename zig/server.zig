@@ -1,5 +1,4 @@
-//! Control plane for the phone on std.http, same protocol as the Rust engine
-//! (crates/engine/src/control.rs) so web/ works unchanged:
+//! Control plane for the page, on std.http:
 //!
 //!   GET  /ws            WebSocket: commands in, state out at 30 Hz, each followed
 //!                       by the stems' waveform blocks split since (`stemPieces`)
@@ -58,6 +57,12 @@ const lib_none = @import("library.zig").none;
 const Lists = @import("lists.zig").Lists;
 const serato = @import("serato.zig");
 const web_files = @import("web").files;
+/// transitions/*.json, as one list.
+const shared_transitions = blk: {
+    var json: []const u8 = "[";
+    for (@import("transitions").files, 0..) |f, i| json = json ++ (if (i > 0) "," else "") ++ @embedFile("transitions/" ++ f);
+    break :blk json ++ "]";
+};
 const Io = std.Io;
 const http = std.http;
 const Allocator = std.mem.Allocator;
@@ -279,6 +284,7 @@ pub const Server = struct {
         if (post and eql(path, "/api/places")) return s.placesPick(req);
         if (get and eql(path, "/api/lists")) return s.listsGet(req);
         if (get and eql(path, "/api/transitions")) return s.transitionsGet(req);
+        if (get and eql(path, "/api/transitions/shared")) return respondJson(req, shared_transitions);
         if (post and eql(path, "/api/transitions")) return s.transitionsPut(req);
         if (post and eql(path, "/api/lists")) return s.listsChange(req);
         if (get and std.mem.startsWith(u8, path, "/track/")) return s.track(req, deckOf(path["/track/".len..]) orelse return badDeck(req));
@@ -439,7 +445,7 @@ pub const Server = struct {
 
     const Mine = struct { start: f32, label: []const u8 = "" };
 
-    fn command(s: *Server, json: []const u8) void {
+    pub fn command(s: *Server, json: []const u8) void {
         var buf: [16384]u8 = undefined;
         var fba: std.heap.FixedBufferAllocator = .init(&buf);
         const c = std.json.parseFromSliceLeaky(Command, fba.allocator(), json, .{ .ignore_unknown_fields = true }) catch |err| {
@@ -466,7 +472,8 @@ pub const Server = struct {
         const d: u1 = @intFromEnum(c.deck orelse return error.MissingDeck);
         const deck = &e.decks[d];
         switch (c.type) {
-            .play => e.play(d, true),
+            // on: false pauses, so one button can toggle
+            .play => e.play(d, c.on orelse true),
             .pause => e.play(d, false),
             .gain => deck.setGain(c.value orelse return error.MissingValue),
             .trim => deck.setTrim(c.value orelse return error.MissingValue),
@@ -1937,11 +1944,9 @@ pub const Server = struct {
 
     fn file(s: *Server, req: *Request, path: []const u8) !void {
         const a = asset(path) orelse return text(req, .not_found, "not found");
-        // Always revalidate the app; the WASM bundle is big and changes rarely.
-        const cache = if (std.mem.startsWith(u8, path, "pkg/")) "public, max-age=3600, must-revalidate" else "no-cache";
         try req.respond(if (eql(path, "index.html")) s.index_html else a.data, .{ .extra_headers = &.{
             .{ .name = "content-type", .value = a.mime },
-            .{ .name = "cache-control", .value = cache },
+            .{ .name = "cache-control", .value = "no-cache" },
         } });
     }
 };
@@ -2115,4 +2120,12 @@ test {
     _ = streamload;
     _ = @import("stemstream.zig");
     _ = @import("lan.zig");
+}
+
+test "every shared transition reads and plays" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const list = try djinn.transitions.parse(arena.allocator(), shared_transitions);
+    try std.testing.expectEqual(@import("transitions").files.len, list.len);
+    for (list) |t| _ = (try djinn.transitions.find(arena.allocator(), shared_transitions, t.id)) orelse return error.NoShape;
 }

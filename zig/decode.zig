@@ -341,7 +341,7 @@ fn isMp4(io: Io, path: []const u8) bool {
 /// sends, would leave it on a write to a full pipe that `kill` closes only
 /// once it quits.
 fn killNow(child: *std.process.Child) void {
-    if (child.id) |pid| std.posix.kill(pid, .KILL) catch {};
+    if (child.id) |pid| @import("platform.zig").kill(pid, true);
 }
 
 fn ffmpegArgs(path: []const u8) [13][]const u8 {

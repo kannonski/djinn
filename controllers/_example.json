@@ -1,0 +1,22 @@
+{
+  "name": "Example Controller",
+  "match": "Example Controller MIDI",
+  "inputs": [
+    { "midi": "90 0B", "do": { "type": "play", "deck": "a" }, "toggle": "playing" },
+    { "midi": "90 0C", "do": { "type": "cue", "deck": "a" }, "hold": "on" },
+    { "midi": "90 58", "do": { "type": "sync", "deck": "a" }, "toggle": "sync" },
+    { "midi": "90 3F", "is": "shift" },
+    { "midi": "90 0B", "shift": true, "do": { "type": "jump", "deck": "a", "at": 0, "now": true } },
+    { "midi": "B0 13", "do": { "type": "gain", "deck": "a" }, "range": [0, 1] },
+    { "midi": "B0 07", "do": { "type": "eq", "deck": "a", "band": "high" }, "range": [0, 1] },
+    { "midi": "B0 0B", "do": { "type": "eq", "deck": "a", "band": "mid" }, "range": [0, 1] },
+    { "midi": "B0 0F", "do": { "type": "eq", "deck": "a", "band": "low" }, "range": [0, 1] },
+    { "midi": "B6 1F", "do": { "type": "xfade" }, "range": [0, 1] },
+    { "midi": "97 00", "do": { "type": "hotcue", "deck": "a", "value": 1 } }
+  ],
+  "lights": [
+    { "midi": "90 0B", "deck": "a", "when": "playing" },
+    { "midi": "90 58", "deck": "a", "when": "sync" },
+    { "midi": "97 00", "deck": "a", "when": "hotcue", "slot": 1 }
+  ]
+}

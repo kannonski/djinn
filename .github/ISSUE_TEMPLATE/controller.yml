@@ -1,0 +1,23 @@
+name: Controller
+description: A MIDI controller you'd like djinn to know, or a mapping that doesn't work.
+labels: [controller]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Controller
+      placeholder: Numark Party Mix II
+    validations:
+      required: true
+  - type: input
+    id: port
+    attributes:
+      label: Its MIDI port's name
+      description: As your OS shows it (MIDI Monitor, aseqdump -l, MIDI-OX).
+  - type: textarea
+    id: what
+    attributes:
+      label: What you need
+      description: A new mapping, a control that does the wrong thing, a light that stays off… A link to its MIDI chart helps a lot.
+    validations:
+      required: true

@@ -539,10 +539,10 @@ pub const Library = struct {
         const gpa = l.gpa;
         if (l.journal) |f| f.close(l.io);
         if (l.emb_file) |f| f.close(l.io);
-        if (l.emb_map.len > 0) std.posix.munmap(l.emb_map);
+        djinn.platform.unmap(gpa, l.emb_map);
         if (l.stats) |s| gpa.destroy(s);
         if (l.lab_file) |f| f.close(l.io);
-        if (l.lab_map.len > 0) std.posix.munmap(l.lab_map);
+        djinn.platform.unmap(gpa, l.lab_map);
         if (l.lab_stats) |s| gpa.destroy(s);
         l.relabel.deinit(gpa);
         if (l.basis) |b| gpa.destroy(b);
@@ -1569,7 +1569,7 @@ pub const Library = struct {
 
     fn stopper(l: *Library, pid: std.process.Child.Id) Io.Cancelable!void {
         while (!l.stopped(.styles)) try l.io.sleep(.fromMilliseconds(500), .awake);
-        std.posix.kill(pid, .TERM) catch {};
+        djinn.platform.kill(pid, false);
     }
 
     /// A run stopped in Settings: the tracks it did not answer are claimed
@@ -3911,11 +3911,11 @@ pub const Library = struct {
         if (size <= l.emb_map.len) return;
         l.unmapEmbeddings();
         if (size == 0) return;
-        l.emb_map = try std.posix.mmap(null, size, .{ .READ = true }, .{ .TYPE = .SHARED }, f.handle, 0);
+        l.emb_map = try djinn.platform.map(l.gpa, l.io, f, size);
     }
 
     fn unmapEmbeddings(l: *Library) void {
-        if (l.emb_map.len > 0) std.posix.munmap(l.emb_map);
+        djinn.platform.unmap(l.gpa, l.emb_map);
         l.emb_map = &.{};
     }
 
@@ -3980,11 +3980,11 @@ pub const Library = struct {
         if (size <= l.lab_map.len) return;
         l.unmapLabels();
         if (size == 0) return;
-        l.lab_map = try std.posix.mmap(null, size, .{ .READ = true }, .{ .TYPE = .SHARED }, f.handle, 0);
+        l.lab_map = try djinn.platform.map(l.gpa, l.io, f, size);
     }
 
     fn unmapLabels(l: *Library) void {
-        if (l.lab_map.len > 0) std.posix.munmap(l.lab_map);
+        djinn.platform.unmap(l.gpa, l.lab_map);
         l.lab_map = &.{};
     }
 

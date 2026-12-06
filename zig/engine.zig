@@ -1,9 +1,7 @@
 //! The engine: two decks, mixer parameters, meters, and the realtime render.
-//! Ported from crates/engine/src/{lib,deck,audio}.rs with two changes:
 //!
 //! - Seek, load and play go through a command queue and the audio thread owns
-//!   the playhead. In the Rust engine the callback writes its playhead back at
-//!   the end of each block, which drops a seek or load that lands mid-block.
+//!   the playhead, so a seek or load that lands mid-block is never dropped.
 //! - A replaced track is handed back to the control side to be freed; the
 //!   audio thread never frees memory.
 //!

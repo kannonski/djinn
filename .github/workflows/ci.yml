@@ -5,46 +5,51 @@ on:
     branches: [main]
   pull_request:
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   test:
-    name: fmt · clippy · test
-    runs-on: ubuntu-latest
+    name: test · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-
-      # cpal needs ALSA headers on Linux.
-      - name: Install ALSA dev libs
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2
         with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Format
-        run: cargo fmt --all --check
-
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-
+          version: 0.17.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - name: Page types
+        run: npm run check
+        working-directory: web
       - name: Tests
-        run: cargo test
+        run: zig build test --summary all
+      - name: Host
+        run: zig build
 
-  wasm:
-    name: wasm build
+  cross:
+    name: build · ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-windows-gnu, aarch64-linux-gnu]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2
         with:
-          targets: wasm32-unknown-unknown
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build djinn-dsp for wasm32
-        run: cargo build -p djinn-dsp --target wasm32-unknown-unknown --no-default-features --features wasm --release
+          version: 0.17.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: zig build -Dtarget=${{ matrix.target }}

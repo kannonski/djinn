@@ -2,10 +2,11 @@
 //! the phone's web app and control plane.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const djinn = @import("djinn");
 const output = @import("output.zig");
 const Server = @import("server.zig").Server;
-const Watcher = @import("rane.zig").Watcher;
+const Watcher = @import("controllers.zig").Watcher;
 const Library = @import("library.zig").Library;
 const Lists = @import("lists.zig").Lists;
 const places = @import("places.zig");
@@ -32,10 +33,11 @@ const usage =
     \\                   djinn-beats (zig build beats) when missing (default:
     \\                   the library's .djinn/beats); the analysis' beats when
     \\                   it fails
-    \\  --no-rane        leave a Rane ONE MKII alone; otherwise, once plugged in,
-    \\                   it plays the decks, each on its own outputs (1-2, 3-4)
-    \\                   for its mixer, and unplugged, the decks pause and the
-    \\                   output goes back
+    \\  --no-controllers leave MIDI controllers alone (--no-rane too); otherwise
+    \\                   one plugged in (a Rane ONE MKII, or one in controllers/)
+    \\                   plays the decks, its sound card the output if it has
+    \\                   one, and unplugged, the decks pause and the output
+    \\                   goes back
     \\  --keep-stems     ahead, also keep each track's stems in the stems folder
     \\                   (about 150 MB a track; the oldest go past 20 GB)
     \\
@@ -51,7 +53,7 @@ const usage =
 /// Set by SIGINT or SIGTERM while the Rane is watched for.
 var interrupted: std.atomic.Value(bool) = .init(false);
 
-fn onSignal(_: std.posix.SIG) callconv(.c) void {
+fn onSignal(_: c_int) callconv(.c) void {
     interrupted.store(true, .release);
 }
 
@@ -82,7 +84,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     var cfg: output.Config = .{};
     var port: u16 = 8080;
     const arena = init.arena.allocator();
-    const home = init.environ_map.get("HOME");
+    const home = djinn.platform.home(init.environ_map);
     // Where marks and beats were kept before each library kept its own.
     var marks_path: ?[]const u8 = null;
     if (init.environ_map.get("XDG_DATA_HOME")) |x| {
@@ -113,7 +115,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        if (eql(a, "--no-rane")) {
+        if (eql(a, "--no-rane") or eql(a, "--no-controllers")) {
             rane = false;
         } else if (eql(a, "--keep-stems")) {
             keep_stems = true;
@@ -206,7 +208,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     defer if (library) |l| l.deinit();
     var lists: ?*Lists = null;
     defer if (lists) |ls| ls.deinit();
-    var controller: Watcher = .{ .gpa = gpa, .io = io, .engine = &engine, .server = &server, .interrupted = &interrupted };
+    var controller: Watcher = .{ .gpa = gpa, .io = io, .engine = &engine, .server = &server, .config_dir = config_dir, .interrupted = &interrupted };
     if (library_path) |p| if (kept) |cache| {
         library = Library.open(gpa, io, p, cache) catch |err| blk: {
             std.log.warn("library {s}: {t}", .{ p, err });
@@ -245,14 +247,12 @@ fn play(init: std.process.Init, bundled: bool) !bool {
         }
     };
     if (rane) {
-        const act: std.posix.Sigaction = .{ .handler = .{ .handler = onSignal }, .mask = std.posix.sigemptyset(), .flags = 0 };
-        std.posix.sigaction(.INT, &act, null);
-        std.posix.sigaction(.TERM, &act, null);
+        djinn.platform.onQuit(onSignal);
         try controller.start();
     }
     defer controller.stop();
-    var host_buf: [std.posix.HOST_NAME_MAX]u8 = undefined;
-    const host = std.posix.gethostname(&host_buf) catch "localhost";
+    var host_buf: [256]u8 = undefined;
+    const host = djinn.platform.hostName(&host_buf);
     // macOS and Avahi answer for <hostname>.local on the LAN.
     server.address = try std.fmt.allocPrint(init.arena.allocator(), "http://{s}{s}:{d}", .{ host, if (std.mem.findScalar(u8, host, '.') == null) ".local" else "", port });
     var ip_buf: [15]u8 = undefined;
@@ -340,6 +340,9 @@ test {
     _ = @import("sectioncache.zig");
     _ = @import("serato.zig");
     _ = @import("words.zig");
+    _ = @import("midi.zig");
+    _ = @import("mapping.zig");
+    _ = @import("controllers.zig");
 }
 
 /// malloc for small blocks, the OS's pages for large ones: macOS malloc keeps

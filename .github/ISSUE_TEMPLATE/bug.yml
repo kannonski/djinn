@@ -1,0 +1,29 @@
+name: Something's wrong
+description: djinn did something it shouldn't, or didn't do what it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what djinn did instead.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Computer and OS
+      placeholder: MacBook Air M2, macOS 26.1
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: djinn version
+      description: The commit (git rev-parse --short HEAD) or "djinn.app from <date>".
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The lines around it, from the terminal or ~/Library/Logs/djinn/djinn.log.
+      render: text

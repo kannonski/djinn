@@ -1,5 +1,6 @@
 //! What djinn keeps of the choices made in Settings between launches, in
-//! `$XDG_CONFIG_HOME/djinn`, else `~/.config/djinn`: the library folders
+//! `$XDG_CONFIG_HOME/djinn`, else `~/.config/djinn` (`%APPDATA%\djinn` on
+//! Windows): the library folders
 //! (places.zig) and the output device (`device`, its name).
 
 const std = @import("std");
@@ -8,6 +9,7 @@ const Allocator = std.mem.Allocator;
 
 pub fn dir(a: Allocator, env: *const std.process.Environ.Map) !?[]const u8 {
     if (env.get("XDG_CONFIG_HOME")) |x| if (x.len > 0) return try std.fs.path.join(a, &.{ x, "djinn" });
+    if (@import("builtin").os.tag == .windows) if (env.get("APPDATA")) |x| return try std.fs.path.join(a, &.{ x, "djinn" });
     const h = env.get("HOME") orelse return null;
     return try std.fs.path.join(a, &.{ h, ".config/djinn" });
 }

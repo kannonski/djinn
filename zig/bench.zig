@@ -1,5 +1,5 @@
 //! zig build bench: load-time and mix-time figures for the engine, on
-//! synthesized fixtures, next to the Rust engine's.
+//! synthesized fixtures.
 
 const std = @import("std");
 const djinn = @import("djinn");
@@ -11,10 +11,6 @@ const sr = 44_100;
 const block = 512;
 const runs = 7;
 
-/// Rust djinn (release), best of 3, measured 27/11/2026 on the same Mac.
-const rust_build_ms = [_]f64{ 15, 4, 21, 12, 10 };
-const rust_mix_ns = 47;
-
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len != 2) return error.Usage;
@@ -24,8 +20,8 @@ pub fn main(init: std.process.Init) !void {
     var out = Io.File.stdout().writer(init.io, &buf);
     const c: Ctx = .{ .gpa = init.gpa, .io = init.io, .dir = dir, .out = &out.interface };
     try gen(c);
-    try c.out.print("{s:<5} {s:<14} {s:>7} {s:>7} {s:>6}   {s:<16} {s}\n", .{ "track", "audio", "rust ms", "zig ms", "×", "bpm (true)", "key (true)" });
-    for (tracks, rust_build_ms) |t, rust_ms| {
+    try c.out.print("{s:<5} {s:<14} {s:>7}   {s:<16} {s}\n", .{ "track", "audio", "ms", "bpm (true)", "key (true)" });
+    for (tracks) |t| {
         var best: i96 = std.math.maxInt(i96);
         for (0..runs) |_| {
             const t0 = Io.Timestamp.now(c.io, .awake);
@@ -40,19 +36,17 @@ pub fn main(init: std.process.Init) !void {
         var audio: [32]u8 = undefined;
         var bpm: [32]u8 = undefined;
         var key: [32]u8 = undefined;
-        try c.out.print("{s:<5} {s:<14} {d:>7.1} {d:>7.1} {d:>6.1}   {s:<16} {s}\n", .{
+        try c.out.print("{s:<5} {s:<14} {d:>7.1}   {s:<16} {s}\n", .{
             t.name,
             try std.fmt.bufPrint(&audio, "{d}s {d}k→{d}k", .{ t.secs, @as(f64, @floatFromInt(t.rate)) / 1000, @as(f64, @floatFromInt(t.out_rate)) / 1000 }),
-            rust_ms,
             ms,
-            rust_ms / ms,
             try std.fmt.bufPrint(&bpm, "{d:.2} ({d})", .{ a.bpm, t.bpm }),
             try std.fmt.bufPrint(&key, "{s} {s} ({s})", .{ a.key.tonic, a.key.mode, t.key }),
         });
     }
     var best_mix: f64 = std.math.inf(f64);
     for (0..3) |_| best_mix = @min(best_mix, try mix(c));
-    try c.out.print("mix   {d:.1} ns/frame (rust {d}), {d:.0}× realtime\n", .{ best_mix, rust_mix_ns, 1e9 / @as(f64, sr) / best_mix });
+    try c.out.print("mix   {d:.1} ns/frame, {d:.0}× realtime\n", .{ best_mix, 1e9 / @as(f64, sr) / best_mix });
     for ([_]bool{ false, true }) |kl| {
         var best: [2]f64 = @splat(std.math.inf(f64));
         for (0..3) |_| for (&best, [_]bool{ true, false }) |*b, with| {

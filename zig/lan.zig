@@ -21,6 +21,7 @@ const iff_loopback = 0x8;
 /// Its IPv4 on the LAN, dotted, in `buf`: an Ethernet or Wi-Fi one (en*)
 /// first, else any other but a VPN's; null with none.
 pub fn address(buf: *[15]u8) ?[]const u8 {
+    if (@import("builtin").os.tag == .windows) return null; // GetAdaptersAddresses, once ported
     var list: ?*Ifaddrs = null;
     if (getifaddrs(&list) != 0) return null;
     defer freeifaddrs(list);

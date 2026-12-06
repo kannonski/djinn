@@ -1,4 +1,4 @@
-//! Mixing DSP, ported from crates/engine/src/mixer.rs: 3-band isolator EQ,
+//! Mixing DSP: 3-band isolator EQ,
 //! parameter smoothing, crossfade law, soft clip.
 //! Allocation-free after construction; safe for the audio thread.
 //!
@@ -280,7 +280,7 @@ pub inline fn softClip(x: f32) f32 {
     return sign * (t + (1.0 - t) * std.math.tanh((a - t) / (1.0 - t)));
 }
 
-/// Rust's f32::clamp: NaN passes through.
+/// Like std.math.clamp, but NaN passes through.
 pub inline fn clamp(x: f32, lo: f32, hi: f32) f32 {
     var v = x;
     if (v < lo) v = lo;

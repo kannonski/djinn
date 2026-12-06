@@ -1,0 +1,10 @@
+{
+  "id": "shared-brake",
+  "name": "Brake",
+  "author": "djinn",
+  "bars": 1,
+  "stems": false,
+  "a": { "gain": [1, 1, 1, 0] },
+  "b": { "gain": [1, 1, 0, 1] },
+  "fx": { "a": { "kind": "brake", "s": 0.5, "e": 1, "amount": 1 }, "b": null }
+}

@@ -49,7 +49,13 @@ export const BUILT_IN: Record<Exclude<PlanKind, 'custom'>, Tr> = {
   },
 };
 
-export const TR = $state({ list: [] as Tr[] });
+export const TR = $state({ list: [] as Tr[], shared: [] as Tr[] });
+
+/** transitions/ in the repo, built in: to copy from, like the four. */
+fetch('/api/transitions/shared')
+  .then((r) => (r.ok ? r.json() : []))
+  .then((l: Tr[]) => (TR.shared = l))
+  .catch(() => {});
 
 let gen = -1, saving = 0, savedAt = -Infinity;
 
@@ -87,6 +93,31 @@ export function copyOf(t: Tr, name: string): Tr {
   c.a = { ...flat(), ...c.a };
   c.b = { ...flat(), ...c.b };
   return c;
+}
+
+/** `t` as a file for transitions/ in the repo. */
+export function download(t: Tr) {
+  const { id: _, ...rest } = t;
+  const slug = t.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'transition';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ id: `shared-${slug}`, ...rest }, null, 2) + '\n'], { type: 'application/json' }));
+  a.download = `${slug}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+/** A file made by `download`, as one of the DJ's own. */
+export async function upload(f: File): Promise<Tr | null> {
+  try {
+    const t = JSON.parse(await f.text()) as Tr;
+    if (typeof t.bars !== 'number' || !t.a || !t.b) return null;
+    const c = copyOf({ ...t, fx: t.fx ?? { a: null, b: null }, stems: !!t.stems }, t.name || f.name.replace(/\.json$/, ''));
+    TR.list.push(c);
+    saveSoon();
+    return c;
+  } catch {
+    return null;
+  }
 }
 
 /** `t` stretched to `bars`, its ramps and effects with it. */

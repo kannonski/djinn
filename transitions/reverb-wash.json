@@ -1,0 +1,10 @@
+{
+  "id": "shared-reverb-wash",
+  "name": "Reverb wash",
+  "author": "djinn",
+  "bars": 8,
+  "stems": false,
+  "a": { "gain": [6, 8, 1, 0], "low": [4, 4, 1, 0] },
+  "b": { "gain": [6, 8, 0, 1], "low": [7.75, 7.75, 0, 1] },
+  "fx": { "a": { "kind": "reverb", "s": 4, "e": 8, "amount": 0.6 }, "b": null }
+}

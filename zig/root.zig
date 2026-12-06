@@ -1,5 +1,6 @@
 pub const analysis = @import("analysis.zig");
 pub const decode = @import("decode.zig");
+pub const platform = @import("platform.zig");
 pub const engine = @import("engine.zig");
 pub const fft = @import("fft.zig");
 pub const fx = @import("fx.zig");
