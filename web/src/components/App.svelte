@@ -14,12 +14,14 @@
   import Tree from './Tree.svelte';
   import LibList from './LibList.svelte';
   import Journey from './Journey.svelte';
+  import Rack from './Rack.svelte';
 
   const L = $derived(ui.layout);
   const dig = $derived(L === 'mixdig' && ui.dig);
   const look = $derived(L === 'side' ? 'card' : dig ? 'strip' : 'lane');
   // Digging, a transition still shows while it runs.
   const plan = $derived(planUseful() && (!dig || S()?.plan?.state === 'running'));
+  const rack = $derived(ui.rack && !dig);
 
   function grab(e: PointerEvent) {
     const el = e.currentTarget as HTMLElement, x0 = e.clientX, w0 = ui.libW;
@@ -47,9 +49,11 @@
       {#if plan}<div transition:slide={{ duration: 200 }}><Mix /></div>{/if}
     </section>
     {#each DECKS as d}<Deck {d} />{/each}
+    {#if rack}<Rack />{/if}
   {:else}
     <div class="vtop"><ViewBar /></div>
     {#each DECKS as d}<Deck {d} {look} />{/each}
+    {#if rack}<Rack />{/if}
     {#if plan}<section class="panel planp" transition:slide={{ duration: 200 }}><Mix /></section>{/if}
     {@render library()}
   {/if}

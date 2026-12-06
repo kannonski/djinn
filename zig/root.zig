@@ -10,6 +10,7 @@ pub const mixer = @import("mixer.zig");
 pub const platter = @import("platter.zig");
 pub const netbeats = @import("netbeats.zig");
 pub const plan = @import("plan.zig");
+pub const rack = @import("rack.zig");
 pub const resample = @import("resample.zig");
 pub const soxr = @import("soxr.zig");
 pub const stretch = @import("stretch.zig");

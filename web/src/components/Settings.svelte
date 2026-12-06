@@ -2,7 +2,7 @@
   // Settings: a drawer on the Mac, a sheet on a phone.
   import { S, live, send } from '../lib/live.svelte';
   import type { Pass } from '../lib/protocol';
-  import { LAYOUT_NAME, LAYOUTS, SECS, setLayout, setPhase, setPicks, setSec, setWave, toast, ui, type Layout, type PhaseLook, type PicksLook, type Sec } from '../lib/ui.svelte';
+  import { LAYOUT_NAME, LAYOUTS, SECS, setLayout, setPhase, setPicks, setRack, setSec, setWave, toast, ui, type Layout, type PhaseLook, type PicksLook, type Sec } from '../lib/ui.svelte';
   import { COL } from '../lib/wave';
   import { qr } from '../lib/qr';
 
@@ -146,6 +146,10 @@
     ['cfx', 'CFX · Filter', 'lit: the knob filters the deck · blinks while filtering'],
     ['bar', 'Shift + Param ◂ ▸', 'bar 1 a beat earlier, later'],
     ['mixer', 'EQ · Faders · Crossfader', 'in the Rane'],
+    ['fx', 'HW / SW FX', 'SW: the FX section plays djinn’s rack'],
+    ['fx', 'FX 1–6 · Paddles', 'arm a slot · the armed effects on the deck'],
+    ['fx', 'Hold FX + Parameter', 'that slot’s effect'],
+    ['fx', 'Depth · Joystick ▴ ▾', 'the armed effects’ amount · beats'],
   ];
 
   const code = $derived(info?.address ? qr(info.address) : null);
@@ -236,6 +240,18 @@
               <svg viewBox="0 0 240 40" aria-hidden="true">
                 {#each LAYS[l] as [x, y, w, h, c]}<rect {x} {y} width={w} height={h} rx="2" fill={INK[c]} />{/each}
               </svg>{LAYOUT_NAME[l]}
+            </button>
+          {/each}
+        </div>
+        <h3>FX rack</h3>
+        <div class="stwo">
+          {#each [true, false] as on}
+            <button class="swave" class:on={ui.rack === on} onclick={() => setRack(on)}>
+              <svg viewBox="0 0 240 40" aria-hidden="true">
+                <rect x="10" y="4" width="220" height="9" rx="2" fill={INK[2]} />
+                <rect x="10" y="15" width="220" height="9" rx="2" fill={INK[2]} />
+                {#if on}{#each [0, 1, 2, 3, 4, 5] as j}<rect x={30 + j * 31} y="27" width="27" height="9" rx="2" fill={INK[j === 0 || j === 2 ? 5 : 0]} />{/each}<rect x="10" y="27" width="16" height="9" rx="2" fill={INK[6]} /><rect x="214" y="27" width="16" height="9" rx="2" fill={INK[0]} />{/if}
+              </svg>{on ? 'Shown' : 'Hidden'}
             </button>
           {/each}
         </div>

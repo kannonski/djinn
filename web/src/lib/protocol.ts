@@ -6,6 +6,16 @@ export const DECKS: DeckId[] = ['a', 'b'];
 export const other = (d: DeckId): DeckId => (d === 'a' ? 'b' : 'a');
 
 export type Fx = { on: boolean; amount: number; beats: number };
+export const FX_KINDS = ['echo', 'ping', 'dub', 'spiral', 'reverb', 'flanger', 'phaser', 'chorus', 'sweep', 'gate', 'pan', 'roll', 'reverse', 'brake', 'pitch', 'crush', 'drive', 'noise'] as const;
+export type FxKind = (typeof FX_KINDS)[number];
+/** Effects whose `beats` mean nothing. */
+export const FX_BEATLESS: FxKind[] = ['pitch', 'crush', 'drive'];
+/** Six effects both decks share (zig/rack.zig): a paddle turns the armed ones on for its deck. */
+export interface RackState {
+  kinds: FxKind[];
+  armed: boolean[];
+  paddle: [boolean, boolean];
+}
 export type StemName = 'drums' | 'bass' | 'other' | 'vocals';
 export type StemPreset = 'all' | 'acapella' | 'instrumental' | 'beat';
 export type Progress = 'none' | 'waiting' | 'splitting' | 'ready' | string;
@@ -19,7 +29,7 @@ export interface DeckState {
   sync: boolean;
   eq: [number, number, number];
   filter: number;
-  fx: { echo: Fx; reverb: Fx; flanger: Fx; phaser: Fx; gate: Fx };
+  fx: Record<FxKind, Fx>;
   stems: Progress;
   sections: Progress;
   /** Changes when the sections do. */
@@ -97,6 +107,7 @@ export interface State {
   xfade: number;
   master: number;
   quantize: boolean;
+  rack: RackState;
   levels: { a: number; b: number; master: number };
   decks: Record<DeckId, DeckState>;
   plan: PlanState | null;
@@ -116,6 +127,10 @@ export type Command =
   /** A second press of the same preset gives all the stems back. */
   | { type: 'stem_preset'; deck: DeckId; preset: StemPreset }
   | { type: 'stem_pads'; deck: DeckId; on: boolean }
+  | { type: 'fx'; deck: DeckId; fx: FxKind; on?: boolean; value?: number; beats?: number }
+  /** A slot's effect, armed, amount or beats; without a slot, every armed one's. */
+  | { type: 'rack'; slot?: number; fx?: FxKind; on?: boolean; value?: number; beats?: number; step?: number }
+  | { type: 'paddle'; deck: DeckId; on: boolean }
   /** The DJ's sections, kept with the track; no list goes back to the analysis'. */
   | { type: 'sections'; deck: DeckId; track: number; list?: { start: number; label: string }[] }
   | { type: 'bpm_range'; range: [number, number] }

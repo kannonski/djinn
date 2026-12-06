@@ -724,6 +724,44 @@ button.ld.a:hover, button.ld.b:hover { color: var(--acc); border-color: var(--ac
 .strip .ovr { height: 28px; }
 .strip .ltm { margin-left: 0; }
 
+/* the FX rack: a paddle each side, six slots, the armed slots' beats and depth */
+.rack { flex: none; display: grid; grid-template-columns: 60px minmax(0, 1fr) 8.5rem 60px; gap: .45rem; padding: .45rem; container-type: inline-size; }
+.rpad { appearance: none; border-radius: 11px; border: 1px solid var(--line); background: var(--raised); color: var(--ink); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; font: inherit; font-weight: 800; font-size: 1rem; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+.rpad svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.rpad.on { background: var(--acc); border-color: var(--acc); color: var(--on-acc); }
+.rslots { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .4rem; min-width: 0; }
+.rslot { position: relative; min-width: 0; border-radius: 11px; border: 1px solid var(--line); background: var(--raised); padding: .3rem .45rem .4rem; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .15rem .4rem; }
+.rslot.armed { border-color: var(--acc); box-shadow: inset 0 0 0 1px var(--acc); }
+.rarm { position: absolute; inset: 0; appearance: none; border: 0; padding: 0; background: none; border-radius: inherit; cursor: pointer; }
+.rslot > :not(.rarm) { position: relative; pointer-events: none; }
+.rhead { grid-column: 1 / -1; display: flex; align-items: center; gap: .35rem; min-width: 0; }
+.rhead > b { font-size: .62rem; color: var(--dim); }
+.rkind { pointer-events: auto; appearance: none; border: 0; padding: 0; background: none; color: var(--ink); font: inherit; font-size: .8rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: .2rem; min-width: 0; }
+.rkind svg { width: 11px; height: 11px; flex: none; fill: none; stroke: var(--dim); stroke-width: 2.6; stroke-linecap: round; }
+.rslot.armed .rkind { color: var(--acc); }
+.rarc { pointer-events: auto !important; width: 34px; height: 34px; cursor: ns-resize; touch-action: none; }
+.rtrack, .rval { fill: none; stroke-width: 4.5; stroke-linecap: round; }
+.rtrack { stroke: var(--well); }
+.rval { stroke: var(--dim); }
+.rslot.armed .rval, .rknob .rval { stroke: var(--acc); }
+.rmeta { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
+.rbeats { height: 1em; font-size: .7rem; line-height: 1; color: var(--dim); font-variant-numeric: tabular-nums; }
+.rab { display: flex; gap: .25rem; }
+.rab button { pointer-events: auto; flex: 1; min-width: 0; height: 20px; appearance: none; border: 0; border-radius: 6px; background: var(--well); color: var(--dim); font: inherit; font-size: .62rem; font-weight: 800; cursor: pointer; }
+.rab button.on { background: var(--acc); color: var(--on-acc); }
+.rside { display: flex; flex-direction: column; gap: .35rem; min-width: 0; }
+.rside.off .rknob { opacity: .35; cursor: default; }
+.rstep { display: flex; align-items: center; gap: 3px; padding: 3px; border-radius: 10px; background: var(--well); }
+.rstep button { width: 28px; height: 28px; flex: none; appearance: none; border: 0; border-radius: 8px; background: var(--raised); color: var(--ink); font: inherit; font-size: .85rem; cursor: pointer; }
+.rstep button:disabled { opacity: .35; cursor: default; }
+.rstep b { flex: 1; text-align: center; font-size: .95rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+.rknob { flex: 1; width: 100%; min-height: 40px; max-height: 52px; border-radius: 10px; background: var(--well); cursor: ns-resize; touch-action: none; }
+.rcap { fill: var(--raised); stroke: var(--line); }
+.rneedle { stroke: var(--ink); stroke-width: 2.6; stroke-linecap: round; }
+.rpop { width: min(340px, calc(100vw - 16px)); gap: .4rem; }
+@container (max-width: 900px) { .rslots { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.rpop .sty.on { background: var(--acc); border-color: var(--acc); color: var(--on-acc); }
+
 /* side: the library a column, resized by its edge */
 .libgrip { position: absolute; top: 0; bottom: 0; right: 0; width: 10px; cursor: col-resize; touch-action: none; z-index: 3; }
 .libgrip::after { content: ''; position: absolute; left: 4px; top: 45%; height: 10%; border-left: 2px solid #ffffff26; border-radius: 1px; }
@@ -731,6 +769,8 @@ button.ld.a:hover, button.ld.b:hover { color: var(--acc); border-color: var(--ac
 @media (min-width: 940px) {
   .board.lanes > .lib, .board.mixdig > .lib { flex: 1 1 0; min-height: 180px; }
   .board.side { grid-template-columns: min(var(--libw), 55vw) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; grid-template-areas: "lib w w" "lib a b"; }
+  .board.side:has(> .rack) { grid-template-rows: minmax(0, 1fr) auto auto; grid-template-areas: "lib w w" "lib a b" "lib fx fx"; }
+  .board.side > .rack { grid-area: fx; }
   .board.side > .lib { position: relative; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .side .tree { flex-direction: row; contain: none; overflow: auto hidden; margin: 0; padding: 0 0 .5rem; border-right: 0; gap: .3rem; }
   .side .tf { padding: .4rem .3rem; }
@@ -758,6 +798,9 @@ button.ld.a:hover, button.ld.b:hover { color: var(--acc); border-color: var(--ac
   .lane .lw { grid-template-rows: 70px 22px; }
   .mixdig .lane .lw { grid-template-rows: 110px 24px; }
   .lane .spads { display: flex; overflow: auto hidden; scroll-snap-type: x mandatory; }
+  .rack { grid-template-columns: 48px minmax(0, 1fr) 48px; }
+  .rslots { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .rside { display: none; }
   .lane .sp { width: 62px; min-height: 52px; }
   .mixdig .lane .spads { display: grid; grid-template-rows: none; grid-auto-rows: 56px; }
   .mixdig .lane .sp { width: auto; }

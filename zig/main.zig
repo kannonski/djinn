@@ -198,6 +198,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     server.library_root = library_path;
     server.home = home;
     server.port = port;
+    if (config_dir) |d| if (config.read(arena, io, d, "fx") catch null) |line| server.rack.parse(line);
 
     var library: ?*Library = null;
     defer if (library) |l| l.deinit();

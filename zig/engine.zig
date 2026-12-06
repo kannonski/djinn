@@ -867,6 +867,8 @@ pub const Proc = struct {
     /// Key lock: time-stretched instead of varispeed. Two per deck: a jump
     /// fades from one to the other.
     stretch: [2][2]stretch.Stretch,
+    /// What each deck's stretchers transpose by (the pitch effect).
+    shift: [2]f32 = .{ 1, 1 },
     /// Which of a deck's stretchers plays from its playhead.
     cur: [2]u1 = .{ 0, 0 },
     /// The source frame that stretcher reads next; null until it is lined up
@@ -1449,13 +1451,23 @@ pub const Proc = struct {
         for (p.vin, &par.keylock) |v, *k| if (v) {
             k.* = false;
         };
+        // The pitch effect: the key lock's stretcher transposes.
+        inline for (0..2) |d| {
+            const by: f32 = if (p.vin[d]) 1 else effects.transpose(par.fx[d][pitch_fx]);
+            if (by != p.shift[d]) {
+                for (&p.stretch[d]) |*s| s.setTransposeFactor(by, 0);
+                p.shift[d] = by;
+            }
+            if (by != 1) par.keylock[d] = true;
+        }
         const split = e.split.load(.monotonic);
         const trim = mixer.perDeck(par.trim[0], par.trim[1]);
         const key = mixer.perDeck(@floatFromInt(@intFromBool(par.keylock[0])), @floatFromInt(@intFromBool(par.keylock[1])));
-        var deck_peak: V4 = @splat(0);
-        var master_peak: f32 = 0;
+        var peaks: Peaks = .{ .deck = @splat(0), .master = 0 };
 
         const frames = out.len / channels;
+        // On the stack: in `p`, its stores could be the smoothers' state.
+        var post: [2][chunk]effects.V2 = undefined;
         var at: usize = 0;
         while (at < frames) : (at += chunk) {
             const m = @min(chunk, frames - at);
@@ -1474,54 +1486,23 @@ pub const Proc = struct {
             inline for (0..2) |d| p.rejoinStep(e, d, m);
             inline for (0..2) |d| turns[d] = p.record(e, d, now, t);
             const filtering = p.filter.begin(par.filter, m);
-            var fx_live: [2]bool = undefined;
-            inline for (0..2) |d| fx_live[d] = p.fx[d].begin(par.fx[d], p.clock(d, m), m);
+            var fx_on = false;
+            inline for (0..2) |d| fx_on = p.fx[d].begin(par.fx[d], p.clock(d, m), m) or fx_on;
             inline for (0..2) |d| p.deck(d, &par, m, rates[d], turns[d], mix_now[2 * d] < 1 or !par.keylock[d], mix_now[2 * d] > 0 or par.keylock[d]);
 
-            for (0..m) |j| {
-                var x: V4 = .{ p.dry[0][2 * j], p.dry[0][2 * j + 1], p.dry[1][2 * j], p.dry[1][2 * j + 1] };
-                const w: V4 = .{ p.wet[0][2 * j], p.wet[0][2 * j + 1], p.wet[1][2 * j], p.wet[1][2 * j + 1] };
-                x += (w - x) * p.s_keymix.next(key);
-                x *= p.s_trim.next(trim);
-                if (split) {
-                    if (filtering) x = p.filter.process(x);
-                    if (fx_live[0]) {
-                        const a = p.fx[0].process(.{ x[0], x[1] });
-                        x[0], x[1] = .{ a[0], a[1] };
-                    }
-                    if (fx_live[1]) {
-                        const b = p.fx[1].process(.{ x[2], x[3] });
-                        x[2], x[3] = .{ b[0], b[1] };
-                    }
-                    deck_peak = @max(deck_peak, @abs(x));
-                    writeDecks(out[(at + j) * channels ..][0..channels], x);
-                    continue;
-                }
-
-                const xg = mixer.xfadeGains(p.s_xfade.next(par.xfade));
-                x = p.iso.process(x, p.s_eq[0].next(eq[0]), p.s_eq[1].next(eq[1]), p.s_eq[2].next(eq[2]));
-                if (filtering) x = p.filter.process(x);
-                x *= p.s_gain.next(gain);
-                if (fx_live[0]) {
-                    const a = p.fx[0].process(.{ x[0], x[1] });
-                    x[0], x[1] = .{ a[0], a[1] };
-                }
-                if (fx_live[1]) {
-                    const b = p.fx[1].process(.{ x[2], x[3] });
-                    x[2], x[3] = .{ b[0], b[1] };
-                }
-                deck_peak = @max(deck_peak, @abs(x));
-
-                const y = x * mixer.perDeck(xg[0], xg[1]);
-                const mst = p.s_master.next(par.master);
-                const out_l = mixer.softClip((y[0] + y[2]) * mst);
-                const out_r = mixer.softClip((y[1] + y[3]) * mst);
-                master_peak = @max(@max(master_peak, @abs(out_l)), @abs(out_r));
-                writeFrame(out[(at + j) * channels ..][0..channels], out_l, out_r);
+            const l: Levels = .{ .key = key, .trim = trim, .eq = eq, .gain = gain, .filtering = filtering, .xfade = par.xfade, .master = par.master };
+            const o = out[at * channels ..];
+            if (!fx_on) {
+                if (split) p.pass(true, .both, &post, m, l, o, channels, &peaks) else p.pass(false, .both, &post, m, l, o, channels, &peaks);
+                inline for (0..2) |d| p.fx[d].run(post[d][0..m]);
+                continue;
             }
+            if (split) p.pass(true, .strip, &post, m, l, o, channels, &peaks) else p.pass(false, .strip, &post, m, l, o, channels, &peaks);
+            inline for (0..2) |d| p.fx[d].run(post[d][0..m]);
+            if (split) p.pass(true, .out, &post, m, l, o, channels, &peaks) else p.pass(false, .out, &post, m, l, o, channels, &peaks);
         }
 
-        const peaks: [4]f32 = deck_peak;
+        const deck_peak: [4]f32 = peaks.deck;
         for (0..2) |d| {
             if (p.tracks[d]) |t| {
                 const end = t.frames << fp_shift;
@@ -1537,9 +1518,9 @@ pub const Proc = struct {
             const moved = (p.place(@intCast(d)) - from[d]) / @as(f64, @floatFromInt(@max(frames, 1)));
             // A loop or a cue jumps; that is not a rate.
             if (@abs(moved) < 8) e.decks[d].rate.store(@floatCast(moved), .monotonic);
-            e.meters[d].bump(@max(peaks[2 * d], peaks[2 * d + 1]));
+            e.meters[d].bump(@max(deck_peak[2 * d], deck_peak[2 * d + 1]));
         }
-        e.meters[2].bump(if (split) @reduce(.Max, deck_peak) else master_peak);
+        e.meters[2].bump(if (split) @reduce(.Max, peaks.deck) else peaks.master);
     }
 
     /// Where deck `d` is in its beats over the `m` frames just rendered,
@@ -1755,6 +1736,49 @@ pub const Proc = struct {
     /// (stretched), each zeros when not needed, fading from what it played
     /// before a jump. `follow_rate` overrides the pitch fader for the whole
     /// chunk, and `turn`, a record, both.
+    const Part = enum { strip, out, both };
+    const Levels = struct { key: V4, trim: V4, eq: [3]V4, gain: V4, filtering: bool, xfade: f32, master: f32 };
+    const Peaks = struct { deck: V4, master: f32 };
+
+    /// A chunk's frames up to the effects (`.strip`) into `post`, from
+    /// `post` on (`.out`), or both in one go (`.both`, no effect sounding;
+    /// `post` kept for the repeats). Split: the filter alone, each deck to
+    /// its own pair; else the channel strip, the crossfader and the master.
+    inline fn pass(p: *Proc, comptime split: bool, comptime part: Part, post: *[2][chunk]effects.V2, m: usize, l: Levels, out: []f32, channels: usize, peaks: *Peaks) void {
+        var peak = peaks.deck;
+        var mpeak = peaks.master;
+        for (0..m) |j| {
+            var x: V4 = undefined;
+            if (part == .out) {
+                x = .{ post[0][j][0], post[0][j][1], post[1][j][0], post[1][j][1] };
+            } else {
+                x = .{ p.dry[0][2 * j], p.dry[0][2 * j + 1], p.dry[1][2 * j], p.dry[1][2 * j + 1] };
+                const w: V4 = .{ p.wet[0][2 * j], p.wet[0][2 * j + 1], p.wet[1][2 * j], p.wet[1][2 * j + 1] };
+                x += (w - x) * p.s_keymix.next(l.key);
+                x *= p.s_trim.next(l.trim);
+                if (!split) x = p.iso.process(x, p.s_eq[0].next(l.eq[0]), p.s_eq[1].next(l.eq[1]), p.s_eq[2].next(l.eq[2]));
+                if (l.filtering) x = p.filter.process(x);
+                if (!split) x *= p.s_gain.next(l.gain);
+                post[0][j] = .{ x[0], x[1] };
+                post[1][j] = .{ x[2], x[3] };
+            }
+            if (part == .strip) continue;
+            peak = @max(peak, @abs(x));
+            if (split) {
+                writeDecks(out[j * channels ..][0..channels], x);
+                continue;
+            }
+            const xg = mixer.xfadeGains(p.s_xfade.next(l.xfade));
+            const y = x * mixer.perDeck(xg[0], xg[1]);
+            const mst = p.s_master.next(l.master);
+            const out_l = mixer.softClip((y[0] + y[2]) * mst);
+            const out_r = mixer.softClip((y[1] + y[3]) * mst);
+            mpeak = @max(@max(mpeak, @abs(out_l)), @abs(out_r));
+            writeFrame(out[j * channels ..][0..channels], out_l, out_r);
+        }
+        peaks.* = .{ .deck = peak, .master = mpeak };
+    }
+
     inline fn deck(p: *Proc, comptime d: u1, par: *const Params, m: usize, follow_rate: ?f32, turn: ?Ramp, need_dry: bool, need_wet: bool) void {
         const dry = p.dry[d][0 .. 2 * m];
         const wet = p.wet[d][0 .. 2 * m];
@@ -2071,6 +2095,7 @@ const Left = struct {
 };
 
 const echo_fx = @intFromEnum(effects.Kind.echo);
+const pitch_fx = @intFromEnum(effects.Kind.pitch);
 
 fn control(k: *const Deck, c: plan.Control) f32 {
     return switch (c) {
@@ -2585,6 +2610,48 @@ test "key lock keeps the pitch and stays in time with varispeed" {
         };
         try std.testing.expect(@abs(@as(f64, @floatFromInt(a)) - @as(f64, @floatFromInt(b))) < 44);
     }
+}
+
+test "the pitch effect moves the key by up to an octave, key lock or not" {
+    const gpa = std.testing.allocator;
+    const x = try gpa.alloc(f32, 2 * 4 * 44100);
+    defer gpa.free(x);
+    for (0..x.len / 2) |i| {
+        const v: f32 = @floatCast(0.3 * @sin(2 * std.math.pi * 440 * @as(f64, @floatFromInt(i)) / 44100));
+        x[2 * i] = v;
+        x[2 * i + 1] = v;
+    }
+    for ([_]f32{ 1, 0, 0.75 }, [_]f64{ 880, 220, 440 * std.math.sqrt2 }) |amount, want| for ([_]bool{ false, true }) |kl| {
+        var e: Engine = .init(gpa, std.testing.io);
+        const proc = try Proc.create(gpa, 44100);
+        defer proc.destroy(gpa);
+        defer e.deinit(proc);
+        e.sample_rate.store(44100, .monotonic);
+        try e.load(0, try testTrack(gpa, try gpa.dupe(f32, x)));
+        e.decks[0].setPitch(0.06);
+        e.decks[0].keylock.store(kl, .monotonic);
+        e.decks[0].setFx(.pitch, true, amount, null);
+        e.seekSecs(0, 1);
+        e.play(0, true);
+        var buf: [2 * 512]f32 = undefined;
+        var y: [44100]f32 = undefined;
+        var done: usize = 0;
+        while (done < y.len) : (done += 512) {
+            proc.render(&e, &buf, 2);
+            for (0..@min(512, y.len - done)) |i| y[done + i] = buf[2 * i];
+        }
+        var first: ?f64 = null;
+        var last: f64 = 0;
+        var count: f64 = 0;
+        for (y[22050 .. y.len - 1], y[22051..], 0..) |a, b, i| if (a < 0 and b >= 0) {
+            const t = @as(f64, @floatFromInt(i)) + a / (a - b);
+            if (first == null) first = t;
+            last = t;
+            count += 1;
+        };
+        const hz = (count - 1) / (last - first.?) * 44100;
+        try std.testing.expect(@abs(1200 * std.math.log2(hz / want)) < 5);
+    };
 }
 
 test "where a beat is in its bar, bar 1 moved" {

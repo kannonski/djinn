@@ -156,19 +156,52 @@ Differences from the Rust engine:
   tone, the output bends at most 4.5 times as sharply as the tone itself
   (stepped every 256 frames instead: 28). It costs 5 ns a frame while
   turned, nothing at the centre.
-- Effects per deck are new (`zig/fx.zig`; command `fx` with `fx` one of
-  `echo`, `reverb`, `flanger`, `phaser`, `gate`, and any of `on`, `value`
-  for the amount, 0-1, and `beats`). They keep time with the deck's beats
-  at its tempo, through loops and sync: an echo 1/2 beat long at +6% lands
-  within a frame of half a beat. Echo: repeats `beats` apart, each darker.
-  Reverb: an eight-line feedback delay network, decaying to -60 dB in
-  `beats` (within 2% from 1 to 8 beats), about 3 dB under the dry signal at
-  full amount whatever the decay. Flanger and phaser: one sweep every
-  `beats`. Gate: cuts the second half of every step, from the beat. They
-  come after the channel fader, so echo and reverb ring on after they are
-  switched off, the fader is down or the deck stopped. An effect off and
-  silent costs nothing; on both decks, echo costs 3.6 ns a frame, reverb
-  17, flanger 4.4, phaser 7.6, gate 1.8.
+- Effects per deck (`zig/fx.zig`; command `fx` with `fx` one of `echo`,
+  `ping`, `dub`, `spiral`, `reverb`, `flanger`, `phaser`, `chorus`, `sweep`,
+  `gate`, `pan`, `roll`, `reverse`, `brake`, `pitch`, `crush`, `drive`,
+  `noise`, and any of `on`, `value` for the amount, 0-1, and `beats`). They
+  keep time with the deck's beats at its tempo, through loops and sync: an
+  echo 1/2 beat long at +6% lands within a frame of half a beat.
+  - Delays, `beats` apart: echo, each repeat darker; ping, each on the other
+    side; dub, a tape echo, saturated in its loop and its delay wobbling,
+    so it rings longer; spiral, each repeat a tone higher.
+  - Reverb: an eight-line feedback delay network, decaying to -60 dB in
+    `beats` (within 2% from 1 to 8 beats), about 3 dB under the dry signal
+    at full amount whatever the decay.
+  - One sweep every `beats`: flanger, phaser, chorus (three voices 11-21 ms
+    late), sweep (a resonant low-pass closing to 150 Hz on the beat at full
+    amount, open half a sweep on), pan (one side down, then the other).
+    Gate: cuts the second half of every step, from the beat.
+  - Repeats, from the chain's last 10 seconds: roll repeats `beats` from the
+    beat (or part of one) before it went on; reverse plays each stretch of
+    `beats`, from the beat, the one before it backwards; brake slows to a
+    stop over `beats`.
+  - Pitch, up or down by up to an octave: the deck's key-lock stretcher
+    transposes it as it reads ahead, so it stays in time and in tune (on a
+    440 Hz tone a delay-line shifter came out at 420); not while the record
+    plays the deck. Crush: 16 bits down to 4, the rate down to a sixteenth.
+    Drive: up to 25 times into a soft clip, about as loud. Noise: a
+    high-passed noise rising over `beats`.
+  - They come after the channel fader, so delays and the reverb ring on
+    after they are switched off, the fader is down or the deck stopped. The
+    chain runs over 256 frames at a time; an effect off and silent costs
+    nothing. `zig build bench`, both decks playing, ns a frame: none 14.5
+    (13.9 before the chain kept its history); each on both decks, over none:
+    echo 4.4, ping 4.5, dub 11, spiral 7.7, reverb 12 (16 before: its lines
+    on one write position), flanger 4.6, phaser 19 (6.2 before: its six
+    stages in series, the decks no longer run in one loop), chorus 4.0,
+    sweep 6.3, gate 3.5, pan 1.7, roll 4.2, reverse 5.8, brake 2.4, crush
+    1.7, drive 2.2, noise 6.1; pitch 153, the stretcher's, and nothing more
+    while key lock is on. All at once: 249, a frame lasting 22,676.
+  - The rack (`zig/rack.zig`), shared by the page and the Rane: six slots,
+    each an effect (none twice; picking one in another slot swaps them),
+    armed or not. A deck's paddle (`paddle` with `on`) turns the armed
+    effects on for it, and off again; arming, disarming or swapping while
+    it is on follows. `rack` with `slot` (0-5) sets its `fx`, arms it
+    (`on`), its `value` or `beats` on both decks; without `slot`, `value`
+    and `step` (beats a step longer, or shorter: 1/32, 1/16, ... 1/2, 3/4,
+    1, 2, ... 64, within the effect's range) go to every armed one. The
+    slots and those armed are kept in `fx` beside the output device.
 - Stems on the deck are new (command `stem` with `stem` one of `drums`,
   `bass`, `vocals`, `other` and `value` 0-1; the state says `stems`:
   none, splitting, ready, failed or unavailable). On load the host asks
@@ -661,6 +694,17 @@ driver: the controller is class compliant (USB audio, 14 in and 10 out at
   channel's FILTER knob (CC 26, centre 64) turns it, and it blinks while
   the knob is off centre. The host filters the deck before its USB pair,
   so the Rane's mixer gets it filtered.
+- HW/SW FX (note 41 on channel 16, a state: 127 or 0, also in the dump the
+  Rane sends on connecting): at 127, taken for SW, the FX section plays the
+  rack; at 0 it is the Rane's own and djinn leaves it alone, letting go of
+  what the paddles held. The log says which. FX 1-6 (notes 0-5 on channel
+  15) arm a slot when let go, lit while armed; turning PARAMETER (CC 3 on
+  16, relative) while one is held changes its effect instead. The paddles
+  (note 16 on channels 9 and 10; latched or held, the same note) are the
+  decks'. DEPTH (CC 4 on 16) sets the armed effects' amount, a millisecond
+  later: each paddle move sends it too, as 64, just before its note, and
+  that one is dropped. The joystick up and down (notes 81 and 85 on 15)
+  step their beats.
 
 ## Analysis
 

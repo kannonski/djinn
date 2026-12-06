@@ -106,6 +106,8 @@ pub const Server = struct {
     doubles: [2]std.atomic.Value(u64) = @splat(.init(0)),
     /// Each deck's pads play its stems, not its cues (the page's and the Rane's).
     stem_pads: [2]std.atomic.Value(bool) = @splat(.init(false)),
+    /// The effects the page's rack and the Rane's FX section share.
+    rack: djinn.rack.Rack = .{},
     /// Changes whenever a deck's track or its analysis does: the page then
     /// asks for its waveform.
     tracks_shown: [2]std.atomic.Value(u32) = @splat(.init(0)),
@@ -390,7 +392,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, stem_pads, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, stem_pads, rack, paddle, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -400,6 +402,10 @@ pub const Server = struct {
         band: ?enum { low, mid, high } = null,
         fx: ?djinn.fx.Kind = null,
         beats: ?f32 = null,
+        /// `rack`: the slot, 0 to 5; none for every armed one.
+        slot: ?u8 = null,
+        /// `rack`: steps longer the beats go, or shorter when negative.
+        step: ?i8 = null,
         stem: ?djinn.engine.Stem = null,
         preset: ?djinn.engine.StemPreset = null,
         kind: ?djinn.plan.Kind = null,
@@ -440,6 +446,7 @@ pub const Server = struct {
             .plan_cancel => return e.cancelPlan(),
             .analysis => return s.setAnalysis(c.pass orelse return error.MissingValue, c.on orelse return error.MissingValue),
             .bpm_range => return s.setBpmRange(c.range orelse return error.MissingValue),
+            .rack => return s.setRack(c),
             else => {},
         }
         const d: u1 = @intFromEnum(c.deck orelse return error.MissingDeck);
@@ -477,6 +484,8 @@ pub const Server = struct {
             .stem => deck.setStem(c.stem orelse return error.MissingStem, c.value orelse return error.MissingValue),
             .stem_preset => deck.toggleStemPreset(c.preset orelse return error.MissingValue),
             .stem_pads => s.stem_pads[d].store(c.on orelse return error.MissingValue, .monotonic),
+            // on: the deck's paddle, its armed effects on or off
+            .paddle => s.rack.engage(s.io, &e.decks, d, c.on orelse return error.MissingValue),
             // fx: which; any of on, value (amount, 0 to 1) and beats
             .fx => {
                 if (c.on == null and c.value == null and c.beats == null) return error.MissingValue;
@@ -506,7 +515,7 @@ pub const Server = struct {
                     .beats = c.beats orelse if (kind == .cut) 0 else return error.MissingValue,
                 });
             },
-            .xfade, .master, .quantize, .plan_cancel, .analysis, .bpm_range => unreachable,
+            .xfade, .master, .quantize, .plan_cancel, .analysis, .bpm_range, .rack => unreachable,
         }
     }
 
@@ -972,7 +981,7 @@ pub const Server = struct {
         jump_to: ?f32,
     };
 
-    const FxMsg = struct { echo: djinn.fx.Ctl, reverb: djinn.fx.Ctl, flanger: djinn.fx.Ctl, phaser: djinn.fx.Ctl, gate: djinn.fx.Ctl };
+    const FxMsg = std.enums.EnumFieldStruct(djinn.fx.Kind, djinn.fx.Ctl, null);
 
     fn fxMsg(k: *const djinn.engine.Deck) FxMsg {
         var m: FxMsg = undefined;
@@ -1044,6 +1053,7 @@ pub const Server = struct {
             .xfade = e.xfade.load(.monotonic),
             .master = e.master.load(.monotonic),
             .quantize = e.quantize.load(.monotonic),
+            .rack = s.rack.view(s.io),
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
             .decks = .{ .a = decks[0], .b = decks[1] },
             .plan = planMsg(e, &taken_bufs),
@@ -1787,6 +1797,28 @@ pub const Server = struct {
             try w.writeAll(@tagName(x));
         };
         config.write(s.io, d, "analysis", if (w.end > 0) w.buffered() else null) catch |err| log.warn("analysis not kept: {t}", .{err});
+    }
+
+    /// A rack slot's effect (fx), armed (on), amount (value), beats or
+    /// step; without a slot, the amount or step of every armed one.
+    fn setRack(s: *Server, c: Command) !void {
+        const decks = &s.engine.decks;
+        const i: ?usize = if (c.slot) |x| if (x < djinn.rack.slots) x else return error.BadSlot else null;
+        if (i) |x| {
+            if (c.fx) |k| s.rack.setKind(s.io, decks, x, k);
+            if (c.on) |on| s.rack.arm(s.io, decks, x, on);
+            if (c.beats) |b| s.rack.setBeats(s.io, decks, x, b);
+            if (c.fx != null or c.on != null) s.keepRack();
+        }
+        if (c.value) |v| s.rack.setAmount(s.io, decks, i, v);
+        if (c.step) |by| s.rack.stepBeats(s.io, decks, i, by);
+    }
+
+    /// The rack's effects and those armed stay so on the next launch.
+    pub fn keepRack(s: *Server) void {
+        const d = s.config_dir orelse return;
+        var buf: [256]u8 = undefined;
+        config.write(s.io, d, "fx", s.rack.line(s.io, &buf)) catch |err| log.warn("fx rack not kept: {t}", .{err});
     }
 
     /// The tempos the library shows; they stay so on the next launch.

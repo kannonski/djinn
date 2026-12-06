@@ -48,6 +48,16 @@ fn sectionColour(label: ?[]const u8) u8 {
     for (inks) |x| if (std.mem.eql(u8, x.name, l)) return x.rgb;
     return 0x2A;
 }
+/// The FX section: ARM 1-6 and the joystick on this channel, the HW/SW
+/// button, PARAMETER and DEPTH on 16 (15 here), the paddles on 9 and 10.
+const fx_ch = 14;
+const fx_paddle = 16;
+const fx_hw_sw = 41;
+const fx_parameter = 3;
+const fx_depth = 4;
+const joystick_n = 81;
+const joystick_s = 85;
+
 /// The motor's speed command per unit of rate (measured: 8192 ± 2048 is ±0.2).
 const speed_units = 10000.0;
 
@@ -121,6 +131,18 @@ pub const Rane = struct {
     leds: [16][128]i16 = @splat(@splat(-1)),
     display: ?[20]u8 = null,
     batch: Batch = .{},
+    tick: u64 = 0,
+    /// The FX section drives djinn's rack (HW/SW at 127, taken for SW);
+    /// null until the Rane says.
+    fx_sw: ?bool = null,
+    arm_held: [djinn.rack.slots]bool = @splat(false),
+    /// PARAMETER turned while ARM was held: the slot's effect changed, so
+    /// letting go does not arm it.
+    arm_turned: [djinn.rack.slots]bool = @splat(false),
+    paddle: [2]bool = .{ false, false },
+    /// DEPTH, applied a tick later: a paddle move sends it too, as 64.
+    depth: ?u7 = null,
+    depth_tick: u64 = 0,
 
     fn start(r: *Rane) !void {
         r.dev = try midi.Device.open(r.gpa, name, .{ .ctx = r, .on = onMidi });
@@ -170,7 +192,12 @@ pub const Rane = struct {
         r.hello();
         var tick: u64 = 0;
         while (!r.quit.load(.acquire)) : (tick += 1) {
+            r.tick = tick;
             while (r.inbox.pop()) |m| r.handle(m);
+            if (r.depth) |v| if (tick > r.depth_tick) {
+                r.depth = null;
+                r.server.rack.setAmount(r.io, &r.engine.decks, null, @as(f32, @floatFromInt(v)) / 127);
+            };
             if (tick % 10 == 0) r.update(tick);
             if (tick % 250 == 0) r.dev.send(&.{ 0xF0, 0x00, 0x20, 0x7F, 0x05, 0xF7 });
             r.io.sleep(.fromMilliseconds(1), .awake) catch break;
@@ -186,6 +213,7 @@ pub const Rane = struct {
     }
 
     fn goodbye(r: *Rane) void {
+        r.releasePaddles();
         for (0..2) |d| r.batch.add(&.{ 0xB0 | @as(u8, @intCast(d)), 68, 127 });
         for (&r.leds, 0..) |*notes, ch| for (notes, 0..) |v, n| if (v > 0) r.batch.add(&.{ 0x90 | @as(u8, @intCast(ch)), @intCast(n), 0 });
         r.flush();
@@ -254,11 +282,72 @@ pub const Rane = struct {
                     else => {},
                 };
             },
-            15 => if (note and m[1] == 50) {
-                r.shift = down;
+            8, 9 => if (note and m[1] == fx_paddle and r.fx_sw == true) {
+                const d: u1 = @intCast(ch - 8);
+                r.depth = null;
+                r.paddle[d] = down;
+                r.server.rack.engage(r.io, &e.decks, d, down);
+            },
+            fx_ch => if (note and r.fx_sw == true) switch (m[1]) {
+                0...djinn.rack.slots - 1 => r.armButton(m[1], down),
+                joystick_n, joystick_s => if (down) r.server.rack.stepBeats(r.io, &e.decks, null, if (m[1] == joystick_n) 1 else -1),
+                else => {},
+            },
+            15 => if (note) switch (m[1]) {
+                50 => r.shift = down,
+                fx_hw_sw => r.fxMode(down),
+                else => {},
+            } else if (kind == 0xB0 and r.fx_sw == true) switch (m[1]) {
+                fx_depth => {
+                    r.depth = @intCast(m[2]);
+                    r.depth_tick = r.tick;
+                },
+                fx_parameter => r.turnParameter(if (m[2] < 64) @as(i32, m[2]) else @as(i32, m[2]) - 128),
+                else => {},
             },
             else => {},
         }
+    }
+
+    /// ARM arms or disarms its slot when let go, unless PARAMETER turned
+    /// meanwhile. Some presses send a note-off first.
+    fn armButton(r: *Rane, i: usize, down: bool) void {
+        if (down) {
+            r.arm_held[i] = true;
+            r.arm_turned[i] = false;
+            return;
+        }
+        if (!r.arm_held[i]) return;
+        r.arm_held[i] = false;
+        if (r.arm_turned[i]) return;
+        r.server.rack.toggleArm(r.io, &r.engine.decks, i);
+        r.server.keepRack();
+    }
+
+    /// While ARM is held: its slot's effect, the next or the one before.
+    fn turnParameter(r: *Rane, by: i32) void {
+        var turned = false;
+        for (&r.arm_held, &r.arm_turned, 0..) |held, *t, i| if (held) {
+            r.server.rack.turnKind(r.io, &r.engine.decks, i, by);
+            t.* = true;
+            turned = true;
+        };
+        if (turned) r.server.keepRack();
+    }
+
+    fn fxMode(r: *Rane, sw: bool) void {
+        if (r.fx_sw == sw) return;
+        r.fx_sw = sw;
+        log.info("FX: {s} (HW/SW at {d})", .{ if (sw) "djinn's" else "the Rane's own", @as(u8, if (sw) 127 else 0) });
+        @memset(r.leds[fx_ch][0..djinn.rack.slots], -1);
+        if (!sw) r.releasePaddles();
+    }
+
+    fn releasePaddles(r: *Rane) void {
+        for (&r.paddle, 0..) |*p, d| if (p.*) {
+            p.* = false;
+            r.server.rack.engage(r.io, &r.engine.decks, @intCast(d), false);
+        };
     }
 
     /// Stems mode: pads 1-4 turn a stem off or back on, 5-8 set a preset.
@@ -438,6 +527,10 @@ pub const Rane = struct {
                 for (pad_pages) |base| r.led(pc, base + @as(u8, @intCast(slot)), v);
             }
             r.led(pc, 63, if (looping) 127 else 1);
+        }
+        if (r.fx_sw == true) {
+            const v = r.server.rack.view(r.io);
+            for (v.armed, 0..) |a, i| r.led(fx_ch, @intCast(i), if (a) 127 else 1);
         }
         r.flush();
         r.showBpm(bpm);

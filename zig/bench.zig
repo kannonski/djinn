@@ -60,6 +60,7 @@ pub fn main(init: std.process.Init) !void {
         };
         try c.out.print("stems {d:.1} ns/frame (none {d:.1}): one deck at +4%, vocals at half{s}\n", .{ best[0], best[1], if (kl) ", key lock" else "" });
     }
+    try fxCosts(c);
     try out.interface.flush();
 }
 
@@ -222,6 +223,53 @@ fn stemMix(c: Ctx, keylock: bool, stems: bool) !f64 {
         std.mem.doNotOptimizeAway(&buf);
     }
     return @as(f64, @floatFromInt(t0.untilNow(c.io, .awake).toNanoseconds())) / (blocks * block);
+}
+
+/// Each effect on both decks, both playing: render ns per frame over none.
+fn fxCosts(c: Ctx) !void {
+    const fx = djinn.fx;
+    var e: engine.Engine = .init(c.gpa, c.io);
+    const proc = try engine.Proc.create(c.gpa, sr);
+    defer proc.destroy(c.gpa);
+    defer e.deinit(proc);
+    e.sample_rate.store(sr, .monotonic);
+    try e.load(0, try loadWav(c, "a", sr));
+    try e.load(1, try loadWav(c, "a", sr));
+    for (0..2) |d| e.play(@intCast(d), true);
+    var buf: [block * 2]f32 = undefined;
+    const Timed = struct {
+        fn run(cc: Ctx, ee: *engine.Engine, p: *engine.Proc, b: *[block * 2]f32) f64 {
+            var best: f64 = std.math.inf(f64);
+            for (0..5) |_| {
+                for (0..2) |d| ee.seekSecs(@intCast(d), 2);
+                for (0..10) |_| p.render(ee, b, 2);
+                const blocks = 200;
+                const t0 = Io.Timestamp.now(cc.io, .awake);
+                for (0..blocks) |_| {
+                    p.render(ee, b, 2);
+                    std.mem.doNotOptimizeAway(b);
+                }
+                best = @min(best, @as(f64, @floatFromInt(t0.untilNow(cc.io, .awake).toNanoseconds())) / (blocks * block));
+            }
+            return best;
+        }
+    };
+    const none = Timed.run(c, &e, proc, &buf);
+    try c.out.print("fx    none {d:.1} ns/frame; each on both decks, over none:", .{none});
+    var all: f64 = 0;
+    inline for (@typeInfo(fx.Kind).@"enum".field_names, 0..) |name, i| {
+        const k: fx.Kind = @enumFromInt(i);
+        for (&e.decks) |*d| d.setFx(k, true, null, null);
+        // Echo and reverb ring on: let them die before the next.
+        const t = Timed.run(c, &e, proc, &buf) - none;
+        for (&e.decks) |*d| d.setFx(k, false, null, null);
+        for (0..400) |_| proc.render(&e, &buf, 2);
+        all += t;
+        try c.out.print(" {s} {d:.1}", .{ name, t });
+    }
+    try c.out.print("\n", .{});
+    for (&e.decks) |*d| inline for (0..fx.kinds) |i| d.setFx(@enumFromInt(i), true, null, null);
+    try c.out.print("fx    all on both decks {d:.1} over none (sum {d:.1})\n", .{ Timed.run(c, &e, proc, &buf) - none, all });
 }
 
 fn blockOf(line: []const u8) usize {

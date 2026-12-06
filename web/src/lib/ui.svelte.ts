@@ -38,6 +38,8 @@ export const ui = $state({
   layout: stored<Layout>('djinn-layout', 'lanes', (s) => (LAYOUTS.includes(s as Layout) ? (s as Layout) : 'lanes')),
   /** Mix ⇄ Dig, digging: the decks folded into strips. */
   dig: false,
+  /** The FX rack under the decks. */
+  rack: stored<boolean>('djinn-rack', true, (s) => s !== 'false'),
   /** Side: the library column's width (px). */
   libW: stored<number>('djinn-libw', 540, (s) => (+s >= 320 && +s <= 1400 ? +s : 540)),
 });
@@ -88,6 +90,11 @@ export function setLibW(w: number) {
   ui.libW = Math.round(Math.min(1400, Math.max(320, w)));
   store('djinn-libw', String(ui.libW));
   redraw();
+}
+
+export function setRack(on: boolean) {
+  ui.rack = on;
+  store('djinn-rack', String(on));
 }
 
 export function setSec(s: Sec) {
