@@ -66,6 +66,8 @@ const speed_units = 10000.0;
 const pad_pages = [_]u8{ 20, 28, 80, 90, 100 };
 /// Pad mode buttons, on the pads' channel.
 const mode_hot_cue = 0;
+/// SAVED LOOP: the sections.
+const mode_sections = 13;
 const mode_stems = 12;
 /// Stems mode, pads 1-4 and their colours (as the page draws them, COL).
 const pad_stems = [4]djinn.engine.Stem{ .vocals, .other, .bass, .drums };
@@ -269,11 +271,16 @@ pub const Rane = struct {
             4, 5 => {
                 const d: u1 = @intCast(ch - 4);
                 if (down) if (padSlot(m[1])) |slot| {
-                    if (r.server.stem_pads[d].load(.monotonic)) r.stemPad(d, slot) else if (r.loaded(d)) r.pad(d, slot);
+                    switch (r.server.pad_mode[d].load(.monotonic)) {
+                        .stems => r.stemPad(d, slot),
+                        .cues => if (r.loaded(d)) r.cuePad(d, slot),
+                        .sections => r.sectionPad(d, slot),
+                    }
                 } else switch (m[1]) {
-                    mode_stems => r.server.stem_pads[d].store(!r.server.stem_pads[d].load(.monotonic), .monotonic),
+                    mode_stems => r.server.pad_mode[d].store(if (r.server.pad_mode[d].load(.monotonic) == .stems) .cues else .stems, .monotonic),
+                    mode_sections => r.server.pad_mode[d].store(.sections, .monotonic),
                     // HOT CUE, and the modes djinn has not: the pads cue.
-                    mode_hot_cue, 7, 11, 13 => r.server.stem_pads[d].store(false, .monotonic),
+                    mode_hot_cue, 7, 11 => r.server.pad_mode[d].store(.cues, .monotonic),
                     63 => e.loop(d, r.loop_beats[d]),
                     52 => r.resizeLoop(d, 0.5),
                     53 => r.resizeLoop(d, 2),
@@ -356,25 +363,24 @@ pub const Rane = struct {
         if (slot < 4) k.toggleStem(pad_stems[slot]) else k.toggleStemPreset(pad_presets[slot - 4]);
     }
 
-    /// A hot cue pad: the DJ's own cue there, else the section of that
-    /// number (`Server.padsLocked`), else a cue set here. SHIFT clears the
-    /// DJ's cue, or sets one over a section.
-    fn pad(r: *Rane, d: u1, slot: u3) void {
+    /// A hot cue pad: the cue there, or one set here. SHIFT clears it.
+    fn cuePad(r: *Rane, d: u1, slot: u3) void {
+        r.engine.hotCue(d, slot, r.shift);
+    }
+
+    /// A section pad: that section's start, at once (`Server.padsLocked`).
+    fn sectionPad(r: *Rane, d: u1, slot: u3) void {
         const e = r.engine;
-        var own = false;
-        var section: ?f64 = null;
-        {
+        const beat = b: {
             e.lock.lockUncancelable(r.io);
             defer e.lock.unlock(r.io);
-            const t = e.loaded[d] orelse return;
-            own = t.marks.hot[slot].load(.monotonic) != djinn.engine.unset;
+            if (e.loaded[d] == null) return;
             var buf: [8]sectioncache.Pad = undefined;
             const ps = r.server.padsLocked(d, &buf);
-            if (slot < ps.len) section = ps[slot].beat;
-        }
-        if (r.shift) return e.hotCue(d, slot, own);
-        if (!own) if (section) |b| return e.barJump(d, b, true);
-        e.hotCue(d, slot, false);
+            if (slot >= ps.len) return;
+            break :b ps[slot].beat;
+        };
+        e.barJump(d, beat, true);
     }
 
     fn loaded(r: *Rane, d: u1) bool {
@@ -518,11 +524,16 @@ pub const Rane = struct {
             r.led(d, 73, if (preset == .instrumental) 127 else 1);
             r.led(d, 82, if (r.cfx[d] and !(r.filtering(d) and blink)) 127 else 1);
             const pc: u8 = 4 + @as(u8, d);
-            const stem_pads = r.server.stem_pads[d].load(.monotonic);
-            r.led(pc, mode_hot_cue, if (stem_pads) 1 else 127);
-            r.led(pc, mode_stems, if (stem_pads) 127 else 1);
+            const mode = r.server.pad_mode[d].load(.monotonic);
+            r.led(pc, mode_hot_cue, if (mode == .cues) 127 else 1);
+            r.led(pc, mode_sections, if (mode == .sections) 127 else 1);
+            r.led(pc, mode_stems, if (mode == .stems) 127 else 1);
             for (0..8) |slot| {
-                const v: u8 = if (stem_pads) stemPadColour(k, @intCast(slot), preset) else if (hot[slot]) cue_colours[slot] else if (slot < n_pads) sectionColour(pads[slot].label) else 0;
+                const v: u8 = switch (mode) {
+                    .stems => stemPadColour(k, @intCast(slot), preset),
+                    .cues => if (hot[slot]) cue_colours[slot] else 0,
+                    .sections => if (slot < n_pads) sectionColour(pads[slot].label) else 0,
+                };
                 // On every page: which one the Rane shows is its own.
                 for (pad_pages) |base| r.led(pc, base + @as(u8, @intCast(slot)), v);
             }

@@ -26,6 +26,7 @@ export interface RackState {
   fav: number;
 }
 export const isFav = (r: RackState, k: FxKind) => ((r.fav >> FX_KINDS.indexOf(k)) & 1) === 1;
+export type PadMode = 'cues' | 'sections' | 'stems';
 export type StemName = 'drums' | 'bass' | 'other' | 'vocals';
 export type StemPreset = 'all' | 'acapella' | 'instrumental' | 'beat';
 export type Progress = 'none' | 'waiting' | 'splitting' | 'ready' | string;
@@ -46,7 +47,8 @@ export interface DeckState {
   sections_gen: number;
   stem_levels: Record<StemName, number>;
   /** Its pads play its stems, not its cues (here and on the Rane). */
-  stem_pads: boolean;
+  /** What the pads play, the page's and the Rane's alike. */
+  pads: PadMode;
   loaded: boolean;
   /** The engine's number for the track on the deck: changes with each load and once analysed. */
   track: number;
@@ -117,6 +119,8 @@ export interface State {
   xfade: number;
   master: number;
   quantize: boolean;
+  /** Stem presets echo out the stems they turn off, or cut them. */
+  stem_echo: boolean;
   rack: RackState;
   levels: { a: number; b: number; master: number };
   decks: Record<DeckId, DeckState>;
@@ -133,10 +137,12 @@ export type Command =
   | { type: 'bar_one'; deck: DeckId; at: number; on?: false }
   | { type: 'jump'; deck: DeckId; at?: number; now?: boolean }
   | { type: 'hotcue'; deck: DeckId; value: number }
+  | { type: 'hotcue_clear'; deck: DeckId; value: number }
   | { type: 'stem'; deck: DeckId; stem: StemName; value: number }
   /** A second press of the same preset gives all the stems back. */
   | { type: 'stem_preset'; deck: DeckId; preset: StemPreset }
-  | { type: 'stem_pads'; deck: DeckId; on: boolean }
+  | { type: 'pad_mode'; deck: DeckId; pads: PadMode }
+  | { type: 'stem_echo'; on: boolean }
   | { type: 'fx'; deck: DeckId; fx: FxKind; on?: boolean; value?: number; beats?: number }
   /** A slot's effect, armed, amount or beats; without a slot, every armed one's. */
   | { type: 'rack'; slot?: number; fx?: FxKind; on?: boolean; value?: number; beats?: number; step?: number; fav?: boolean }

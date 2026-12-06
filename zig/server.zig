@@ -66,6 +66,9 @@ const Request = http.Server.Request;
 const log = std.log.scoped(.server);
 
 pub const version = "0.1.0";
+
+/// The DJ's hot cues, the track's sections, or its stems.
+pub const PadMode = enum(u8) { cues, sections, stems };
 const max_upload = 2 << 30; // a long WAV is ~1 GB
 
 pub const Server = struct {
@@ -104,8 +107,8 @@ pub const Server = struct {
     asked: [2]std.atomic.Value(u64) = @splat(.init(0)),
     /// The load (`asked`) that makes each deck a double of the other, 0 for none.
     doubles: [2]std.atomic.Value(u64) = @splat(.init(0)),
-    /// Each deck's pads play its stems, not its cues (the page's and the Rane's).
-    stem_pads: [2]std.atomic.Value(bool) = @splat(.init(false)),
+    /// What each deck's pads play, the page's and the Rane's alike.
+    pad_mode: [2]std.atomic.Value(PadMode) = @splat(.init(.cues)),
     /// The effects the page's rack and the Rane's FX section share.
     rack: djinn.rack.Rack = .{},
     /// Changes whenever a deck's track or its analysis does: the page then
@@ -392,7 +395,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, stem_pads, rack, paddle, xfade, master, quantize, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, pad_mode, rack, paddle, xfade, master, quantize, stem_echo, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -406,6 +409,7 @@ pub const Server = struct {
         slot: ?u8 = null,
         /// `rack`: steps longer the beats go, or shorter when negative.
         step: ?i8 = null,
+        pads: ?PadMode = null,
         /// `rack` with `fx` and no slot: that effect among the favourites or not.
         fav: ?bool = null,
         stem: ?djinn.engine.Stem = null,
@@ -445,6 +449,7 @@ pub const Server = struct {
             .xfade => return e.setXfade(c.value orelse return error.MissingValue),
             .master => return e.setMaster(c.value orelse return error.MissingValue),
             .quantize => return e.quantize.store(c.on orelse return error.MissingValue, .monotonic),
+            .stem_echo => return s.setStemEcho(c.on orelse return error.MissingValue),
             .plan_cancel => return e.cancelPlan(),
             .analysis => return s.setAnalysis(c.pass orelse return error.MissingValue, c.on orelse return error.MissingValue),
             .bpm_range => return s.setBpmRange(c.range orelse return error.MissingValue),
@@ -485,7 +490,7 @@ pub const Server = struct {
             .filter => deck.setFilter(c.value orelse return error.MissingValue),
             .stem => deck.setStem(c.stem orelse return error.MissingStem, c.value orelse return error.MissingValue),
             .stem_preset => deck.toggleStemPreset(c.preset orelse return error.MissingValue),
-            .stem_pads => s.stem_pads[d].store(c.on orelse return error.MissingValue, .monotonic),
+            .pad_mode => s.pad_mode[d].store(c.pads orelse return error.MissingValue, .monotonic),
             // on: the deck's paddle, its armed effects on or off
             .paddle => s.rack.engage(s.io, &e.decks, d, c.on orelse return error.MissingValue),
             // fx: which; any of on, value (amount, 0 to 1) and beats
@@ -517,7 +522,7 @@ pub const Server = struct {
                     .beats = c.beats orelse if (kind == .cut) 0 else return error.MissingValue,
                 });
             },
-            .xfade, .master, .quantize, .plan_cancel, .analysis, .bpm_range, .rack => unreachable,
+            .xfade, .master, .quantize, .stem_echo, .plan_cancel, .analysis, .bpm_range, .rack => unreachable,
         }
     }
 
@@ -956,7 +961,7 @@ pub const Server = struct {
         /// Changes when the sections do: the page asks for them again.
         sections_gen: u32,
         stem_levels: struct { drums: f32, bass: f32, vocals: f32, other: f32 },
-        stem_pads: bool,
+        pads: PadMode,
         loaded: bool,
         /// Changes with the track or its analysis.
         track: u32,
@@ -1023,7 +1028,7 @@ pub const Server = struct {
                 .sections = if (t) |x| if (s.sections != null and s.secs[d].id == x.id) @tagName(s.secs[d].state) else "none" else "none",
                 .sections_gen = s.secs_gen[d],
                 .stem_levels = .{ .drums = k.stems[0].load(.monotonic), .bass = k.stems[1].load(.monotonic), .vocals = k.stems[2].load(.monotonic), .other = k.stems[3].load(.monotonic) },
-                .stem_pads = s.stem_pads[d].load(.monotonic),
+                .pads = s.pad_mode[d].load(.monotonic),
                 .loaded = t != null,
                 .track = s.tracks_shown[d].load(.monotonic),
                 .name = if (t) |x| x.name else "",
@@ -1055,6 +1060,7 @@ pub const Server = struct {
             .xfade = e.xfade.load(.monotonic),
             .master = e.master.load(.monotonic),
             .quantize = e.quantize.load(.monotonic),
+            .stem_echo = e.decks[0].stem_echo.load(.monotonic),
             .rack = s.rack.view(s.io),
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
             .decks = .{ .a = decks[0], .b = decks[1] },
@@ -1818,6 +1824,13 @@ pub const Server = struct {
             s.rack.setFav(s.io, c.fx orelse return error.MissingValue, on);
             s.keepRack();
         };
+    }
+
+    /// Stem presets echo out what they turn off, or cut it; kept for the next launch.
+    pub fn setStemEcho(s: *Server, on: bool) void {
+        for (&s.engine.decks) |*k| k.stem_echo.store(on, .monotonic);
+        const d = s.config_dir orelse return;
+        config.write(s.io, d, "stem_echo", if (on) null else "off") catch |err| log.warn("stem echo not kept: {t}", .{err});
     }
 
     /// The rack's effects and those armed stay so on the next launch.

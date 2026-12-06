@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { DECKS, type DeckId, type TrackJson } from '../lib/protocol';
+  import { DECKS, type DeckId, type PadMode, type TrackJson } from '../lib/protocol';
   import { S, pos, send } from '../lib/live.svelte';
   import { barBeat, beatAt, decks, inMeter, secOf, tookUpload } from '../lib/track.svelte';
   import { clamp, keyColor, mmss } from '../lib/util';
@@ -8,6 +8,9 @@
   import Pads from './Pads.svelte';
   import Zoom from './Zoom.svelte';
   import StemPads from './StemPads.svelte';
+  import CuePads from './CuePads.svelte';
+  import SectionLane from './SectionLane.svelte';
+  import SectionMenu from './SectionMenu.svelte';
   import { openInfo } from '../lib/info.svelte';
 
   // card: under the waves; lane: in its own wave, beside its pads; strip: one line.
@@ -16,6 +19,8 @@
   const t = $derived(decks[d]);
   const libId = $derived(k?.loaded ? S()?.library?.decks[DECKS.indexOf(d)] : null);
   let upload = $state<string | null>(null);
+  const MODES: [PadMode, string][] = [['cues', 'CUES'], ['sections', 'SECTIONS'], ['stems', 'STEMS']];
+  const mode = $derived(k?.loaded ? (k.pads === 'stems' && k.stems === 'unavailable' ? 'cues' : k.pads) : 'cues');
   const pct = (p: number) => `${p < 0 ? '−' : '+'}${Math.abs(p * 100).toFixed(1)}%`;
   const keyName = (key: string | undefined) => (key || '').replace(/^([A-G])b/, '$1♭').replace('#', '♯');
   let over = $state(false);
@@ -59,7 +64,8 @@
       if (!img || !tr) return drawIdle(ctx, w, h);
       ctx.drawImage(img, 0, 0, w, h);
       const dur = tr.duration;
-      if (tr.pads) {
+      // The section lane shows them, but for the strip.
+      if (tr.pads && look === 'strip') {
         ctx.fillStyle = '#ffffffb3';
         for (const s of tr.pads.slice(1)) ctx.fillRect(Math.round((secOf(tr, barBeat(tr, s.bar)) / dur) * w), h - 7, 1, 7);
       }
@@ -156,13 +162,16 @@
   </button>
 {/snippet}
 {#snippet pads()}
-  {#if k?.loaded && k.stems !== 'unavailable'}
+  {#if k?.loaded}
     <div class="pmode" role="group" aria-label="Pads">
-      <button class="pbtn" class:on={!k.stem_pads} aria-pressed={!k.stem_pads} onclick={() => send({ type: 'stem_pads', deck: d, on: false })}>CUES</button>
-      <button class="pbtn" class:on={k.stem_pads} aria-pressed={k.stem_pads} onclick={() => send({ type: 'stem_pads', deck: d, on: true })}>STEMS</button>
+      {#each MODES as [m, name] (m)}
+        {#if m !== 'stems' || k.stems !== 'unavailable'}
+          <button class="pbtn" class:on={mode === m} aria-pressed={mode === m} onclick={() => send({ type: 'pad_mode', deck: d, pads: m })}>{name}</button>
+        {/if}
+      {/each}
     </div>
   {/if}
-  {#if k?.loaded && k.stem_pads}<StemPads {d} />{:else}<Pads {d} />{/if}
+  {#if mode === 'stems'}<StemPads {d} />{:else if mode === 'sections'}<Pads {d} />{:else}<CuePads {d} />{/if}
 {/snippet}
 
 <section
@@ -191,7 +200,7 @@
       <div class="lr">{@render numbers()}{@render left()}</div>
       <div class="lc">{@render play()}{@render beats()}{@render keylock()}{@render eject()}</div>
     </div>
-    <div class="lw"><Zoom {d} bare />{@render whole(false)}</div>
+    <div class="lw"><Zoom {d} bare /><SectionLane {d} />{@render whole(false)}</div>
     <div class="lp">{@render pads()}</div>
   {:else if look === 'strip'}
     {@render play()}{@render title()}{@render numbers()}{@render beats()}{@render whole(false)}{@render left()}
@@ -207,9 +216,11 @@
     </div>
     <div class="deck-body">
       <div class="deck-main">
+        <SectionLane {d} />
         {@render whole(true)}
         <div class="prow">{@render play()}{@render pads()}</div>
       </div>
     </div>
   {/if}
 </section>
+<SectionMenu {d} />

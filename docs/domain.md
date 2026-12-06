@@ -15,6 +15,8 @@ The words djinn uses on screen and in code. The code name follows when it differ
 - **Load**: puts a track on a deck. Track B is cued at B's section.
 - **Jump**: moves a deck to a section. A playing deck goes to the section's start at once, as a hot cue does. A stopped deck is cued there.
 - **Unload**: empties a deck that is not playing.
+- **Hot cue**: one of a deck's eight points the DJ sets on the track. A pad plays from it, or sets it at the playhead when empty.
+- **Pads**: what a deck's eight pads play, on the page and the Rane alike: its hot cues (CUES, the Rane's HOT CUE), its sections (SECTIONS, the Rane's SAVED LOOP), or its stems (STEMS). The sections are also drawn along the track, over its overview.
 - **Kept stems**: a gig's or crate's tracks with their stems split ahead ("Separate stems"), kept with the library so a deck has them at once.
 
 ## Mixing

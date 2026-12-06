@@ -314,6 +314,23 @@ const stem_presets: std.enums.EnumArray(StemPreset, [4]f32) = .init(.{
     .beat = .{ 1, 1, 0, 0 },
 });
 
+const throw_asked: u8 = 0x10;
+
+/// A bit per stem at least half on.
+fn stemBits(v: [4]f32) u8 {
+    var b: u8 = 0;
+    for (v, 0..) |x, i| if (x > 0.5) {
+        b |= @as(u8, 1) << @intCast(i);
+    };
+    return b;
+}
+
+/// A preset's echo: as loud again each repeat, until this quiet.
+const throw_fb = 0.6;
+const throw_floor = 0.01;
+/// Each repeat fades in and out over this.
+const throw_edge_secs = 0.005;
+
 pub const hot_cues = 8;
 pub const bar_ones = 8;
 /// A mark that is not set.
@@ -377,6 +394,11 @@ pub const Deck = struct {
     fx: [effects.kinds]FxCtl = fx_defaults,
     /// Each stem's level, 0 to 1, once the track has stems.
     stems: [4]F32 = @splat(.init(1.0)),
+    /// A preset's press echoes out the stems it turns off; off, they cut.
+    stem_echo: std.atomic.Value(bool) = .init(true),
+    /// The stems a preset just set, to echo out of: `throw_asked` and a bit
+    /// per stem on; 0 for none. The audio thread takes it.
+    stem_throw: std.atomic.Value(u8) = .init(0),
     /// While on, the deck plays where its record turns, not at `pitch`;
     /// `playing` then only says whether the record's motor should turn.
     vinyl: Vinyl = .{},
@@ -428,6 +450,7 @@ pub const Deck = struct {
     pub fn toggleStemPreset(d: *Deck, p: StemPreset) void {
         const to = stem_presets.get(if (d.stemPreset() == p) .all else p);
         for (0..4) |i| d.stems[i].store(to[i], .monotonic);
+        d.stem_throw.store(if (d.stem_echo.load(.monotonic)) throw_asked | stemBits(to) else 0, .release);
     }
     /// Leaves what is null as it is.
     pub fn setFx(d: *Deck, kind: effects.Kind, on: ?bool, amount: ?f32, beats: ?f32) void {
@@ -806,6 +829,7 @@ const Params = struct {
     filter: [2]f32,
     fx: [2][effects.kinds]effects.Ctl,
     stems: [2]V4,
+    stem_throw: [2]u8,
     xfade: f32,
     master: f32,
 
@@ -821,6 +845,8 @@ const Params = struct {
             for (0..3) |b| p.eq[d][b] = k.eq[b].load(.monotonic);
             p.filter[d] = k.filter.load(.monotonic);
             for (&p.fx[d], &k.fx) |*c, *a| c.* = .{ .on = a.on.load(.monotonic), .amount = a.amount.load(.monotonic), .beats = a.beats.load(.monotonic) };
+            // Before the levels: asked, the preset's levels are in.
+            p.stem_throw[d] = k.stem_throw.load(.acquire);
             p.stems[d] = .{ k.stems[0].load(.monotonic), k.stems[1].load(.monotonic), k.stems[2].load(.monotonic), k.stems[3].load(.monotonic) };
         }
         p.xfade = e.xfade.load(.monotonic);
@@ -925,6 +951,8 @@ pub const Proc = struct {
     /// Frames left for a record-driven double to line up with the other
     /// deck again once its motor is up to speed; 0: none waits.
     rejoin: [2]u32 = .{ 0, 0 },
+    // Last and apart: a field moving the others measured Proc 25% slower.
+    throws: *Throws,
 
     pub fn create(gpa: Allocator, sample_rate: u32) !*Proc {
         const p = try gpa.create(Proc);
@@ -952,6 +980,7 @@ pub const Proc = struct {
             .dry = undefined,
             .wet = undefined,
             .fade_wet = undefined,
+            .throws = undefined,
         };
         p.kernel.init();
         for (p.ramp[0..p.fade_len], 0..) |*g, k| {
@@ -964,10 +993,13 @@ pub const Proc = struct {
         var chains: usize = 0;
         errdefer for (p.fx[0..chains]) |*c| c.deinit(gpa);
         while (chains < 2) : (chains += 1) p.fx[chains] = try .init(gpa, sample_rate);
+        p.throws = try gpa.create(Throws);
+        p.throws.* = .{};
         return p;
     }
 
     pub fn destroy(p: *Proc, gpa: Allocator) void {
+        gpa.destroy(p.throws);
         for (&p.stretch) |*pair| for (pair) |*s| s.deinit(gpa);
         for (&p.fx) |*c| c.deinit(gpa);
         gpa.destroy(p);
@@ -988,6 +1020,8 @@ pub const Proc = struct {
                 p.heads[c.deck] = if (c.track) |t| t.marks.cue.load(.monotonic) else 0;
                 p.over[c.deck] = 0;
                 p.cursor[c.deck] = null;
+                p.throws.now[c.deck] = null;
+                e.decks[c.deck].stem_throw.store(0, .monotonic);
                 // It played the track being retired.
                 p.fade[c.deck] = null;
                 p.moved[c.deck] = true;
@@ -1207,6 +1241,7 @@ pub const Proc = struct {
     /// What the deck plays now starts fading out, on its own stretcher.
     fn fadeOut(p: *Proc, d: u1) void {
         p.fade[d] = .{ .head = if (p.over[d] == 0) p.heads[d] else null, .cursor = p.cursor[d] };
+        p.throws.fading[d] = p.throws.now[d];
         p.cur[d] ^= 1;
     }
 
@@ -1220,6 +1255,7 @@ pub const Proc = struct {
         p.heads[d] = to;
         p.over[d] = 0;
         p.cursor[d] = null;
+        p.throws.now[d] = null;
     }
 
     /// A jump that sync lines up anew.
@@ -1489,6 +1525,12 @@ pub const Proc = struct {
             var fx_on = false;
             inline for (0..2) |d| fx_on = p.fx[d].begin(par.fx[d], p.clock(d, m), m) or fx_on;
             inline for (0..2) |d| p.deck(d, &par, m, rates[d], turns[d], mix_now[2 * d] < 1 or !par.keylock[d], mix_now[2 * d] > 0 or par.keylock[d]);
+            for (0..2) |d| if (p.throws.taken[d] != 0) {
+                // Unless pressed again since.
+                _ = e.decks[d].stem_throw.cmpxchgStrong(p.throws.taken[d], 0, .monotonic, .monotonic);
+                par.stem_throw[d] = 0;
+                p.throws.taken[d] = 0;
+            };
 
             const l: Levels = .{ .key = key, .trim = trim, .eq = eq, .gain = gain, .filtering = filtering, .xfade = par.xfade, .master = par.master };
             const o = out[at * channels ..];
@@ -1823,14 +1865,26 @@ pub const Proc = struct {
             // it over from the playhead with the new ones.
             if (@reduce(.Or, target != p.stem_target[d])) {
                 if (need_wet and playing and p.fade[d] == null and p.cursor[d] != null) p.jump(d, p.heads[d]);
+                // An echo still going fades out under what comes back.
+                if (p.throws.now[d]) |*th| th.stopAt(@intFromFloat(@floor(frameOf(p.heads[d]))));
+                const asked = par.stem_throw[d];
+                if (asked != 0 and asked == throw_asked | stemBits(target)) {
+                    if (p.throwOf(d, t, st, par, p.stem_target[d] - target)) |th| p.throws.now[d] = th;
+                    p.throws.taken[d] = asked;
+                }
                 p.stem_target[d] = target;
             }
+            if (p.throws.now[d]) |*th| if (p.place(d) >= @as(f64, @floatFromInt(th.end()))) {
+                p.throws.now[d] = null;
+            };
+            if (mix) |*x| x.throw = if (p.throws.now[d]) |*th| th else null;
         }
         const end = t.frames << fp_shift;
         const h0 = p.heads[d];
         const fade0 = p.fade[d];
         var fh: ?u64 = if (fade0) |f| f.head else null;
         const done = if (fade0) |f| f.done else 0;
+        const fade_throw: ?*const stretch.Throw = if (p.fade[d] != null) (if (p.throws.fading[d]) |*th| th else null) else null;
 
         var rate: f32 = 1;
         var turned: f64 = 0;
@@ -1849,13 +1903,13 @@ pub const Proc = struct {
             const coef = if (mix) |*x| x.at(j) else undefined;
             if (heard) {
                 const inside = p.over[d] == 0 and h < end;
-                if (need_dry and inside) y = if (mix) |*x| p.kernel.readMix(x.track, x.stems, coef, h) else p.kernel.read(t.samples, h);
+                if (need_dry and inside) y = if (mix) |*x| p.readStems(x, x.throw, coef, h) else p.kernel.read(t.samples, h);
                 if (turn != null or p.over[d] != 0) p.spin(d, rate, end) else if (inside) p.heads[d] = advance(h, rate);
             }
             if (fade0 != null) {
                 var o: [2]f32 = .{ 0, 0 };
                 if (fh) |*x| if (x.* < end) {
-                    if (need_dry) o = if (mix) |*a| p.kernel.readMix(a.track, a.stems, coef, x.*) else p.kernel.read(t.samples, x.*);
+                    if (need_dry) o = if (mix) |*a| p.readStems(a, fade_throw, coef, x.*) else p.kernel.read(t.samples, x.*);
                     x.* = advance(x.*, rate);
                 };
                 const g = p.share(done + j);
@@ -1880,7 +1934,9 @@ pub const Proc = struct {
             }
             if (p.fade[d]) |*f| {
                 const old = p.fade_wet[0 .. 2 * m];
-                if (fade0.?.head) |start| p.stretchOne(d, 1 - p.cur[d], t, mix, log_decay, start, fh.?, &f.cursor, old, m, r) else @memset(old, 0);
+                var fmix = mix;
+                if (fmix) |*x| x.throw = fade_throw;
+                if (fade0.?.head) |start| p.stretchOne(d, 1 - p.cur[d], t, fmix, log_decay, start, fh.?, &f.cursor, old, m, r) else @memset(old, 0);
                 for (0..m) |j| {
                     const g = p.share(done + j);
                     for (0..2) |c| wet[2 * j + c] = old[2 * j + c] + (wet[2 * j + c] - old[2 * j + c]) * g;
@@ -1904,6 +1960,7 @@ pub const Proc = struct {
             .target = x.weights(x.target),
             .head = frameOf(to),
             .log_decay = log_decay,
+            .throw = x.throw,
         } else null;
         const src: stretch.Source = .{ .samples = t.samples, .mix = if (mix) |*x| x else null };
         const c = cursor.* orelse s.restart(src, frameOf(from), r);
@@ -1919,6 +1976,36 @@ pub const Proc = struct {
     inline fn share(p: *const Proc, k: usize) f32 {
         return if (k < p.fade_len) p.ramp[k] else 1;
     }
+
+    /// The stems `off` turned off on deck `d`, echoing out of the stretch of
+    /// the track the echo's beats long that just played.
+    fn throwOf(p: *const Proc, d: u1, t: *const Track, st: *const Stems, par: *const Params, off: V4) ?stretch.Throw {
+        const gone = @max(off, @as(V4, @splat(0)));
+        if (@reduce(.Max, gone) < 0.01) return null;
+        const at = frameOf(p.heads[d]);
+        const beats: f64 = par.fx[d][@intFromEnum(effects.Kind.echo)].beats;
+        const g = t.beatGrid();
+        const len: i64 = @intFromFloat(@round(if (g.ok()) beats * g.period(g.at(at)) else 0.5 * p.sr));
+        const c = coefficients(gone);
+        const w: [4]f32 = .{ c[0], c[1] * st.parts[0].unit, c[2] * st.parts[1].unit, c[3] * st.parts[2].unit };
+        const from = @as(i64, @intFromFloat(@floor(at))) - len;
+        return .init(from, len, w, throw_fb, throw_floor, @floatCast(throw_edge_secs * p.sr));
+    }
+
+    /// The mix at `h`, and the throw's tap there.
+    inline fn readStems(p: *const Proc, x: *const StemMix, th: ?*const stretch.Throw, coef: [4]f32, h: u64) [2]f32 {
+        const y = p.kernel.readMix(x.track, x.stems, coef, h);
+        const e = p.thrown(x, th orelse return y, h);
+        return .{ y[0] + e[0], y[1] + e[1] };
+    }
+
+    /// The throw's tap at `h`, read as the mix is.
+    fn thrown(p: *const Proc, x: *const StemMix, th: *const stretch.Throw, h: u64) [2]f32 {
+        const tp = th.tap(@intCast(h >> fp_shift)) orelse return .{ 0, 0 };
+        var w: [4]f32 = th.w;
+        for (&w) |*v| v.* *= tp.level;
+        return p.kernel.readMix(x.track, x.stems, w, h - (@as(u64, @intCast(tp.back)) << fp_shift));
+    }
 };
 
 /// A chunk of a deck with its stems mixed in: the levels move from `g0` to
@@ -1932,6 +2019,7 @@ const StemMix = struct {
     step: V4,
     g1: V4,
     target: V4,
+    throw: ?*const stretch.Throw = null,
 
     inline fn at(x: *const StemMix, j: usize) [4]f32 {
         return x.weights(x.g0 + x.step * @as(V4, @splat(@floatFromInt(j + 1))));
@@ -1991,6 +2079,15 @@ const fade_secs = 0.005;
 /// How long a record-driven double waits for its motor (Proc.rejoin).
 const rejoin_secs = 3.0;
 const max_fade = 1024;
+
+/// The stems presets turned off, echoing out (Deck.stem_echo).
+const Throws = struct {
+    now: [2]?stretch.Throw = .{ null, null },
+    /// What the stream fading out after a jump echoes.
+    fading: [2]?stretch.Throw = .{ null, null },
+    /// The `stem_throw` a deck's echo came from, to take back after the chunk.
+    taken: [2]u8 = .{ 0, 0 },
+};
 
 const Fade = struct {
     /// Where the stream fading out plays; null for silence.
@@ -3365,6 +3462,100 @@ test "a stem turned off goes at once, under key lock too" {
         // 10 ms smoothing; under key lock the stretcher was fed 120 ms ahead.
         try std.testing.expect(first < 441);
     }
+}
+
+/// The vocals' tone (1000 Hz) in window `k` of half a second (the echo's
+/// length without a grid) from frame 0 of `y`, its edges left out.
+fn echoWindow(y: []const f32, k: usize) f32 {
+    const len = 22050;
+    return toneLevel(y[2 * (k * len + len / 10) .. 2 * (k * len + len * 9 / 10)], 1000);
+}
+
+/// Deck A at rate 1 from 1 s in, the vocals' level heard there (`.level`).
+fn echoEngine(gpa: Allocator, keylock: bool) !struct { e: *Engine, p: *Proc, level: f32 } {
+    const x = try toneEngine(gpa, try toneTrack(gpa, 8, null, true), keylock);
+    x.e.decks[0].setPitch(0);
+    const y = try renderSecs(gpa, x.e, x.p, 1);
+    defer gpa.free(y);
+    return .{ .e = x.e, .p = x.p, .level = toneLevel(y[2 * 22050 ..], 1000) };
+}
+
+test "a preset echoes out the stems it turns off, an echo length a repeat, quieter each" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ false, true }) |kl| {
+        const z = try echoEngine(gpa, kl);
+        defer dropEngine(gpa, z);
+        z.e.decks[0].toggleStemPreset(.instrumental);
+        const y = try renderSecs(gpa, z.e, z.p, 5.5);
+        defer gpa.free(y);
+        var want: f32 = z.level;
+        for (0..9) |k| {
+            want *= throw_fb;
+            try std.testing.expectApproxEqRel(want, echoWindow(y, k), 0.08);
+        }
+        try std.testing.expect(echoWindow(y, 9) < z.level * 0.002);
+        try std.testing.expect(echoWindow(y, 10) < z.level * 0.002);
+        // The rest plays on as it was.
+        try std.testing.expectApproxEqRel(z.level, toneLevel(y[2 * 2205 .. 2 * 22050], 200), 0.05);
+        try std.testing.expectEqual(@as(u8, 0), z.e.decks[0].stem_throw.load(.monotonic));
+        try std.testing.expect(z.p.throws.now[0] == null);
+    }
+}
+
+test "the echo off, or a stem turned off alone, cuts" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ false, true }) |kl| for (0..2) |how| {
+        const z = try echoEngine(gpa, kl);
+        defer dropEngine(gpa, z);
+        const k = &z.e.decks[0];
+        if (how == 0) {
+            k.stem_echo.store(false, .monotonic);
+            k.toggleStemPreset(.instrumental);
+        } else k.toggleStem(.vocals);
+        const y = try renderSecs(gpa, z.e, z.p, 1);
+        defer gpa.free(y);
+        try std.testing.expect(echoWindow(y, 0) < z.level * 0.01);
+        try std.testing.expect(z.p.throws.now[0] == null);
+    };
+}
+
+test "stems back while they echo out: the echo fades out under them" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ false, true }) |kl| {
+        const z = try echoEngine(gpa, kl);
+        defer dropEngine(gpa, z);
+        z.e.decks[0].toggleStemPreset(.instrumental);
+        gpa.free(try renderSecs(gpa, z.e, z.p, 0.3));
+        z.e.decks[0].toggleStemPreset(.instrumental);
+        const y = try renderSecs(gpa, z.e, z.p, 1);
+        defer gpa.free(y);
+        // In phase with the vocals (500 periods back): with the echo still
+        // in, 1.6 times as loud.
+        try std.testing.expectApproxEqRel(z.level, toneLevel(y[2 * 4410 .. 2 * 22050], 1000), 0.05);
+        try std.testing.expect(z.p.throws.now[0] == null);
+    }
+}
+
+test "a throw's taps: the stretch before it again, a length on each, fading at the edges" {
+    const t: stretch.Throw = .init(1000, 100, .{ 1, 0, 0, 0 }, 0.5, 0.1, 10);
+    try std.testing.expect(t.tap(1099) == null);
+    try std.testing.expect(t.tap(999) == null);
+    const a = t.tap(1150).?;
+    try std.testing.expectEqual(@as(i64, 100), a.back);
+    try std.testing.expectEqual(@as(f32, 0.5), a.level);
+    try std.testing.expectEqual(@as(f32, 0.25), t.tap(1250).?.level);
+    try std.testing.expectEqual(@as(i64, 200), t.tap(1250).?.back);
+    // 0.5, 0.25, 0.125: the next is under 0.1.
+    try std.testing.expect(t.tap(1350).?.level > 0);
+    try std.testing.expect(t.tap(1450) == null);
+    try std.testing.expectEqual(@as(i64, 1400), t.end());
+    try std.testing.expect(t.tap(1100).?.level < 0.05);
+    try std.testing.expect(t.tap(1199).?.level < 0.05);
+    var s = t;
+    s.stopAt(1150);
+    try std.testing.expect(s.tap(1155).?.level < 0.5);
+    try std.testing.expect(s.tap(1160) == null);
+    try std.testing.expectEqual(@as(i64, 1160), s.end());
 }
 
 /// A at 120 bpm and B at 126, both in bars of four, A playing from 0 and B

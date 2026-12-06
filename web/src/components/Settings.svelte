@@ -140,8 +140,9 @@
     ['plat', 'Platters', 'scratch, nudge'],
     ['play', 'Play · Cue', 'hold Cue, press Play: it plays on'],
     ['tempo', 'Tempo', 'its button: ±8, 16, 50 %'],
-    ['pads', 'Pads', 'hot cues 1–8 · Shift clears'],
-    ['pads', 'STEMS mode', 'vocals, melody, bass, drums · acapella, inst, beat, all'],
+    ['pads', 'HOT CUE', 'cues 1–8 · Shift clears'],
+    ['pads', 'SAVED LOOP', 'the sections 1–8'],
+    ['pads', 'STEMS mode', 'vocals, melody, bass, drums · acapella, inst, beat, all (echo out)'],
     ['browse', 'Browse · Load', 'the library · onto the deck'],
     ['sync', 'Sync', 'to the other deck'],
     ['loop', 'Loop · ½ · ×2', '4 beats, halved, doubled'],
@@ -246,6 +247,17 @@
                 <rect x="10" y="15" width="220" height="9" rx="2" fill={INK[2]} />
                 {#if on}{#each [0, 1, 2, 3, 4, 5] as j}<rect x={30 + j * 31} y="27" width="27" height="9" rx="2" fill={INK[j === 0 || j === 2 ? 5 : 0]} />{/each}<rect x="10" y="27" width="16" height="9" rx="2" fill={INK[6]} /><rect x="214" y="27" width="16" height="9" rx="2" fill={INK[0]} />{/if}
               </svg>{on ? 'Shown' : 'Hidden'}
+            </button>
+          {/each}
+        </div>
+        <h3>Stem presets</h3>
+        <div class="stwo">
+          {#each [true, false] as on}
+            <button class="swave" class:on={S()?.stem_echo === on} onclick={() => send({ type: 'stem_echo', on })}>
+              <svg viewBox="0 0 240 40" aria-hidden="true">
+                <rect x="10" y="8" width="96" height="24" rx="3" fill={INK[1]} />
+                {#if on}{#each [0.6, 0.36, 0.22, 0.13] as v, j}<rect x={112 + j * 30} y={20 - 12 * v} width="24" height={24 * v} rx="2" fill={INK[1]} />{/each}{/if}
+              </svg>{on ? 'Echo out' : 'Cut'}
             </button>
           {/each}
         </div>

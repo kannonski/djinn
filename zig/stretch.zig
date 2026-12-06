@@ -52,7 +52,71 @@ pub const Source = struct {
         const g = m.gains(f);
         var y = s.samples[k] * g[0];
         inline for (m.stems, g[1..]) |x, w| y += @as(f32, @floatFromInt(x[k])) * w;
+        if (m.throw) |th| if (th.tap(f)) |x| {
+            const b = k - 2 * @as(usize, @intCast(x.back));
+            y += s.samples[b] * th.w[0] * x.level;
+            inline for (m.stems, th.w[1..]) |st, w| y += @as(f32, @floatFromInt(st[b])) * w * x.level;
+        };
         return y;
+    }
+};
+
+/// Stems echoing out of the source itself, so that they stretch as it does:
+/// tap n (1 up) plays frames [from, from + len) again n·len frames on, at
+/// `level[n]`, weighed as `w` weighs the source and each stem.
+pub const Throw = struct {
+    from: i64,
+    len: i64,
+    w: [4]f32,
+    /// By tap; 0 for none.
+    level: [taps + 1]f32,
+    /// Frames each repeat fades in and out over.
+    edge: f32,
+    /// Stopped early: the frame it has faded out by, over `edge`.
+    stop: i64 = std.math.maxInt(i64),
+
+    pub const taps = 12;
+    pub const Tap = struct { level: f32, back: i64 };
+
+    pub fn init(from: i64, len: i64, w: [4]f32, fb: f32, floor: f32, edge: f32) Throw {
+        var t: Throw = .{ .from = from, .len = @max(len, 1), .w = w, .level = @splat(0), .edge = @min(edge, @as(f32, @floatFromInt(@max(len, 2))) / 2) };
+        var v: f32 = 1;
+        for (t.level[1..]) |*x| {
+            v *= fb;
+            if (v < floor) break;
+            x.* = v;
+        }
+        return t;
+    }
+
+    /// The tap heard at frame `f`, if one.
+    pub inline fn tap(t: *const Throw, f: i64) ?Tap {
+        const rel = f - t.from;
+        if (rel < t.len) return null;
+        const n = @divFloor(rel, t.len);
+        if (n > taps) return null;
+        const v = t.level[@intCast(n)];
+        if (v == 0) return null;
+        const pos = rel - n * t.len;
+        if (t.from + pos < 0) return null;
+        if (f >= t.stop) return null;
+        const near: f32 = @floatFromInt(@min(pos, t.len - 1 - pos, t.stop - 1 - f));
+        const e = if (near < t.edge) 0.5 - 0.5 * @cos(std.math.pi * (near + 0.5) / t.edge) else 1;
+        return .{ .level = v * e, .back = n * t.len };
+    }
+
+    /// Fades out from frame `f`.
+    pub fn stopAt(t: *Throw, f: i64) void {
+        t.stop = @min(t.stop, f + @as(i64, @intFromFloat(@ceil(t.edge))));
+    }
+
+    /// The frame past its last repeat's end.
+    pub fn end(t: *const Throw) i64 {
+        var n: i64 = 0;
+        for (t.level[1..], 1..) |v, i| if (v > 0) {
+            n = @intCast(i);
+        };
+        return @min(t.from + (n + 1) * t.len, t.stop);
     }
 };
 
@@ -67,6 +131,7 @@ pub const Mix = struct {
     target: [4]f32,
     head: f64,
     log_decay: f64,
+    throw: ?*const Throw = null,
 
     inline fn gains(m: *const Mix, f: i64) [4]f32 {
         const ahead = @as(f64, @floatFromInt(f)) - m.head;
