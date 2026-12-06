@@ -402,9 +402,9 @@ fn addSoxr(b: *std.Build, mod: *std.Build.Module) void {
     const dep = b.dependency("soxr", .{});
     mod.link_libc = true;
     mod.addIncludePath(b.path("zig/soxr"));
-    mod.addIncludePath(dep.path("soxr-0.1.3-Source/src"));
+    mod.addIncludePath(dep.path("src"));
     mod.addCSourceFiles(.{
-        .root = dep.path("soxr-0.1.3-Source/src"),
+        .root = dep.path("src"),
         .files = &.{ "soxr.c", "data-io.c", "dbesi0.c", "filter.c", "fft4g64.c", "cr.c", "cr32.c", "fft4g32.c", "cr64.c" },
         .flags = &.{ "-std=gnu89", "-DSOXR_LIB", "-w" },
     });
