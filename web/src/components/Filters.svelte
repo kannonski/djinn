@@ -3,6 +3,7 @@
   import { type Kind, withWord, wordCount, wordOf } from '../lib/info.svelte';
   import { LIB, libQuery } from '../lib/library.svelte';
   import { pop as popIn } from '../lib/motion';
+  import Icon from './Icon.svelte';
 
   let pop = $state(false);
   let at = $state('');
@@ -46,7 +47,7 @@
 />
 
 <div class="fwrap">
-  <button class="sty" class:on={n > 0} onclick={open}>Filters{#if n}<em>{n}</em>{/if} ▾</button>
+  <button class="sty" class:on={n > 0} onclick={open}>Filters{#if n}<em>{n}</em>{/if}<Icon name="chevron-down" /></button>
   {#if pop}
     <div class="spop fpop" style={at} transition:popIn>
       <div class="fgrid">

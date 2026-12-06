@@ -13,6 +13,7 @@
   import Filters from './Filters.svelte';
   import { openInfo } from '../lib/info.svelte';
   import { dim, fold } from '../lib/motion';
+  import Icon from './Icon.svelte';
 
   let box = $state<HTMLDivElement>();
   let body = $state<HTMLTableSectionElement>();
@@ -209,7 +210,7 @@
       <span class="tgap"></span>
       {#if spark}<svg class="wspark" viewBox="0 0 {SW} {SH}" width={SW} height={SH} aria-hidden="true"><polyline points={spark} /></svg>{/if}
       <button class="wkeep" onclick={keepCrate}>Keep</button>
-      <button class="wx" aria-label="Back to the library" onclick={leavePlan}>×</button>
+      <button class="wx" aria-label="Back to the library" onclick={leavePlan}><Icon name="x" /></button>
     </div>
   {/if}
   <div class="lib-list" bind:this={box} bind:clientHeight={boxH} onscroll={() => (LIB.scrollTop = box!.scrollTop)}>

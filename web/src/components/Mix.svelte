@@ -11,9 +11,8 @@
   import { barBeat, barNow, secOf } from '../lib/track.svelte';
   import { tick } from '../lib/ui.svelte';
   import { clamp, mmss } from '../lib/util';
+  import Icon from './Icon.svelte';
 
-  const LANES = 'M4 7h6l4 10h6M4 17h6l4-10h6';
-  const HAND = 'M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-6-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15';
 
   // Re-read with each state and frame: the plan moves with the decks.
   const P = $derived((void tick.n, S() ? planShown() : null));
@@ -69,13 +68,13 @@
   <div class="pkinds">
     {#each KINDS as k}
       <button class="pbtn pk" class:on={k.id === PL.kind} aria-pressed={k.id === PL.kind} disabled={running} onclick={() => setKind(k.id)}
-        ><svg viewBox="0 0 24 24" aria-hidden="true"><path d={k.icon} /></svg>{k.id}</button
+        ><Icon name={k.id} />{k.id}</button
       >
     {/each}
     {#each TR.list as x (x.id)}
       {@const on = PL.kind === 'custom' && PL.tr === x.id}
       <button class="pbtn pk" class:on aria-pressed={on} disabled={running} onclick={() => setKind('custom', x.id)}
-        ><svg viewBox="0 0 24 24" aria-hidden="true"><path d={LANES} /></svg>{x.name || 'untitled'}</button
+        ><Icon name="lanes" />{x.name || 'untitled'}</button
       >
     {/each}
   </div>
@@ -90,7 +89,7 @@
         <span class="deck-tag">{g.d.toUpperCase()}</span>
         {#each g.ctls as c}
           <div class="pf" class:taken={c.taken}>
-            {#if c.taken}<svg viewBox="0 0 24 24" aria-hidden="true"><path d={HAND} /></svg>{:else}<s></s>{/if}<i><b style:height="{Math.round(c.v * 100)}%"></b></i>{c.name}
+            {#if c.taken}<Icon name="hand" />{:else}<s></s>{/if}<i><b style:height="{Math.round(c.v * 100)}%"></b></i>{c.name}
           </div>
         {/each}
       </div>
@@ -108,11 +107,11 @@
       }}><span class="fill" style:width="{arm.fill * 100}%"></span><b>{arm.big}</b><span>{arm.small}</span></button
     >
     <button class="pbtn pnow" disabled={running || !P?.inOk || P?.peek || !!PL.pend} onclick={() => planSend(null)}
-      ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5l9 7-9 7zM18 5v14" /></svg>now</button
+      ><Icon name="skip-forward" />now</button
     >
     {#if S()?.plan}
       <button class="pbtn px" aria-label="Cancel the plan" onclick={() => send({ type: 'plan_cancel' })}
-        ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button
+        ><Icon name="x" /></button
       >
     {/if}
   </div>

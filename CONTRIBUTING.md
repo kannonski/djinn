@@ -67,6 +67,12 @@ The page talks to the host over one WebSocket (`lib/protocol.ts`, `Command`
 in `zig/server.zig`). For a change you can see, put a screenshot in the pull
 request. A look that DJs would disagree on goes in as a choice in Settings.
 
+Icons are `<Icon name="…" />`, from `lib/icons.ts`: Lucide's, plus a few of
+djinn's own drawn the same way (24 units, a 2-unit round stroke).
+`scripts/lucide-icon.py <name>` prints a Lucide icon's line for it. The logo
+is `web/public/icon.svg`, `favicon.svg` below 32 px, and `zig/app/icon-*.svg`
+for the Mac app (`scripts/app-icon.sh` makes `djinn.icns`).
+
 ## How the code is written
 
 - The words on screen and in code are in [docs/domain.md](docs/domain.md);

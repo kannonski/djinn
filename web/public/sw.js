@@ -1,7 +1,7 @@
 // djinn service worker — network-first app shell.
 // Keeps the UI loading instantly while never serving a stale build when the engine is reachable.
-const CACHE = 'djinn-v5';
-const SHELL = ['/', '/app.js', '/app.css', '/manifest.webmanifest', '/icon.svg'];
+const CACHE = 'djinn-v6';
+const SHELL = ['/', '/app.js', '/app.css', '/manifest.webmanifest', '/icon.svg', '/favicon.svg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

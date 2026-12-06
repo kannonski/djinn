@@ -9,11 +9,11 @@ import { barBeat, barNow, barOf, beatAt, decks, peeks, phraseOf, Track } from '.
 import { redraw } from './ui.svelte';
 import { trOf } from './transitions.svelte';
 
-export const KINDS: { id: PlanKind; icon: string; lens: number[]; len: number }[] = [
-  { id: 'cut', icon: 'M4 12h5M15 12h5M12 4v16', lens: [], len: 0 },
-  { id: 'blend', icon: 'M3 17C9 17 15 7 21 7M3 7C9 7 15 17 21 17', lens: [8, 16, 32], len: 32 },
-  { id: 'echo', icon: 'M5 6v12M10 8v8M15 10v4M20 11v2', lens: [1, 2, 4], len: 2 },
-  { id: 'stems', icon: 'M4 6h16M4 10h11M4 14h14M4 18h8', lens: [8, 16, 32], len: 32 },
+export const KINDS: { id: Exclude<PlanKind, 'custom'>; lens: number[]; len: number }[] = [
+  { id: 'cut', lens: [], len: 0 },
+  { id: 'blend', lens: [8, 16, 32], len: 32 },
+  { id: 'echo', lens: [1, 2, 4], len: 2 },
+  { id: 'stems', lens: [8, 16, 32], len: 32 },
 ];
 type Pend = { id: number; to: DeckId; entry: number; arm: boolean; t: number };
 

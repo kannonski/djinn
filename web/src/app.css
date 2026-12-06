@@ -21,6 +21,7 @@ body {
 
 /* ── over the waves: tonight, the link, the settings ── */
 .vbar { display: flex; align-items: center; gap: .55rem; min-height: 30px; }
+.icon { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; vertical-align: -.125em; }
 .vgear svg, .snav svg, .scard svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .tgap { flex: 1; }
 .tlc { display: inline-flex; align-items: center; gap: .4rem; height: 26px; padding: 0 .65rem; border-radius: 8px; background: var(--well); border: 1px solid var(--line); color: var(--dim); font-size: .74rem; white-space: nowrap; font-variant-numeric: tabular-nums; flex: none; }
@@ -251,7 +252,7 @@ button.ibtn:hover { color: var(--ink); border-color: #ffffff70; }
   appearance: none; cursor: pointer; flex: none; width: 34px; height: 30px; padding: 0; display: grid; place-items: center;
   border-radius: 8px; border: 1px solid var(--line); background: var(--well); color: var(--dim); touch-action: manipulation;
 }
-.dbtn svg { width: 17px; height: 17px; fill: currentColor; }
+.dbtn svg { width: 17px; height: 17px; }
 .dbtn.on { color: var(--acc); border-color: #ffb02080; background: #ffb02014; }
 .dbtn:disabled { opacity: .3; cursor: default; }
 .bars { display: flex; gap: 2px; }
@@ -289,9 +290,9 @@ button.play {
 button.play { background: var(--raised); border: 1px solid var(--line); }
 button.play:active { transform: scale(.93); }
 button.play:disabled { opacity: .4; cursor: default; }
-button.play svg { width: 22px; height: 22px; fill: var(--ink); }
+button.play svg { width: 22px; height: 22px; fill: var(--ink); stroke: var(--ink); }
 button.play.on { background: var(--acc); border-color: var(--acc); }
-button.play.on svg { fill: var(--on-acc); }
+button.play.on svg { fill: var(--on-acc); stroke: var(--on-acc); }
 
 .panel.drag { outline: 1px dashed #ffffff55; outline-offset: -1px; }
 
@@ -503,7 +504,7 @@ button.play.on svg { fill: var(--on-acc); }
 
 /* ── tree: library, history, gigs, crates ───────── */
 .tree { display: flex; gap: 1px; font-size: .8rem; min-width: 0; }
-.tf { color: var(--dim); font-size: .62rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; padding: .75rem .5rem .3rem; cursor: pointer; white-space: nowrap; }
+.tf { color: var(--dim); font-size: .62rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; padding: .75rem .5rem .3rem; cursor: pointer; white-space: nowrap; display: flex; align-items: center; gap: .35rem; }
 .tf:hover { color: var(--ink); }
 .ti { display: flex; align-items: center; gap: .45rem; padding: .34rem .5rem; border-radius: 7px; cursor: pointer; white-space: nowrap; min-height: 1.9rem; }
 .ti .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

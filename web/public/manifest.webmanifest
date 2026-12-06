@@ -1,7 +1,7 @@
 {
   "name": "djinn",
   "short_name": "djinn",
-  "description": "Headless AI DJ — phone-controlled mixing engine",
+  "description": "A DJ app that listens to your music first",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",

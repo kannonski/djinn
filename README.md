@@ -1,3 +1,5 @@
+<img src="web/public/icon.svg" width="96" alt="">
+
 # djinn
 
 A DJ app that listens to your music before you play it. djinn finds each

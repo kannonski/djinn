@@ -7,6 +7,7 @@
   import { S, send } from '../lib/live.svelte';
   import { clamp } from '../lib/util';
   import { fold, pop } from '../lib/motion';
+  import Icon from './Icon.svelte';
 
   const r = $derived(S()?.rack);
   const fx = (d: DeckId, k: FxKind) => S()?.decks[d].fx[k];
@@ -95,7 +96,7 @@
     onpointerup={() => paddleUp(d)}
     onpointercancel={() => paddleUp(d)}
     onclick={(e) => e.detail === 0 && send({ type: 'paddle', deck: d, on: !paddleOn(d) })}
-    ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>{d.toUpperCase()}</button
+    ><Icon name="chevron-up" />{d.toUpperCase()}</button
   >
 {/snippet}
 
@@ -109,7 +110,7 @@
           <button class="rarm" aria-pressed={r.armed[i]} aria-label="Arm {k}" onclick={() => send({ type: 'rack', slot: i, on: !r.armed[i] })}></button>
           <span class="rhead"
             ><b>{i + 1}</b><button class="rkind" aria-haspopup="menu" aria-expanded={menu === i} onclick={(e) => openMenu(e, i)}
-              >{k}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg></button
+              >{k}<Icon name="chevron-down" /></button
             ></span
           >
           <svg
@@ -139,9 +140,9 @@
     </div>
     <div class="rside" class:off={!firstKind}>
       <div class="rstep">
-        <button aria-label="Fewer beats" disabled={!firstKind} onclick={() => send({ type: 'rack', step: -1 })}>◂</button>
+        <button aria-label="Fewer beats" disabled={!firstKind} onclick={() => send({ type: 'rack', step: -1 })}><Icon name="chevron-left" /></button>
         <b>{firstKind ? beatsText(firstKind, firstFx?.beats, firstFx?.amount) || '–' : '–'}</b>
-        <button aria-label="More beats" disabled={!firstKind} onclick={() => send({ type: 'rack', step: 1 })}>▸</button>
+        <button aria-label="More beats" disabled={!firstKind} onclick={() => send({ type: 'rack', step: 1 })}><Icon name="chevron-right" /></button>
       </div>
       <svg
         class="rknob"

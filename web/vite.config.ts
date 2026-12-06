@@ -19,7 +19,7 @@ export default defineConfig({
     proxy: {
       '/ws': { target: djinn.replace(/^http/, 'ws'), ws: true },
       '/api': api, '/track': api, '/stems': api, '/sections': api, '/upload': api,
-      '/sw.js': api, '/icon.svg': api, '/manifest.webmanifest': api,
+      '/sw.js': api, '/icon.svg': api, '/favicon.svg': api, '/manifest.webmanifest': api,
     },
   },
 });

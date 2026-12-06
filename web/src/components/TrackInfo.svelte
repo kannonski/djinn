@@ -8,6 +8,7 @@
   import { DECKS, other } from '../lib/protocol';
   import { S } from '../lib/live.svelte';
   import { dim, drawer } from '../lib/motion';
+  import Icon from './Icon.svelte';
 
   const t = $derived(INFO.t);
   // A track already on a deck goes onto the other one.
@@ -54,7 +55,7 @@
         <b>{t ? t.title || t.name : '…'}</b>
         <span>{t ? [t.artist, t.album, t.year || '', t.kbps === 'lossless' ? 'lossless' : t.kbps ? `${t.kbps} kb/s` : ''].filter(Boolean).join(' · ') : ''}</span>
       </div>
-      <button class="sx" aria-label="Close" onclick={closeInfo}>✕</button>
+      <button class="sx" aria-label="Close" onclick={closeInfo}><Icon name="x" /></button>
     </div>
     {#if t}
       <div class="sbody">

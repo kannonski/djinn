@@ -12,6 +12,7 @@
   import SectionLane from './SectionLane.svelte';
   import SectionMenu from './SectionMenu.svelte';
   import { openInfo } from '../lib/info.svelte';
+  import Icon from './Icon.svelte';
 
   // card: under the waves; lane: in its own wave, beside its pads; strip: one line.
   let { d, look = 'card' }: { d: DeckId; look?: 'card' | 'lane' | 'strip' } = $props();
@@ -123,7 +124,7 @@
 {/snippet}
 {#snippet keylock()}
   <button class="dbtn hv" class:on={k?.keylock} aria-pressed={!!k?.keylock} aria-label="Key lock" title="Key lock" onclick={() => send({ type: 'keylock', deck: d, on: !k?.keylock })}
-    ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" /></svg></button
+    ><Icon name="lock-keyhole" /></button
   >
 {/snippet}
 {#snippet beats()}
@@ -135,7 +136,7 @@
 {/snippet}
 {#snippet eject()}
   <button class="dbtn hv" disabled={!k?.loaded || k.playing} aria-label="Unload" title="Unload" onclick={() => send({ type: 'unload', deck: d })}
-    ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17h14v2H5zm7-12L5.33 15h13.34z" /></svg></button
+    ><Icon name="arrow-up-from-line" /></button
   >
 {/snippet}
 {#snippet whole(times: boolean)}
@@ -154,11 +155,7 @@
 {/snippet}
 {#snippet play()}
   <button class="play" class:on={k?.playing} disabled={!k?.loaded} aria-label={k?.playing ? 'Pause' : 'Play'} onclick={() => send({ type: k?.playing ? 'pause' : 'play', deck: d })}>
-    {#if k?.playing}
-      <svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z" /></svg>
-    {:else}
-      <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" /></svg>
-    {/if}
+    <Icon name={k?.playing ? 'pause' : 'play'} />
   </button>
 {/snippet}
 {#snippet pads()}

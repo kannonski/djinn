@@ -339,7 +339,7 @@ fn addConfig(b: *std.Build, mod: *std.Build.Module, av: bool) void {
 }
 
 /// Served by the host, embedded in its binary: the page as Vite builds it.
-const web_built = [_][]const u8{ "index.html", "app.js", "app.css", "sw.js", "manifest.webmanifest", "icon.svg" };
+const web_built = [_][]const u8{ "index.html", "app.js", "app.css", "sw.js", "manifest.webmanifest", "icon.svg", "favicon.svg" };
 const web_files = web_built;
 
 var web_dist: ?std.Build.LazyPath = null;

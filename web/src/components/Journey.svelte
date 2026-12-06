@@ -8,6 +8,7 @@
   import { DRAG, dragArm } from '../lib/drag';
   import { bpmOff, keyMatch } from '../lib/util';
   import { dim, pop as popIn } from '../lib/motion';
+  import Icon from './Icon.svelte';
 
   const MOOD: Record<string, string> = { happy: 'happy', sad: 'sad', aggressive: 'hard', relaxed: 'chill', party: 'party' };
   const on = (id: number) => DECKS.filter((_, k) => S()?.library?.decks[k] === id);
@@ -86,11 +87,11 @@
     {/each}
     <div class="cg jgost">
       <span class="cl">Style</span>
-      <button class="sty" class:on={!!style} onclick={openPop}>{style || 'any'} ▾</button>
+      <button class="sty" class:on={!!style} onclick={openPop}>{style || 'any'}<Icon name="chevron-down" /></button>
       {#if pop}
         <div class="spop" style={at} transition:popIn>
           <label class="sps">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 10.5m-6 0a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M15 15l5 5" /></svg>
+            <Icon name="search" />
             <input placeholder="style" bind:value={q} use:focus onkeydown={(e) => (e.stopPropagation(), e.key === 'Escape' && (pop = false))} />
           </label>
           {#if !q.trim()}

@@ -14,6 +14,7 @@
   import { trOf } from '../lib/transitions.svelte';
   import { LABEL_INK, peeks } from '../lib/track.svelte';
   import { bare, bpmClass, bpmOff, clamp, keyMatch, shortName } from '../lib/util';
+  import Icon from './Icon.svelte';
 
   let { d, max = 5 }: { d: DeckId; max?: number } = $props();
   const o = $derived(other(d));
@@ -104,7 +105,7 @@
         </div>
         {#if armed}
           <button class="pbtn nxx" aria-label="Cancel the plan" onclick={() => send({ type: 'plan_cancel' })}
-            ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button
+            ><Icon name="x" /></button
           ><span class="nxarm on">ARMED</span>
         {:else}
           {#if PL.pick != null}

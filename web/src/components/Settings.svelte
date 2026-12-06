@@ -7,6 +7,8 @@
   import { qr } from '../lib/qr';
   import { dim, drawer } from '../lib/motion';
   import TransitionEditor from './TransitionEditor.svelte';
+  import type { IconName } from '../lib/icons';
+  import Icon from './Icon.svelte';
 
   type Info = { library: string | null; address: string; name: string; controller: string | null };
   let info = $state<Info | null>(null);
@@ -18,14 +20,14 @@
   /** The folder djinn is starting again on. */
   let switching = $state<string | null>(null);
 
-  const ICON: Record<Sec, string> = {
-    audio: 'M4 9.5h3.5L12 6v12l-4.5-3.5H4z M15.5 9.5a3.5 3.5 0 0 1 0 5 M18 7a7 7 0 0 1 0 10',
-    ctrl: 'M3 6h18v12H3z M8.5 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M15.5 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0',
-    lib: 'M3 6.5h6l2 2h10V19H3z',
-    look: 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z M12 12m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0',
-    fx: 'M12 3v3 M12 18v3 M3 12h3 M18 12h3 M5.6 5.6l2.1 2.1 M16.3 16.3l2.1 2.1 M5.6 18.4l2.1-2.1 M16.3 7.7l2.1-2.1',
-    mix: 'M3 17C9 17 15 7 21 7M3 7C9 7 15 17 21 17',
-    phones: 'M8 3h8v18H8z M11 18h2',
+  const ICON: Record<Sec, IconName> = {
+    audio: 'volume-2',
+    ctrl: 'disc-3',
+    lib: 'library',
+    look: 'eye',
+    fx: 'wand-sparkles',
+    mix: 'arrow-right-left',
+    phones: 'smartphone',
   };
   const NAME: Record<Sec, string> = { audio: 'Audio', ctrl: 'Controller', lib: 'Library', look: 'Display', fx: 'Effects', mix: 'Transitions', phones: 'Phones' };
   const rk = $derived(S()?.rack);
@@ -96,7 +98,6 @@
     { id: 'needle', name: 'Needle', rects: [[10, 15, 220, 10, 2], [108, 15, 24, 10, 1], [129, 6, 4, 28, 5]] },
   ];
   const close = () => (ui.settings = false);
-  const DISK = 'M4 5h16v14H4z M4 14h16 M16 16.5h.01';
   const L = $derived(S()?.library);
   // Sounds like comes with the styles: one run finds both.
   const done = $derived(
@@ -171,10 +172,10 @@
     <div class="shead">
       <nav class="snav">
         {#each shown as s}
-          <button class:on={sec === s} onclick={() => setSec(s)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={ICON[s]} /></svg>{NAME[s]}</button>
+          <button class:on={sec === s} onclick={() => setSec(s)}><Icon name={ICON[s]} />{NAME[s]}</button>
         {/each}
       </nav>
-      <button class="sx" aria-label="Close" onclick={close}>✕</button>
+      <button class="sx" aria-label="Close" onclick={close}><Icon name="x" /></button>
     </div>
 
     {#key sec}<div class="sbody" in:dim>
@@ -185,7 +186,7 @@
           {#each devs?.devices ?? [] as name}
             {@const on = name === (devs?.current || S()?.device)}
             <button class="scard" class:on onclick={() => pick(name)}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d={ICON.audio} /></svg>
+              <Icon name="volume-2" />
               <b>{name}</b>
               {#if on && S()}<span class="sval">{S()!.sample_rate / 1000} kHz</span>{/if}
             </button>
@@ -205,7 +206,7 @@
         </div>
       {:else if sec === 'ctrl' && info?.controller}
         <div class="scard on static">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d={ICON.ctrl} /></svg><b>{info.controller}</b><span class="sdot"></span>
+          <Icon name="disc-3" /><b>{info.controller}</b><span class="sdot"></span>
         </div>
         <svg class="rane" viewBox="0 0 440 230" aria-hidden="true">
           <rect x="1" y="1" width="438" height="228" rx="16" />
@@ -221,7 +222,7 @@
         <div class="scards">
           {#each places as x}
             <button class="scard" class:on={x.on || switching === x.path} class:off={!x.here} disabled={!x.here} onclick={() => !x.on && switchTo({ path: x.path })}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d={x.path.startsWith('/Volumes/') ? DISK : ICON.lib} /></svg>
+              <Icon name={x.path.startsWith('/Volumes/') ? 'hard-drive' : 'folder'} />
               <span class="sname"><b>{x.name}</b><small>{x.where}</small></span>
               <span class="sval">
                 {#if switching === x.path}starting…{:else if !x.here}not connected{:else if x.on && L}{L.total.toLocaleString()} tracks{#if L.missing} · {L.missing} missing{/if}{:else if x.tracks != null}{x.tracks.toLocaleString()} tracks{/if}
@@ -229,7 +230,7 @@
             </button>
           {/each}
           <button class="scard add" onclick={() => switchTo({ choose: true })}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={ICON.lib} /></svg>
+            <Icon name="folder-plus" />
             <span class="sname"><b>{switching === '' ? 'starting…' : 'Other folder…'}</b></span>
           </button>
         </div>

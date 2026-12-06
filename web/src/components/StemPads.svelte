@@ -6,15 +6,17 @@
   import type { DeckId, StemName, StemPreset } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
   import { COL } from '../lib/wave';
+  import type { IconName } from '../lib/icons';
+  import Icon from './Icon.svelte';
 
   let { d }: { d: DeckId } = $props();
   const k = $derived(S()?.decks[d]);
 
-  const STEMS: { s: StemName; name: string; icon: string }[] = [
-    { s: 'vocals', name: 'Vocals', icon: 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3' },
-    { s: 'other', name: 'Melody', icon: 'M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm11-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z' },
-    { s: 'bass', name: 'Bass', icon: 'M2 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0' },
-    { s: 'drums', name: 'Drums', icon: 'M4 9c0 1.7 3.6 3 8 3s8-1.3 8-3-3.6-3-8-3-8 1.3-8 3v7c0 1.7 3.6 3 8 3s8-1.3 8-3V9M15 3l-3 6M9 3l3 6' },
+  const STEMS: { s: StemName; name: string; icon: IconName }[] = [
+    { s: 'vocals', name: 'Vocals', icon: 'mic-vocal' },
+    { s: 'other', name: 'Melody', icon: 'piano' },
+    { s: 'bass', name: 'Bass', icon: 'guitar' },
+    { s: 'drums', name: 'Drums', icon: 'drum' },
   ];
   const PRESETS: { p: StemPreset; name: string; on: StemName[] }[] = [
     { p: 'acapella', name: 'Acapella', on: ['vocals'] },
@@ -51,7 +53,7 @@
       onpointerdown={(e) => press(e, fire)}
       onpointerup={(e) => lift(e, fire)}
       onclick={(e) => key(e, fire)}
-      ><b class="pn">{i + 1}</b><svg viewBox="0 0 24 24" aria-hidden="true"><path d={x.icon} /></svg><i>{x.name}</i></button
+      ><b class="pn">{i + 1}</b><Icon name={x.icon} /><i>{x.name}</i></button
     >
   {/each}
   {#each PRESETS as x, i (x.p)}
