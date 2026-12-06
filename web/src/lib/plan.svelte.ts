@@ -7,6 +7,7 @@ import { DECKS, other } from './protocol';
 import { S, onState, send } from './live.svelte';
 import { barBeat, barNow, barOf, beatAt, decks, peeks, phraseOf, Track } from './track.svelte';
 import { redraw } from './ui.svelte';
+import { trOf } from './transitions.svelte';
 
 export const KINDS: { id: PlanKind; icon: string; lens: number[]; len: number }[] = [
   { id: 'cut', icon: 'M4 12h5M15 12h5M12 4v16', lens: [], len: 0 },
@@ -18,6 +19,8 @@ type Pend = { id: number; to: DeckId; entry: number; arm: boolean; t: number };
 
 export const PL = $state({
   kind: 'blend' as PlanKind,
+  /** Kind custom: which of the transitions from Settings. */
+  tr: null as string | null,
   len: 32,
   /** The outgoing deck's bar it starts on; null: as late as the track lets it play out. */
   at: null as number | null,
@@ -48,6 +51,8 @@ export type Shown = {
   peek: boolean;
   state: 'plan' | 'armed' | 'running';
   kind: PlanKind;
+  /** Kind custom: the transition's id. */
+  tr: string | null;
   len: number;
   at: number;
   entry: number;
@@ -66,7 +71,9 @@ export function cueBar(d: DeckId): number | null {
 export function planShown(): Shown | null {
   const out = PL.out, to = other(out), A = decks[out];
   if (!A?.gridOk) return null;
-  const p = S()?.plan, kind = PL.kind, len = kind === 'cut' ? 0 : PL.len;
+  // A custom one deleted since: a blend.
+  const tr = PL.kind === 'custom' ? PL.tr : null, gone = tr != null && !trOf(tr) && S()?.plan?.transition !== tr;
+  const p = S()?.plan, kind = gone ? 'blend' : PL.kind, len = kind === 'cut' ? 0 : PL.len;
   let at: number;
   // The engine's start once running, or when it picked the next bar.
   if (p?.at != null && (p.state === 'running' || PL.follow)) at = Math.round(barOf(A, p.at));
@@ -80,7 +87,7 @@ export function planShown(): Shown | null {
   const B = PL.pick != null ? (peeks.get(PL.pick)?.track ?? null) : decks[to];
   // Running, B plays from where the engine started it.
   const entry = PL.pick != null ? PL.entry : p?.state === 'running' && B?.gridOk ? Math.round(barOf(B, p.entry)) : (cueBar(to) ?? 1);
-  return { out, to, A, B, peek: PL.pick != null, state: p ? p.state : 'plan', kind, len, at, entry, inOk: !!B?.gridOk };
+  return { out, to, A, B, peek: PL.pick != null, state: p ? p.state : 'plan', kind, tr: kind === 'custom' ? tr : null, len, at, entry, inOk: !!B?.gridOk };
 }
 
 /** Worth showing: a deck to mix into, a pick to bring in, or the engine's plan. */
@@ -92,15 +99,7 @@ export function planUseful(): boolean {
 /** The first bar of deck `d` a plan can still start on. */
 const nearest = (d: DeckId) => Math.floor(barNow(d)) + 2;
 
-/** A's sections still ahead that the transition fits in before A ends. */
-export function aSections(P: Shown): { bar: number; name: string }[] {
-  const A = P.A, end = Math.floor(A.barsIn) + 1, near = nearest(P.out);
-  // A cut or an echo stops A where it starts.
-  const need = P.kind === 'blend' || P.kind === 'stems' ? P.len : 0;
-  return (A.pads ?? []).filter((s) => s.bar >= near && s.bar + need <= end);
-}
-
-const planKey = (kind: string, to: DeckId, entry: number, beats: number) => `${kind}|${to}|${Math.round(entry * 4)}|${Math.round(beats)}`;
+const planKey = (kind: string, tr: string | null, to: DeckId, entry: number, beats: number) => `${kind}|${tr ?? ''}|${to}|${Math.round(entry * 4)}|${Math.round(beats)}`;
 
 /** The plan to the engine, starting on A's bar `at` (null: the next bar),
  * B coming in on bar `entry` (else as shown). */
@@ -108,8 +107,8 @@ export function planSend(at: number | null, entryBar?: number) {
   const P = planShown(), B = P && decks[P.to];
   if (!P?.inOk || !B?.gridOk) return;
   const beats = P.kind === 'cut' ? 0 : P.len * 4, entry = barBeat(B, entryBar ?? P.entry);
-  send({ type: 'plan', kind: P.kind, deck: P.to, at: at === null ? undefined : barBeat(P.A, at), entry, beats });
-  sent = planKey(P.kind, P.to, entry, beats);
+  send({ type: 'plan', kind: P.kind, deck: P.to, at: at === null ? undefined : barBeat(P.A, at), entry, beats, transition: P.tr ?? undefined });
+  sent = planKey(P.kind, P.tr, P.to, entry, beats);
   sentAt = performance.now();
   PL.follow = at === null;
   if (at !== null) PL.at = at;
@@ -126,11 +125,12 @@ onState((s) => {
   const p = s.plan;
   if (p) {
     const to = p.to, out = other(to), A = decks[out], B = decks[to];
-    const key = planKey(p.kind, to, p.entry, p.beats);
+    const key = planKey(p.kind, p.transition, to, p.entry, p.beats);
     if (!PL.pend) PL.pick = null;
     if (key !== sent && performance.now() - sentAt > 400 && A?.gridOk && B?.gridOk) {
       PL.out = out;
       PL.kind = p.kind;
+      PL.tr = p.transition;
       PL.len = p.kind === 'cut' ? 0 : p.beats / 4;
       PL.entry = Math.round(barOf(B, p.entry));
       PL.follow = p.at == null;
@@ -163,10 +163,12 @@ onState((s) => {
   } else if (t !== PL.inTrack) Object.assign(PL, { inTrack: t, entry: 1, pick: null, chosen: false });
 });
 
-export function setKind(id: PlanKind) {
-  if (id === PL.kind) return;
+/** A kind built in, or `tr`, one from Settings. */
+export function setKind(id: PlanKind, tr: string | null = null) {
+  if (id === PL.kind && tr === (id === 'custom' ? PL.tr : null)) return;
   PL.kind = id;
-  PL.len = KINDS.find((k) => k.id === id)!.len;
+  PL.tr = tr;
+  PL.len = id === 'custom' ? (trOf(tr)?.bars ?? 16) : KINDS.find((k) => k.id === id)!.len;
   planChanged();
 }
 export function setLen(v: number) {

@@ -3,7 +3,7 @@ import { moving, onState } from './live.svelte';
 import { store, stored } from './util';
 import type { Mode } from './wave';
 
-export const SECS = ['audio', 'ctrl', 'lib', 'look', 'fx', 'phones'] as const;
+export const SECS = ['audio', 'ctrl', 'lib', 'look', 'fx', 'mix', 'phones'] as const;
 export type Sec = (typeof SECS)[number];
 /** How Live shows the picks above the library. */
 export type PicksLook = 'rows' | 'chips' | 'sections';

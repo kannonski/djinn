@@ -71,7 +71,7 @@ export interface DeckState {
   jump_to: number | null;
 }
 
-export type PlanKind = 'cut' | 'blend' | 'echo' | 'stems';
+export type PlanKind = 'cut' | 'blend' | 'echo' | 'stems' | 'custom';
 
 export interface PlanState {
   state: 'armed' | 'running';
@@ -87,6 +87,8 @@ export interface PlanState {
   taken: Record<DeckId, string[]>;
   /** dB the incoming deck is matched by: its trim, lows, mids, highs. */
   match: [number, number, number, number] | null;
+  /** Kind custom: the id of the transition from Settings. */
+  transition: string | null;
 }
 
 export type Pass = 'analysis' | 'styles' | 'beats' | 'sections';
@@ -125,6 +127,8 @@ export interface State {
   stem_echo: boolean;
   /** Armed mixes match the incoming track's loudness and tone. */
   level_match: boolean;
+  /** Changes when the transitions kept do: ask /api/transitions again. */
+  transitions: number;
   rack: RackState;
   levels: { a: number; b: number; master: number };
   decks: Record<DeckId, DeckState>;
@@ -157,7 +161,7 @@ export type Command =
   | { type: 'bpm_range'; range: [number, number] }
   | { type: 'unload'; deck: DeckId }
   | { type: 'analysis'; pass: Pass; on: boolean }
-  | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number }
+  | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number; transition?: string }
   | { type: 'plan_cancel' };
 
 /** Base64 of one byte a point, `rate` points a second. */

@@ -11,6 +11,7 @@
   import { loadTrack } from '../lib/library.svelte';
   import { likes, nextGo, nextOf, choose, rowsShown } from '../lib/next.svelte';
   import { PL, planShown } from '../lib/plan.svelte';
+  import { trOf } from '../lib/transitions.svelte';
   import { LABEL_INK, peeks } from '../lib/track.svelte';
   import { bare, bpmClass, bpmOff, clamp, keyMatch, shortName } from '../lib/util';
 
@@ -43,7 +44,7 @@
     const name = PL.pick != null ? (list.find((c) => c.id === PL.pick)?.name ?? peeks.get(PL.pick)?.track.name ?? '…') : s.decks[o].loaded ? bare(s.decks[o].name) : '';
     if (!name) return null;
     const sec = P.inOk ? P.B?.pads?.find((x) => x.bar === P.entry) : null;
-    return { name, sec, how: P.kind === 'cut' ? 'cut' : `${P.kind} ${P.len}` };
+    return { name, sec, how: P.kind === 'cut' ? 'cut' : `${P.kind === 'custom' ? (trOf(P.tr)?.name ?? 'custom') : P.kind} ${P.len}` };
   });
 
   // Compact: the tracks that sound like it, or the journey's next ones.

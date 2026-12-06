@@ -582,6 +582,7 @@ pub const Engine = struct {
     /// The plan last sent, under `lock`; what became of it is published
     /// below.
     plan_sent: ?plan.Plan = null,
+    shape_i: u2 = 0,
     /// Published by audio: the plan's state, how far into it the outgoing
     /// deck is (beats; < 0 while armed), and the controls taken back from
     /// it (bit 16 × deck + control).
@@ -598,6 +599,11 @@ pub const Engine = struct {
     /// The running plan's match, dB: the incoming trim, then its lows, mids
     /// and highs; NaN without one.
     plan_match: [4]F32 = @splat(.init(std.math.nan(f32))),
+    // Large: last, out of the way of the rest.
+    /// Where the plans sent hold their custom shapes, in turn, under `lock`;
+    /// and the one running, the audio thread's.
+    shapes: [4]plan.Shape = undefined,
+    shape_run: plan.Shape = .{},
 
     pub fn init(gpa: Allocator, io: std.Io) Engine {
         return .{ .gpa = gpa, .io = io };
@@ -691,8 +697,14 @@ pub const Engine = struct {
     pub fn startPlan(e: *Engine, p: plan.Plan) void {
         e.lock.lockUncancelable(e.io);
         defer e.lock.unlock(e.io);
-        e.plan_sent = p;
-        e.sendLocked(.{ .plan = p });
+        var q = p;
+        if (p.kind == .custom) {
+            e.shape_i +%= 1;
+            e.shapes[e.shape_i] = p.shape.*;
+            q.shape = &e.shapes[e.shape_i];
+        }
+        e.plan_sent = q;
+        e.sendLocked(.{ .plan = q });
     }
 
     /// Drops the plan armed, or stops the one running: every control stays
@@ -1080,7 +1092,10 @@ pub const Proc = struct {
                 p.realign = true;
             },
             .plan => |x| if (p.plan_run == null or p.plan_run.?.start == null) {
+                // Its own copy, which the next plans sent leave alone.
+                e.shape_run = x.shape.*;
                 p.plan_run = .{ .p = x, .at = x.at };
+                p.plan_run.?.p.shape = &e.shape_run;
                 e.plan_at.store(if (x.at) |a| @floatCast(a) else std.math.nan(f32), .monotonic);
                 e.plan_kind.store(x.kind, .monotonic);
                 e.plan_taken.store(0, .monotonic);
@@ -1114,7 +1129,7 @@ pub const Proc = struct {
             if (l.mask >> @intCast(i) & 1 == 0) continue;
             const c: plan.Control = @enumFromInt(i);
             // Moved by the DJ since: theirs.
-            if (control(&e.decks[d], c) == l.wrote[i]) setControl(&e.decks[d], par, d, c, l.back[i]);
+            if (control(&e.decks[d], c, l.fx) == l.wrote[i]) setControl(&e.decks[d], par, d, c, l.back[i], l.fx);
         }
         l.mask = 0;
     }
@@ -1163,7 +1178,7 @@ pub const Proc = struct {
                 const ig = it.beatGrid();
                 const entry = std.math.clamp(ig.frameAt(r.p.entry), 0, @as(f64, @floatFromInt(it.frames)));
                 // Stems not split where both decks play: a blend instead.
-                if (r.p.kind == .stems and !(stemsIn(ot, p.place(out), og.frameAt(at + r.p.len())) and stemsIn(it, entry, ig.frameAt(r.p.entry + r.p.len())))) r.p.kind = .blend;
+                if ((r.p.kind == .stems or r.p.kind == .custom and r.p.shape.stems) and !(stemsIn(ot, p.place(out), og.frameAt(at + r.p.len())) and stemsIn(it, entry, ig.frameAt(r.p.entry + r.p.len())))) r.p.kind = .blend;
                 e.plan_kind.store(r.p.kind, .monotonic);
                 r.match = if (e.level_match.load(.monotonic) and !e.split.load(.monotonic)) matchOf(ot, it, e.decks[out].trim.load(.monotonic)) else null;
                 for (&e.plan_match, 0..) |*v, i| v.store(if (r.match) |x| toDb(if (i == 0) x.trim else x.eq[i - 1]) else std.math.nan(f32), .monotonic);
@@ -2136,46 +2151,50 @@ const PlanRun = struct {
     /// DJ moved since the plan had or set them are theirs from then on.
     fn move(r: *PlanRun, e: *Engine, par: *Params, d: u1, b: f64, left: *const Left) void {
         const k = &e.decks[d];
+        const in = d == r.p.to;
+        const fk = r.p.effect(in);
         if (!r.seen[d]) {
             for (&r.had[d], &r.back[d], 0..) |*v, *w, c| {
-                v.* = control(k, @enumFromInt(c));
-                w.* = if (left.mask >> @intCast(c) & 1 != 0 and v.* == left.wrote[c]) left.back[c] else v.*;
+                const ctl: plan.Control = @enumFromInt(c);
+                v.* = control(k, ctl, fk);
+                const same = (ctl != .fx and ctl != .fx_amount) or left.fx == fk;
+                w.* = if (left.mask >> @intCast(c) & 1 != 0 and v.* == left.wrote[c] and same) left.back[c] else v.*;
             }
             r.seen[d] = true;
         }
-        const in = d == r.p.to;
         for (0..plan.controls) |i| {
             const c: plan.Control = @enumFromInt(i);
             const bit = @as(u16, 1) << @intCast(i);
             if (r.taken[d] & bit != 0) continue;
             const x = plan.level(r.p, in, c, b) orelse continue;
             if (c == .trim and r.match == null) continue;
-            const now = control(k, c);
+            const now = control(k, c, fk);
             if (now != if (r.set[d] & bit != 0) r.wrote[d][i] else r.had[d][i]) {
                 r.taken[d] |= bit;
                 continue;
             }
             const v = r.full(d, c) * x * r.tone(in, c, b);
-            setControl(k, par, d, c, v);
-            r.wrote[d][i] = control(k, c);
+            setControl(k, par, d, c, v, fk);
+            r.wrote[d][i] = control(k, c, fk);
             r.set[d] |= bit;
         }
     }
 
     /// Deck `d`'s controls the plan set and the DJ left back as they were.
     fn restore(r: *PlanRun, e: *Engine, par: *Params, d: u1) void {
+        const fk = r.p.effect(d == r.p.to);
         for (0..plan.controls) |i| {
             const bit = @as(u16, 1) << @intCast(i);
             if (r.set[d] & bit == 0 or r.taken[d] & bit != 0) continue;
-            if (control(&e.decks[d], @enumFromInt(i)) != r.wrote[d][i]) continue;
-            setControl(&e.decks[d], par, d, @enumFromInt(i), r.back[d][i]);
+            if (control(&e.decks[d], @enumFromInt(i), fk) != r.wrote[d][i]) continue;
+            setControl(&e.decks[d], par, d, @enumFromInt(i), r.back[d][i], fk);
         }
     }
 
     /// The incoming deck at the outgoing one's level, flat, all stems.
     fn full(r: *const PlanRun, d: u1, c: plan.Control) f32 {
         return switch (c) {
-            .echo, .echo_amount => 1,
+            .fx, .fx_amount => 1,
             .gain => r.had[1 - r.p.to][@intFromEnum(c)],
             .trim => if (d == r.p.to) r.match.?.trim else r.had[d][@intFromEnum(c)],
             else => if (d == r.p.to) 1 else r.had[d][@intFromEnum(c)],
@@ -2199,11 +2218,13 @@ const PlanRun = struct {
     /// Stopped midway: deck `d`'s controls it set and left short of where
     /// it ends them, as `l` to put back later.
     fn leave(r: *const PlanRun, e: *Engine, d: u1, l: *Left) void {
+        const fk = r.p.effect(d == r.p.to);
+        if (fk != null) l.fx = fk;
         for (0..plan.controls) |i| {
             const bit = @as(u16, 1) << @intCast(i);
             if (r.set[d] & bit == 0) continue;
             l.mask &= ~bit;
-            if (r.taken[d] & bit != 0 or control(&e.decks[d], @enumFromInt(i)) != r.wrote[d][i]) continue;
+            if (r.taken[d] & bit != 0 or control(&e.decks[d], @enumFromInt(i), fk) != r.wrote[d][i]) continue;
             const c: plan.Control = @enumFromInt(i);
             const end = if (d == r.p.to) r.full(d, c) * (plan.level(r.p, true, c, r.p.len()) orelse 1) else r.back[d][i];
             if (r.wrote[d][i] == end) continue;
@@ -2244,12 +2265,15 @@ const Left = struct {
     mask: u16 = 0,
     back: [plan.controls]f32 = undefined,
     wrote: [plan.controls]f32 = undefined,
+    /// The effect `fx` and `fx_amount` are of.
+    fx: ?effects.Kind = null,
 };
 
 const echo_fx = @intFromEnum(effects.Kind.echo);
 const pitch_fx = @intFromEnum(effects.Kind.pitch);
 
-fn control(k: *const Deck, c: plan.Control) f32 {
+/// `fk`: the plan's effect on that deck.
+fn control(k: *const Deck, c: plan.Control, fk: ?effects.Kind) f32 {
     return switch (c) {
         .gain => k.gain.load(.monotonic),
         .trim => k.trim.load(.monotonic),
@@ -2257,13 +2281,14 @@ fn control(k: *const Deck, c: plan.Control) f32 {
         .mid => k.eq[eq_mid].load(.monotonic),
         .high => k.eq[eq_high].load(.monotonic),
         .drums, .bass, .vocals, .other => k.stems[stemOf(c)].load(.monotonic),
-        .echo => @floatFromInt(@intFromBool(k.fx[echo_fx].on.load(.monotonic))),
-        .echo_amount => k.fx[echo_fx].amount.load(.monotonic),
+        .fx => if (fk) |x| @floatFromInt(@intFromBool(k.fx[@intFromEnum(x)].on.load(.monotonic))) else 0,
+        .fx_amount => if (fk) |x| k.fx[@intFromEnum(x)].amount.load(.monotonic) else 0,
     };
 }
 
 /// Sets `par` too, when the render already read the controls.
-fn setControl(k: *Deck, par: ?*Params, d: u1, c: plan.Control, v: f32) void {
+fn setControl(k: *Deck, par: ?*Params, d: u1, c: plan.Control, v: f32, fk: ?effects.Kind) void {
+    const f: usize = if (fk) |x| @intFromEnum(x) else if (c == .fx or c == .fx_amount) return else 0;
     switch (c) {
         .gain => k.gain.store(v, .monotonic),
         .trim => k.trim.store(v, .monotonic),
@@ -2271,8 +2296,8 @@ fn setControl(k: *Deck, par: ?*Params, d: u1, c: plan.Control, v: f32) void {
         .mid => k.eq[eq_mid].store(v, .monotonic),
         .high => k.eq[eq_high].store(v, .monotonic),
         .drums, .bass, .vocals, .other => k.stems[stemOf(c)].store(v, .monotonic),
-        .echo => k.fx[echo_fx].on.store(v >= 0.5, .monotonic),
-        .echo_amount => k.fx[echo_fx].amount.store(v, .monotonic),
+        .fx => k.fx[f].on.store(v >= 0.5, .monotonic),
+        .fx_amount => k.fx[f].amount.store(v, .monotonic),
     }
     const q = par orelse return;
     switch (c) {
@@ -2286,8 +2311,8 @@ fn setControl(k: *Deck, par: ?*Params, d: u1, c: plan.Control, v: f32) void {
             x[stemOf(c)] = v;
             q.stems[d] = x;
         },
-        .echo => q.fx[d][echo_fx].on = v >= 0.5,
-        .echo_amount => q.fx[d][echo_fx].amount = v,
+        .fx => q.fx[d][f].on = v >= 0.5,
+        .fx_amount => q.fx[d][f].amount = v,
     }
 }
 
@@ -3941,6 +3966,43 @@ test "an echo plan rings A's echo out over B, then puts A's echo back" {
     try std.testing.expect(!proc.playing[0]);
     try std.testing.expectEqual(@as(f32, 0.8), e.decks[0].gain.load(.monotonic));
     try std.testing.expectEqual(effects.defaults[echo_fx].amount, e.decks[0].fx[echo_fx].amount.load(.monotonic));
+}
+
+test "a custom plan moves each deck as its shape says, plays its effect, then puts it all back" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    e.level_match.store(false, .monotonic);
+    var sh: plan.Shape = .{};
+    const g = @intFromEnum(plan.Lane.gain);
+    sh.ramps[1][g] = .{ .s = 0, .e = 0, .from = 1, .to = 1 };
+    sh.ramps[0][g] = .{ .s = 0.5, .e = 1, .from = 1, .to = 0 };
+    sh.ramps[0][@intFromEnum(plan.Lane.high)] = .{ .s = 0, .e = 0.5, .from = 1, .to = 0.25 };
+    sh.effects[0] = .{ .kind = .reverb, .s = 0.5, .e = 0.75, .amount = 0.3 };
+    const rv = @intFromEnum(effects.Kind.reverb);
+    e.startPlan(.{ .kind = .custom, .to = 1, .at = 8, .entry = 0, .beats = 16, .shape = &sh });
+    renderTo(&e, proc, 0, 12);
+    try std.testing.expectEqual(@as(f32, 0.8), e.decks[1].gain.load(.monotonic));
+    try std.testing.expect(!e.decks[0].fx[rv].on.load(.monotonic));
+    renderTo(&e, proc, 0, 17);
+    // Both gains up: the highs dip to hold the level.
+    const go = e.decks[0].gain.load(.monotonic) / 0.8;
+    try std.testing.expectApproxEqAbs(0.25 / @sqrt(1 + go * go), e.decks[0].eq[eq_high].load(.monotonic), 1e-4);
+    try std.testing.expect(e.decks[0].fx[rv].on.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 0.3), e.decks[0].fx[rv].amount.load(.monotonic));
+    try std.testing.expect(!e.decks[0].fx[echo_fx].on.load(.monotonic));
+    renderTo(&e, proc, 0, 21);
+    try std.testing.expect(!e.decks[0].fx[rv].on.load(.monotonic));
+    renderTo(&e, proc, 0, 30);
+    var y: [512]f32 = undefined;
+    proc.render(&e, &y, 2);
+    try std.testing.expect(!proc.playing[0]);
+    try std.testing.expectEqual(@as(f32, 0.8), e.decks[0].gain.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 1), e.decks[0].eq[eq_high].load(.monotonic));
+    try std.testing.expectEqual(effects.defaults[rv].amount, e.decks[0].fx[rv].amount.load(.monotonic));
 }
 
 test "a stem swap without stems blends" {

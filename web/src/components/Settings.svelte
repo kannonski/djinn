@@ -6,6 +6,7 @@
   import { COL } from '../lib/wave';
   import { qr } from '../lib/qr';
   import { dim, drawer } from '../lib/motion';
+  import TransitionEditor from './TransitionEditor.svelte';
 
   type Info = { library: string | null; address: string; name: string; controller: string | null };
   let info = $state<Info | null>(null);
@@ -23,9 +24,10 @@
     lib: 'M3 6.5h6l2 2h10V19H3z',
     look: 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z M12 12m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0',
     fx: 'M12 3v3 M12 18v3 M3 12h3 M18 12h3 M5.6 5.6l2.1 2.1 M16.3 16.3l2.1 2.1 M5.6 18.4l2.1-2.1 M16.3 7.7l2.1-2.1',
+    mix: 'M3 17C9 17 15 7 21 7M3 7C9 7 15 17 21 17',
     phones: 'M8 3h8v18H8z M11 18h2',
   };
-  const NAME: Record<Sec, string> = { audio: 'Audio', ctrl: 'Controller', lib: 'Library', look: 'Display', fx: 'Effects', phones: 'Phones' };
+  const NAME: Record<Sec, string> = { audio: 'Audio', ctrl: 'Controller', lib: 'Library', look: 'Display', fx: 'Effects', mix: 'Transitions', phones: 'Phones' };
   const rk = $derived(S()?.rack);
   const favs = $derived(rk ? FX_KINDS.filter((k) => isFav(rk, k)).length : 0);
   const shown = $derived(SECS.filter((s) => s !== 'ctrl' || info?.controller));
@@ -294,6 +296,8 @@
             {/each}
           </div>
         {/if}
+      {:else if sec === 'mix'}
+        <TransitionEditor />
       {:else if sec === 'look'}
         <h3>Layout</h3>
         <div class="sthree">

@@ -121,6 +121,8 @@ pub const Server = struct {
     /// changed, for the page to ask again. Under `engine.lock`.
     secs: [2]Secs = @splat(.{}),
     secs_gen: [2]u32 = .{ 0, 0 },
+    /// Changes when the transitions kept do: the page asks for them again.
+    tr_gen: std.atomic.Value(u32) = .init(0),
     /// djinn-sections is running.
     finding: std.atomic.Value(bool) = .init(false),
     /// The library folders known (places.zig), and the one opened even if
@@ -276,6 +278,8 @@ pub const Server = struct {
         if (get and eql(path, "/api/places")) return s.placesGet(req);
         if (post and eql(path, "/api/places")) return s.placesPick(req);
         if (get and eql(path, "/api/lists")) return s.listsGet(req);
+        if (get and eql(path, "/api/transitions")) return s.transitionsGet(req);
+        if (post and eql(path, "/api/transitions")) return s.transitionsPut(req);
         if (post and eql(path, "/api/lists")) return s.listsChange(req);
         if (get and std.mem.startsWith(u8, path, "/track/")) return s.track(req, deckOf(path["/track/".len..]) orelse return badDeck(req));
         if (get and std.mem.startsWith(u8, path, "/stems/")) return s.stemWave(req, deckOf(path["/stems/".len..]) orelse return badDeck(req));
@@ -429,6 +433,8 @@ pub const Server = struct {
         track: ?u32 = null,
         /// `bpm_range`: the tempos the library shows, whole bpm.
         range: ?[2]u32 = null,
+        /// `plan` of kind custom: the id of one of the transitions kept.
+        transition: ?[]const u8 = null,
     };
 
     const Mine = struct { start: f32, label: []const u8 = "" };
@@ -515,16 +521,53 @@ pub const Server = struct {
             // beats: how long both play
             .plan => {
                 const kind = c.kind orelse return error.MissingKind;
+                const shape: djinn.plan.Shape = if (kind == .custom) try s.transition(c.transition orelse return error.MissingValue) else .{};
                 e.startPlan(.{
                     .kind = kind,
                     .to = d,
                     .at = c.at,
                     .entry = c.entry orelse return error.MissingValue,
                     .beats = c.beats orelse if (kind == .cut) 0 else return error.MissingValue,
+                    .shape = &shape,
                 });
             },
             .xfade, .master, .quantize, .stem_echo, .level_match, .plan_cancel, .analysis, .bpm_range, .rack => unreachable,
         }
+    }
+
+    /// Kept transition `id`'s shape.
+    fn transition(s: *Server, id: []const u8) !djinn.plan.Shape {
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const d = s.config_dir orelse return error.NoTransitions;
+        const json = try djinn.transitions.load(arena.allocator(), s.io, d);
+        return try djinn.transitions.find(arena.allocator(), json, id) orelse error.NoSuchTransition;
+    }
+
+    fn transitionsGet(s: *Server, req: *Request) !void {
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const d = s.config_dir orelse return respondJson(req, "[]");
+        return respondJson(req, try djinn.transitions.load(arena.allocator(), s.io, d));
+    }
+
+    /// The page's whole list of transitions, kept for the next launch.
+    fn transitionsPut(s: *Server, req: *Request) !void {
+        const d = s.config_dir orelse return text(req, .not_found, "no config folder");
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var buf: [1024]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        const body = try a.alloc(u8, djinn.transitions.max_bytes);
+        var w: Io.Writer = .fixed(body);
+        _ = r.streamRemaining(&w) catch return text(req, .payload_too_large, "body too large");
+        djinn.transitions.save(a, s.io, d, w.buffered()) catch |err| {
+            log.warn("transitions not kept: {t}", .{err});
+            return text(req, .bad_request, "bad transitions");
+        };
+        _ = s.tr_gen.fetchAdd(1, .monotonic);
+        return respondJson(req, "{}");
     }
 
     fn slot(value: ?f32) !u3 {
@@ -1063,6 +1106,7 @@ pub const Server = struct {
             .quantize = e.quantize.load(.monotonic),
             .stem_echo = e.decks[0].stem_echo.load(.monotonic),
             .level_match = e.level_match.load(.monotonic),
+            .transitions = s.tr_gen.load(.monotonic),
             .rack = s.rack.view(s.io),
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
             .decks = .{ .a = decks[0], .b = decks[1] },
@@ -1101,6 +1145,8 @@ pub const Server = struct {
         taken: struct { a: []const []const u8, b: []const []const u8 },
         /// dB: the incoming deck's trim, then its lows, mids and highs.
         match: ?[4]f32,
+        /// Kind custom: which of the transitions kept.
+        transition: ?[]const u8,
     };
 
     /// Under `e.lock`.
@@ -1134,6 +1180,8 @@ pub const Server = struct {
                 for (&m, &e.plan_match) |*x, *v| x.* = v.load(.monotonic);
                 break :blk if (std.math.isNan(m[0])) null else m;
             },
+            // In the engine's copy: held under the lock while written out.
+            .transition = if (e.plan_kind.load(.monotonic) == .custom) std.mem.sliceTo(&e.plan_sent.?.shape.id, 0) else null,
         };
     }
 

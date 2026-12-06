@@ -17,6 +17,7 @@ pub const stretch = @import("stretch.zig");
 pub const sync = @import("sync.zig");
 pub const ring = @import("ring.zig");
 pub const track = @import("track.zig");
+pub const transitions = @import("transitions.zig");
 pub const wav = @import("wav.zig");
 pub const xxh3 = @import("xxh3.zig");
 
