@@ -51,7 +51,8 @@
       if (running) {
         const len = P.kind === 'cut' ? 1 : P.len, b = S()!.plan!.beat / 4;
         big = `bar ${clamp(Math.floor(b) + 1, 1, len)} / ${len}`;
-        small = '';
+        const m = S()!.plan!.match, db = (x: number) => (x > 0 ? '+' : x < 0 ? '−' : '±') + Math.abs(x).toFixed(1);
+        small = m ? `${to.toUpperCase()} ${db(m[0])} dB · L${db(m[1])} M${db(m[2])} H${db(m[3])}` : '';
         fill = clamp(b / len, 0, 1);
       }
     }

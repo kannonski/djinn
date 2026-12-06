@@ -92,6 +92,16 @@ pub const Energy = struct {
     high: f32 = 0,
 };
 
+/// How loud a track is, and how the power of its loud parts splits into
+/// the EQ's three bands: what matching one track to another needs.
+pub const Level = struct {
+    /// Gated loudness (ITU-R BS.1770) of the mono mix, LUFS.
+    lufs: f32,
+    /// Power below 200 Hz, to 2 kHz and above, over the same blocks, in dB
+    /// against `lufs`.
+    tone: [3]f32,
+};
+
 pub const Analysis = struct {
     sample_rate: u32,
     duration_secs: f32,
@@ -112,6 +122,7 @@ pub const Analysis = struct {
     waveform: []WavePoint,
     bands: BandWave = .{},
     energy: Energy = .{},
+    level: ?Level = null,
 
     pub fn deinit(a: *Analysis, gpa: Allocator) void {
         gpa.free(a.beats);
@@ -414,9 +425,12 @@ pub fn analyzeMono(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32, 
     var key_task = if (opts.key == null) io.async(estimateKey, .{ gpa, io, mono, sample_rate }) else null;
     defer if (key_task) |*f| if (f.cancel(io)) |_| {} else |_| {};
 
-    var shape_task = io.async(shape, .{ gpa, mono, opts.waveform_buckets });
+    var shape_task = io.async(shape, .{ gpa, mono, opts.waveform_buckets, sr });
     var shaped = false;
-    defer if (!shaped) if (shape_task.cancel(io)) |x| gpa.free(x.waveform) else |_| {};
+    defer if (!shaped) if (shape_task.cancel(io)) |x| {
+        gpa.free(x.waveform);
+        gpa.free(x.segments);
+    } else |_| {};
 
     const on = try onsetEnvelope(gpa, io, mono, sr);
     defer gpa.free(on.env);
@@ -433,6 +447,7 @@ pub fn analyzeMono(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32, 
     const loud = sh.loud;
     const waveform = sh.waveform;
     errdefer gpa.free(waveform);
+    defer gpa.free(sh.segments);
 
     return .{
         .bands = bands,
@@ -447,6 +462,7 @@ pub fn analyzeMono(gpa: Allocator, io: Io, mono: []const f32, sample_rate: u32, 
         .loudness_dbfs = loud[0],
         .peak_dbfs = loud[1],
         .waveform = waveform,
+        .level = levelOf(sh.segments, on.tri, sr),
     };
 }
 
@@ -951,8 +967,118 @@ fn estimateKey(gpa: Allocator, io: Io, mono: []const f32, sr: u32) !KeyResult {
     };
 }
 
-fn shape(gpa: Allocator, mono: []const f32, buckets: usize) !struct { loud: [2]f32, waveform: []WavePoint } {
-    return .{ .loud = loudness(mono), .waveform = try waveformPeaks(gpa, mono, buckets) };
+fn shape(gpa: Allocator, mono: []const f32, buckets: usize, sr: f32) !struct { loud: [2]f32, waveform: []WavePoint, segments: []f32 } {
+    const waveform = try waveformPeaks(gpa, mono, buckets);
+    errdefer gpa.free(waveform);
+    return .{ .loud = loudness(mono), .waveform = waveform, .segments = try kSegments(gpa, mono, sr) };
+}
+
+const Biquad = struct {
+    b: [3]f64,
+    a: [2]f64,
+    z: [2]f64 = .{ 0, 0 },
+
+    fn run(f: *Biquad, x: f64) f64 {
+        const y = f.b[0] * x + f.z[0];
+        f.z[0] = f.b[1] * x - f.a[0] * y + f.z[1];
+        f.z[1] = f.b[2] * x - f.a[1] * y;
+        return y;
+    }
+};
+
+/// BS.1770's two stages at any rate, as libebur128 derives them.
+fn kWeighting(sr: f64) [2]Biquad {
+    const shelf = blk: {
+        const k = @tan(std.math.pi * 1681.974450955533 / sr);
+        const q = 0.7071752369554196;
+        const vh = std.math.pow(f64, 10, 3.999843853973347 / 20.0);
+        const vb = std.math.pow(f64, vh, 0.4996667741545416);
+        const a0 = 1 + k / q + k * k;
+        break :blk Biquad{
+            .b = .{ (vh + vb * k / q + k * k) / a0, 2 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0 },
+            .a = .{ 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0 },
+        };
+    };
+    const high_pass = blk: {
+        const k = @tan(std.math.pi * 38.13547087602444 / sr);
+        const q = 0.5003270373238773;
+        const a0 = 1 + k / q + k * k;
+        break :blk Biquad{ .b = .{ 1, -2, 1 }, .a = .{ 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0 } };
+    };
+    return .{ shelf, high_pass };
+}
+
+/// BS.1770's gating steps: 100 ms.
+fn segmentLen(sr: f32) usize {
+    return @max(1, @as(usize, @intFromFloat(@round(sr / 10))));
+}
+
+/// The K-weighted mean square of each whole 100 ms of `mono`.
+fn kSegments(gpa: Allocator, mono: []const f32, sr: f32) ![]f32 {
+    const len = segmentLen(sr);
+    const out = try gpa.alloc(f32, mono.len / len);
+    var k = kWeighting(sr);
+    for (out, 0..) |*o, i| {
+        var sq: f64 = 0;
+        for (mono[i * len ..][0..len]) |x| {
+            const y = k[1].run(k[0].run(x));
+            sq += y * y;
+        }
+        o.* = @floatCast(sq / @as(f64, @floatFromInt(len)));
+    }
+    return out;
+}
+
+fn lufsOf(ms: f64) f64 {
+    return if (ms > 0) -0.691 + 10 * @log10(ms) else -std.math.inf(f64);
+}
+
+/// Loudness gated as BS.1770 says (400 ms blocks every 100 ms, -70 LUFS,
+/// then 10 LU under the blocks kept), and the bands' power in those blocks.
+fn levelOf(segments: []const f32, tri: []const [3]f32, sr: f32) ?Level {
+    if (segments.len < 4 or tri.len == 0) return null;
+    const blocks = segments.len - 3;
+    const block = struct {
+        fn ms(s: []const f32, j: usize) f64 {
+            return (@as(f64, s[j]) + s[j + 1] + s[j + 2] + s[j + 3]) / 4;
+        }
+    }.ms;
+    var sum: f64 = 0;
+    var n: usize = 0;
+    for (0..blocks) |j| {
+        const z = block(segments, j);
+        if (lufsOf(z) > -70) {
+            sum += z;
+            n += 1;
+        }
+    }
+    if (n == 0) return null;
+    const gate = @max(lufsOf(sum / @as(f64, @floatFromInt(n))) - 10, -70);
+    const len = segmentLen(sr);
+    sum = 0;
+    n = 0;
+    var power: [3]f64 = @splat(0);
+    var frames: usize = 0;
+    for (0..blocks) |j| {
+        const z = block(segments, j);
+        if (!(lufsOf(z) > gate)) continue;
+        sum += z;
+        n += 1;
+        // The onset frames centred in the block.
+        const lo = (j * len + onset_hop - 1 -| onset_fft / 2) / onset_hop;
+        const hi = @min(((j + 4) * len + onset_hop - 1 -| onset_fft / 2) / onset_hop, tri.len);
+        for (tri[@min(lo, hi)..hi]) |t| for (&power, t) |*p, v| {
+            p.* += v;
+        };
+        frames += hi -| lo;
+    }
+    if (n == 0 or frames == 0) return null;
+    const lufs = lufsOf(sum / @as(f64, @floatFromInt(n)));
+    // As `bandWave`: a Hann window's power to the mean square.
+    const to_ms: f64 = 16.0 / (3.0 * onset_fft * onset_fft);
+    var tone: [3]f32 = undefined;
+    for (&tone, power) |*t, p| t.* = @floatCast(if (p > 0) 10 * @log10(to_ms * p / @as(f64, @floatFromInt(frames))) - lufs else -120);
+    return .{ .lufs = @floatCast(lufs), .tone = tone };
 }
 
 /// (RMS dBFS, peak dBFS)
@@ -1051,6 +1177,34 @@ test "a bass sine lights the lows, a treble one the highs, each as loud as it is
             if (b == c.lit) try testing.expect(@abs(@as(i32, v) - half) <= 4) else try testing.expect(v < half / 4);
         }
     }
+}
+
+test "K-weighting at 48 kHz is BS.1770's" {
+    const k = kWeighting(48000);
+    try testing.expectApproxEqAbs(1.53512485958697, k[0].b[0], 1e-6);
+    try testing.expectApproxEqAbs(-1.69065929318241, k[0].a[0], 1e-6);
+    try testing.expectApproxEqAbs(-1.99004745483398, k[1].a[0], 1e-6);
+}
+
+test "a full-scale 997 Hz sine is -3 LUFS; a quiet start leaves it, a bass sine is mostly lows" {
+    const gpa = testing.allocator;
+    const sr = 48000;
+    const x = try gpa.alloc(f32, sr * 10);
+    defer gpa.free(x);
+    for (x, 0..) |*v, i| {
+        const t = @as(f32, @floatFromInt(i)) / sr;
+        // Two seconds 30 dB down first: gated out.
+        v.* = (if (i < 2 * sr) @as(f32, 0.0316) else 1) * @sin(2 * std.math.pi * 997 * t);
+    }
+    var a = try analyzeMono(gpa, testing.io, x, sr, .{ .key = .{ .tonic = "C", .mode = "major", .camelot = "8B", .confidence = 0 } });
+    defer a.deinit(gpa);
+    try testing.expectApproxEqAbs(@as(f32, -3.01), a.level.?.lufs, 0.1);
+    try testing.expect(a.level.?.tone[1] > a.level.?.tone[0] + 20 and a.level.?.tone[1] > a.level.?.tone[2] + 20);
+
+    for (x, 0..) |*v, i| v.* = 0.5 * @sin(2 * std.math.pi * 60 * @as(f32, @floatFromInt(i)) / sr);
+    var b = try analyzeMono(gpa, testing.io, x, sr, .{ .key = .{ .tonic = "C", .mode = "major", .camelot = "8B", .confidence = 0 } });
+    defer b.deinit(gpa);
+    try testing.expect(b.level.?.tone[0] > b.level.?.tone[1] + 20);
 }
 
 test "camelot tables" {

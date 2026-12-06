@@ -54,6 +54,17 @@ pub fn build(b: *std.Build) void {
     run.has_side_effects = true;
     b.step("bench", "Time track loading and mixing against the Rust engine's numbers").dependOn(&run.step);
 
+    const mixcheck = b.addExecutable(.{
+        .name = "djinn-mixcheck",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/mixcheck.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{ .name = "djinn", .module = fast }},
+        }),
+    });
+    b.step("mixcheck", "Build zig-out/bin/djinn-mixcheck: an armed mix from A to B rendered offline").dependOn(&b.addInstallArtifact(mixcheck, .{}).step);
+
     const play = b.addExecutable(.{ .name = "djinn-play", .root_module = appModule(b, "zig/play.zig", target, fast) });
     b.installArtifact(play);
     const run_play = b.addRunArtifact(play);

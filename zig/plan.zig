@@ -51,7 +51,7 @@ pub const Plan = struct {
 };
 
 /// What of a deck a plan moves.
-pub const Control = enum { gain, low, drums, bass, vocals, other, echo, echo_amount };
+pub const Control = enum { gain, low, drums, bass, vocals, other, echo, echo_amount, trim, mid, high };
 pub const controls = @typeInfo(Control).@"enum".field_names.len;
 
 /// The echo's level while a plan has it on.
@@ -60,9 +60,11 @@ pub const echo_amount = 0.7;
 /// Where control `c` of the incoming deck (`in`), else the outgoing one,
 /// is `b` beats into plan `p`; null where the plan leaves it. A fraction
 /// of its level for gain, EQ and stems (the incoming deck's gain: of the
-/// outgoing deck's); on (1) or off (0) for the echo.
+/// outgoing deck's; its trim: of the one matching the outgoing deck's
+/// loudness); on (1) or off (0) for the echo.
 pub fn level(p: Plan, in: bool, c: Control, b: f64) ?f32 {
     const n = p.len();
+    if (c == .trim) return if (in) 1 else null;
     return switch (p.kind) {
         .cut => if (in and c == .gain) 1 else null,
         .echo => switch (c) {
@@ -74,9 +76,14 @@ pub fn level(p: Plan, in: bool, c: Control, b: f64) ?f32 {
         },
         .blend => blk: {
             const half = bars(n / 2);
+            const g_in = ease(b, 0, half);
+            const g_out = 1 - ease(b, half, n);
             break :blk switch (c) {
-                .gain => side(in, ease(b, 0, half), 1 - ease(b, half, n)),
+                .gain => side(in, g_in, g_out),
                 .low => side(in, ease(b, half, half + 1), 1 - ease(b, half, half + 1)),
+                // Both decks' mids and highs dip as much as their sum would
+                // rise: as loud as one deck all along.
+                .mid, .high => @floatCast(1 / @sqrt(@max(g_in * g_in + g_out * g_out, 1))),
                 else => null,
             };
         },
@@ -88,10 +95,26 @@ pub fn level(p: Plan, in: bool, c: Control, b: f64) ?f32 {
                 .bass => side(in, ease(b, q, q + 1), 1 - ease(b, q, q + 1)),
                 .other => side(in, ease(b, q, 3 * q), 1 - ease(b, q, 3 * q)),
                 .vocals => side(in, ease(b, 3 * q, n), 1 - ease(b, q, 3 * q)),
+                .low, .mid, .high => if (in) 1 else null,
                 else => null,
             };
         },
     };
+}
+
+/// How much of the outgoing deck still sounds `b` beats into plan `p`, 1
+/// to 0: how closely the incoming deck's tone keeps to its.
+pub fn presence(p: Plan, b: f64) f32 {
+    const n = p.len();
+    return @floatCast(switch (p.kind) {
+        .cut, .echo => 0,
+        .blend => 1 - ease(b, bars(n / 2), n),
+        .stems => blk: {
+            const q = bars(n / 4);
+            // Its four stems' levels, on average.
+            break :blk (4 - ease(b, 0, q) - ease(b, q, q + 1) - 2 * ease(b, q, 3 * q)) / 4;
+        },
+    });
 }
 
 fn side(in: bool, incoming: f64, outgoing: f64) f32 {
@@ -120,6 +143,22 @@ test "a blend swaps the lows on its middle bar, each deck fading on its side of 
     try std.testing.expectEqual(@as(?f32, 0), level(p, false, .gain, 64));
     try std.testing.expectEqual(@as(?f32, 0), level(p, false, .low, 33));
     try std.testing.expectEqual(@as(?f32, null), level(p, false, .vocals, 10));
+}
+
+test "a blend's mids and highs stay as loud as one deck; the incoming deck's tone lets go as the outgoing one fades" {
+    const p: Plan = .{ .kind = .blend, .to = 1, .at = 64, .entry = 0, .beats = 64 };
+    try std.testing.expectEqual(@as(?f32, 1), level(p, true, .mid, 0));
+    try std.testing.expectApproxEqAbs(@as(f32, std.math.sqrt1_2), level(p, true, .high, 32).?, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, std.math.sqrt1_2), level(p, false, .mid, 32).?, 1e-6);
+    try std.testing.expectEqual(@as(?f32, 1), level(p, false, .mid, 64));
+    try std.testing.expectEqual(@as(?f32, 1), level(p, true, .trim, 10));
+    try std.testing.expectEqual(@as(?f32, null), level(p, false, .trim, 10));
+    try std.testing.expectEqual(@as(f32, 1), presence(p, 20));
+    try std.testing.expectEqual(@as(f32, 0), presence(p, 64));
+    try std.testing.expectEqual(@as(f32, 0), presence(.{ .kind = .cut, .to = 1, .at = 64, .entry = 0, .beats = 64 }, 0));
+    const st: Plan = .{ .kind = .stems, .to = 1, .at = 64, .entry = 0, .beats = 64 };
+    try std.testing.expectEqual(@as(f32, 1), presence(st, 0));
+    try std.testing.expectEqual(@as(f32, 0), presence(st, 48));
 }
 
 test "stems swap drums, then bass on a bar, then the rest, then vocals come" {

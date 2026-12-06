@@ -85,6 +85,8 @@ export interface PlanState {
   /** Beats into it, once running. */
   beat: number;
   taken: Record<DeckId, string[]>;
+  /** dB the incoming deck is matched by: its trim, lows, mids, highs. */
+  match: [number, number, number, number] | null;
 }
 
 export type Pass = 'analysis' | 'styles' | 'beats' | 'sections';
@@ -121,6 +123,8 @@ export interface State {
   quantize: boolean;
   /** Stem presets echo out the stems they turn off, or cut them. */
   stem_echo: boolean;
+  /** Armed mixes match the incoming track's loudness and tone. */
+  level_match: boolean;
   rack: RackState;
   levels: { a: number; b: number; master: number };
   decks: Record<DeckId, DeckState>;
@@ -143,6 +147,7 @@ export type Command =
   | { type: 'stem_preset'; deck: DeckId; preset: StemPreset }
   | { type: 'pad_mode'; deck: DeckId; pads: PadMode }
   | { type: 'stem_echo'; on: boolean }
+  | { type: 'level_match'; on: boolean }
   | { type: 'fx'; deck: DeckId; fx: FxKind; on?: boolean; value?: number; beats?: number }
   /** A slot's effect, armed, amount or beats; without a slot, every armed one's. */
   | { type: 'rack'; slot?: number; fx?: FxKind; on?: boolean; value?: number; beats?: number; step?: number; fav?: boolean }

@@ -200,6 +200,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     server.port = port;
     if (config_dir) |d| if (config.read(arena, io, d, "fx") catch null) |line| server.rack.parse(line);
     if (config_dir) |d| if (config.read(arena, io, d, "stem_echo") catch null) |v| if (std.mem.eql(u8, v, "off")) for (&engine.decks) |*k| k.stem_echo.store(false, .monotonic);
+    if (config_dir) |d| if (config.read(arena, io, d, "level_match") catch null) |v| if (std.mem.eql(u8, v, "off")) engine.level_match.store(false, .monotonic);
 
     var library: ?*Library = null;
     defer if (library) |l| l.deinit();

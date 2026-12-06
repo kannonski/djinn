@@ -592,6 +592,12 @@ pub const Engine = struct {
     /// kind as it runs (a stems plan may blend).
     plan_at: F32 = .init(std.math.nan(f32)),
     plan_kind: std.atomic.Value(plan.Kind) = .init(.cut),
+    /// An armed mix matches the incoming track to the outgoing one: its
+    /// trim to its loudness, its EQ to its tone while both sound. Not split.
+    level_match: std.atomic.Value(bool) = .init(true),
+    /// The running plan's match, dB: the incoming trim, then its lows, mids
+    /// and highs; NaN without one.
+    plan_match: [4]F32 = @splat(.init(std.math.nan(f32))),
 
     pub fn init(gpa: Allocator, io: std.Io) Engine {
         return .{ .gpa = gpa, .io = io };
@@ -1011,6 +1017,8 @@ pub const Proc = struct {
             .load => |c| {
                 if (p.plan_run != null) p.cancelPlan(e, null);
                 p.putBack(e, null, c.deck);
+                // A level matched to the track before is not this one's.
+                e.decks[c.deck].trim.store(1, .monotonic);
                 if (p.tracks[c.deck]) |old| {
                     // Cannot fail: each load in `cmds` retires at most one track
                     // and both rings have the same capacity.
@@ -1097,6 +1105,7 @@ pub const Proc = struct {
         };
         p.plan_run = null;
         e.plan_state.store(.idle, .monotonic);
+        for (&e.plan_match) |*v| v.store(std.math.nan(f32), .monotonic);
     }
 
     fn putBack(p: *Proc, e: *Engine, par: ?*Params, d: u1) void {
@@ -1123,6 +1132,7 @@ pub const Proc = struct {
             for (0..2) |i| p.left[i].mask &= ~r.set[i];
             p.plan_run = null;
             e.plan_state.store(.idle, .monotonic);
+            for (&e.plan_match) |*v| v.store(std.math.nan(f32), .monotonic);
             return;
         }
         const ot = p.tracks[out] orelse return p.cancelPlan(e, par);
@@ -1155,6 +1165,8 @@ pub const Proc = struct {
                 // Stems not split where both decks play: a blend instead.
                 if (r.p.kind == .stems and !(stemsIn(ot, p.place(out), og.frameAt(at + r.p.len())) and stemsIn(it, entry, ig.frameAt(r.p.entry + r.p.len())))) r.p.kind = .blend;
                 e.plan_kind.store(r.p.kind, .monotonic);
+                r.match = if (e.level_match.load(.monotonic) and !e.split.load(.monotonic)) matchOf(ot, it, e.decks[out].trim.load(.monotonic)) else null;
+                for (&e.plan_match, 0..) |*v, i| v.store(if (r.match) |x| toDb(if (i == 0) x.trim else x.eq[i - 1]) else std.math.nan(f32), .monotonic);
                 p.seek(in, it, fixed(entry));
                 p.setPlaying(in, true);
                 par.playing[in] = true;
@@ -2116,6 +2128,9 @@ const PlanRun = struct {
     taken: [2]u16 = .{ 0, 0 },
     /// Done, the outgoing deck stopping.
     stopping: bool = false,
+    /// The incoming deck's trim and EQ that match it to the outgoing one,
+    /// once started; null: as they are, flat.
+    match: ?Match = null,
 
     /// Deck `d`'s controls `b` beats into the plan, in `par` too: those the
     /// DJ moved since the plan had or set them are theirs from then on.
@@ -2134,12 +2149,13 @@ const PlanRun = struct {
             const bit = @as(u16, 1) << @intCast(i);
             if (r.taken[d] & bit != 0) continue;
             const x = plan.level(r.p, in, c, b) orelse continue;
+            if (c == .trim and r.match == null) continue;
             const now = control(k, c);
             if (now != if (r.set[d] & bit != 0) r.wrote[d][i] else r.had[d][i]) {
                 r.taken[d] |= bit;
                 continue;
             }
-            const v = r.full(d, c) * x;
+            const v = r.full(d, c) * x * r.tone(in, c, b);
             setControl(k, par, d, c, v);
             r.wrote[d][i] = control(k, c);
             r.set[d] |= bit;
@@ -2161,8 +2177,23 @@ const PlanRun = struct {
         return switch (c) {
             .echo, .echo_amount => 1,
             .gain => r.had[1 - r.p.to][@intFromEnum(c)],
+            .trim => if (d == r.p.to) r.match.?.trim else r.had[d][@intFromEnum(c)],
             else => if (d == r.p.to) 1 else r.had[d][@intFromEnum(c)],
         };
+    }
+
+    /// The incoming deck's EQ band `c` to the outgoing deck's tone, as much
+    /// as that deck still sounds `b` beats in.
+    fn tone(r: *const PlanRun, in: bool, c: plan.Control, b: f64) f32 {
+        const m = r.match orelse return 1;
+        if (!in) return 1;
+        const band: usize = switch (c) {
+            .low => 0,
+            .mid => 1,
+            .high => 2,
+            else => return 1,
+        };
+        return std.math.pow(f32, m.eq[band], plan.presence(r.p, b));
     }
 
     /// Stopped midway: deck `d`'s controls it set and left short of where
@@ -2183,6 +2214,30 @@ const PlanRun = struct {
     }
 };
 
+const Match = struct { trim: f32, eq: [3]f32 };
+
+/// The furthest a match moves a trim or an EQ band, dB: the knobs' top.
+const match_db = 6;
+
+/// The trim and EQ that match track `in` to `out` playing at trim
+/// `out_trim`; null without both measured.
+fn matchOf(out: *const Track, in: *const Track, out_trim: f32) ?Match {
+    if (!out.analysed.load(.acquire) or !in.analysed.load(.acquire)) return null;
+    const a = out.analysis.level orelse return null;
+    const b = in.analysis.level orelse return null;
+    var m: Match = .{ .trim = mixer.clamp(out_trim * fromDb(std.math.clamp(a.lufs - b.lufs, -24, match_db)), 0, 2), .eq = undefined };
+    for (&m.eq, a.tone, b.tone) |*g, x, y| g.* = fromDb(std.math.clamp(x - y, -match_db, match_db));
+    return m;
+}
+
+fn fromDb(db: f32) f32 {
+    return std.math.pow(f32, 10, db / 20);
+}
+
+fn toDb(g: f32) f32 {
+    return if (g > 0) 20 * @log10(g) else -120;
+}
+
 /// A deck's controls a plan stopped midway left moved: what each was, and
 /// what the plan set it to.
 const Left = struct {
@@ -2197,7 +2252,10 @@ const pitch_fx = @intFromEnum(effects.Kind.pitch);
 fn control(k: *const Deck, c: plan.Control) f32 {
     return switch (c) {
         .gain => k.gain.load(.monotonic),
+        .trim => k.trim.load(.monotonic),
         .low => k.eq[eq_low].load(.monotonic),
+        .mid => k.eq[eq_mid].load(.monotonic),
+        .high => k.eq[eq_high].load(.monotonic),
         .drums, .bass, .vocals, .other => k.stems[stemOf(c)].load(.monotonic),
         .echo => @floatFromInt(@intFromBool(k.fx[echo_fx].on.load(.monotonic))),
         .echo_amount => k.fx[echo_fx].amount.load(.monotonic),
@@ -2208,7 +2266,10 @@ fn control(k: *const Deck, c: plan.Control) f32 {
 fn setControl(k: *Deck, par: ?*Params, d: u1, c: plan.Control, v: f32) void {
     switch (c) {
         .gain => k.gain.store(v, .monotonic),
+        .trim => k.trim.store(v, .monotonic),
         .low => k.eq[eq_low].store(v, .monotonic),
+        .mid => k.eq[eq_mid].store(v, .monotonic),
+        .high => k.eq[eq_high].store(v, .monotonic),
         .drums, .bass, .vocals, .other => k.stems[stemOf(c)].store(v, .monotonic),
         .echo => k.fx[echo_fx].on.store(v >= 0.5, .monotonic),
         .echo_amount => k.fx[echo_fx].amount.store(v, .monotonic),
@@ -2216,7 +2277,10 @@ fn setControl(k: *Deck, par: ?*Params, d: u1, c: plan.Control, v: f32) void {
     const q = par orelse return;
     switch (c) {
         .gain => q.gain[d] = v,
+        .trim => q.trim[d] = v,
         .low => q.eq[d][eq_low] = v,
+        .mid => q.eq[d][eq_mid] = v,
+        .high => q.eq[d][eq_high] = v,
         .drums, .bass, .vocals, .other => {
             var x: [4]f32 = q.stems[d];
             x[stemOf(c)] = v;
@@ -3680,6 +3744,80 @@ test "a planned blend starts B on A's bar, swaps the lows mid-way and hands B th
     try std.testing.expectEqual(@as(f32, 1), e.decks[0].eq[eq_low].load(.monotonic));
     try std.testing.expect(e.decks[0].sync.load(.monotonic) and !e.decks[1].sync.load(.monotonic));
     try std.testing.expectEqual(@as(f32, 0), e.decks[1].pitch.load(.monotonic));
+}
+
+test "an armed blend matches B's trim to A's loudness for good, and its EQ to A's tone while A sounds" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    // B 6 dB quieter than A, 3 dB more bass and 4 dB fewer highs.
+    e.loaded[0].?.analysis.level = .{ .lufs = -8, .tone = .{ -2, -9, -14 } };
+    e.loaded[1].?.analysis.level = .{ .lufs = -14, .tone = .{ 1, -9, -18 } };
+    e.startPlan(.{ .kind = .blend, .to = 1, .at = 8, .entry = 0, .beats = 16 });
+    renderTo(&e, proc, 0, 9);
+    try std.testing.expectApproxEqAbs(fromDb(6), e.decks[1].trim.load(.monotonic), 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), e.decks[0].trim.load(.monotonic), 1e-6);
+    // A beat in, the dip has barely begun.
+    try std.testing.expectApproxEqAbs(fromDb(4), e.decks[1].eq[eq_high].load(.monotonic), 0.005);
+    try std.testing.expectApproxEqAbs(@as(f32, 6), e.plan_match[0].load(.monotonic), 1e-3);
+
+    // Lows swapped, both decks near full: B's lows near A's, the mids and
+    // highs dipped, B's tone letting go as A starts to fade.
+    renderTo(&e, proc, 0, 17.5);
+    const p: plan.Plan = .{ .kind = .blend, .to = 1, .at = 8, .entry = 0, .beats = 16 };
+    const b = e.plan_beat.load(.monotonic);
+    const hold = plan.level(p, false, .mid, b).?;
+    const w = plan.presence(p, b);
+    try std.testing.expect(hold < 0.8 and w > 0.8);
+    try std.testing.expectApproxEqAbs(fromDb(-3 * w), e.decks[1].eq[eq_low].load(.monotonic), 0.01);
+    try std.testing.expectApproxEqAbs(hold, e.decks[0].eq[eq_mid].load(.monotonic), 0.01);
+    try std.testing.expectApproxEqAbs(hold * fromDb(4 * w), e.decks[1].eq[eq_high].load(.monotonic), 0.01);
+
+    renderTo(&e, proc, 0, 40);
+    var y: [512]f32 = undefined;
+    proc.render(&e, &y, 2);
+    try std.testing.expectEqual(PlanState.idle, e.plan_state.load(.monotonic));
+    // A gone: B on its own tone at A's loudness; A's EQ back.
+    try std.testing.expectApproxEqAbs(fromDb(6), e.decks[1].trim.load(.monotonic), 1e-3);
+    for (0..3) |band| try std.testing.expectEqual(@as(f32, 1), e.decks[1].eq[band].load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 1), e.decks[0].eq[eq_mid].load(.monotonic));
+    try std.testing.expect(std.math.isNan(e.plan_match[0].load(.monotonic)));
+}
+
+test "no match on split outputs, nor when it is off; a load starts at trim 1" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ true, false }) |split| {
+        var e: Engine = .init(gpa, std.testing.io);
+        const proc = try Proc.create(gpa, 44100);
+        defer proc.destroy(gpa);
+        defer e.deinit(proc);
+        try planDecks(gpa, &e);
+        var y: [512]f32 = undefined;
+        proc.render(&e, &y, 2);
+        e.split.store(split, .monotonic);
+        e.level_match.store(split, .monotonic);
+        e.loaded[0].?.analysis.level = .{ .lufs = -8, .tone = .{ -2, -9, -14 } };
+        e.loaded[1].?.analysis.level = .{ .lufs = -14, .tone = .{ 1, -9, -18 } };
+        e.decks[1].setTrim(0.5);
+        e.startPlan(.{ .kind = .blend, .to = 1, .at = 8, .entry = 0, .beats = 16 });
+        renderTo(&e, proc, 0, 12);
+        try std.testing.expectEqual(@as(f32, 0.5), e.decks[1].trim.load(.monotonic));
+        try std.testing.expect(std.math.isNan(e.plan_match[0].load(.monotonic)));
+    }
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    e.decks[0].setTrim(0.5);
+    var bb: [128]f32 = undefined;
+    try e.load(0, try clickTrack(gpa, steadyBeats(&bb, 0.3, 126), 0, 60));
+    var y: [512]f32 = undefined;
+    proc.render(&e, &y, 2);
+    try std.testing.expectEqual(@as(f32, 1), e.decks[0].trim.load(.monotonic));
 }
 
 test "a control touched during a plan is the DJ's from then on" {

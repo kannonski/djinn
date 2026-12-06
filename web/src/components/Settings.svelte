@@ -189,6 +189,18 @@
             </button>
           {/each}
         </div>
+        <h3>Armed mixes</h3>
+        <div class="stwo">
+          {#each [true, false] as on}
+            <button class="swave" class:on={S()?.level_match === on} onclick={() => send({ type: 'level_match', on })}>
+              <svg viewBox="0 0 240 40" aria-hidden="true">
+                {#each [[30, 14, 9], on ? [30, 14, 9] : [22, 19, 15]] as hs, t}
+                  {#each hs as h, j}<rect x={(t ? 128 : 22) + j * 30} y={36 - h} width="24" height={h} rx="2" fill={INK[t ? 7 : 5]} />{/each}
+                {/each}
+              </svg>{on ? 'Match levels' : 'As they are'}
+            </button>
+          {/each}
+        </div>
       {:else if sec === 'ctrl' && info?.controller}
         <div class="scard on static">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d={ICON.ctrl} /></svg><b>{info.controller}</b><span class="sdot"></span>

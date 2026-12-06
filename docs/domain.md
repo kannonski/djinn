@@ -38,3 +38,4 @@ There is one view, **Live**, in three layouts (Lanes, Mix ⇄ Dig, Side library)
 - **Now**: starts the mix on the next bar.
 - **× (cancel)**: drops a plan that is armed or running.
 - **Running**: the engine is mixing. Touching a control it moves takes that control over, and the rest carries on.
+- **Level match**: in an armed mix, B's trim is set to A's loudness and stays there. B's lows, mids and highs follow A's tone while A can still be heard, then come back to B's own sound as A fades out. A blend also keeps the mids and highs level where both decks play at full. There is no level match on the Rane, which mixes in hardware. Settings → Audio → Armed mixes turns it off (`level_match`).

@@ -395,7 +395,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, pad_mode, rack, paddle, xfade, master, quantize, stem_echo, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, pad_mode, rack, paddle, xfade, master, quantize, stem_echo, level_match, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -450,6 +450,7 @@ pub const Server = struct {
             .master => return e.setMaster(c.value orelse return error.MissingValue),
             .quantize => return e.quantize.store(c.on orelse return error.MissingValue, .monotonic),
             .stem_echo => return s.setStemEcho(c.on orelse return error.MissingValue),
+            .level_match => return s.setLevelMatch(c.on orelse return error.MissingValue),
             .plan_cancel => return e.cancelPlan(),
             .analysis => return s.setAnalysis(c.pass orelse return error.MissingValue, c.on orelse return error.MissingValue),
             .bpm_range => return s.setBpmRange(c.range orelse return error.MissingValue),
@@ -522,7 +523,7 @@ pub const Server = struct {
                     .beats = c.beats orelse if (kind == .cut) 0 else return error.MissingValue,
                 });
             },
-            .xfade, .master, .quantize, .stem_echo, .plan_cancel, .analysis, .bpm_range, .rack => unreachable,
+            .xfade, .master, .quantize, .stem_echo, .level_match, .plan_cancel, .analysis, .bpm_range, .rack => unreachable,
         }
     }
 
@@ -1061,6 +1062,7 @@ pub const Server = struct {
             .master = e.master.load(.monotonic),
             .quantize = e.quantize.load(.monotonic),
             .stem_echo = e.decks[0].stem_echo.load(.monotonic),
+            .level_match = e.level_match.load(.monotonic),
             .rack = s.rack.view(s.io),
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
             .decks = .{ .a = decks[0], .b = decks[1] },
@@ -1097,6 +1099,8 @@ pub const Server = struct {
         beats: f64,
         beat: f32,
         taken: struct { a: []const []const u8, b: []const []const u8 },
+        /// dB: the incoming deck's trim, then its lows, mids and highs.
+        match: ?[4]f32,
     };
 
     /// Under `e.lock`.
@@ -1125,6 +1129,11 @@ pub const Server = struct {
             .beats = p.beats,
             .beat = e.plan_beat.load(.monotonic),
             .taken = .{ .a = taken[0], .b = taken[1] },
+            .match = blk: {
+                var m: [4]f32 = undefined;
+                for (&m, &e.plan_match) |*x, *v| x.* = v.load(.monotonic);
+                break :blk if (std.math.isNan(m[0])) null else m;
+            },
         };
     }
 
@@ -1831,6 +1840,14 @@ pub const Server = struct {
         for (&s.engine.decks) |*k| k.stem_echo.store(on, .monotonic);
         const d = s.config_dir orelse return;
         config.write(s.io, d, "stem_echo", if (on) null else "off") catch |err| log.warn("stem echo not kept: {t}", .{err});
+    }
+
+    /// Armed mixes match the incoming track's level and tone, or leave them;
+    /// kept for the next launch.
+    pub fn setLevelMatch(s: *Server, on: bool) void {
+        s.engine.level_match.store(on, .monotonic);
+        const d = s.config_dir orelse return;
+        config.write(s.io, d, "level_match", if (on) null else "off") catch |err| log.warn("level match not kept: {t}", .{err});
     }
 
     /// The rack's effects and those armed stay so on the next launch.
