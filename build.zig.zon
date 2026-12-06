@@ -12,7 +12,7 @@
         },
         .soxr = .{
             .url = "https://downloads.sourceforge.net/project/soxr/soxr-0.1.3-Source.tar.xz",
-            .hash = "N-V-__8AAJuBBgAusicCX8Ds8B4RshdO-ChuVyISEtgPO88X",
+            .hash = "N-V-__8AAJuBBgCEGpaFfrsUkSORu2YV2cCeUdi0vD0AsCDv",
         },
         .ffmpeg = .{
             .url = "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
