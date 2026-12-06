@@ -54,6 +54,10 @@ and an effect over part of it.
 | MIDI controllers | yes | not yet (ALSA) | not yet (WinMM) |
 | One-click app | djinn.app | — | — |
 
+On a Mac with 16 GB everything runs live; with 8 GB stems and beats do,
+sections, styles and moods while no deck plays (Settings → Library shows
+which).
+
 What is missing on Linux and Windows, and where to start:
 [docs/porting.md](docs/porting.md).
 

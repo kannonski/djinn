@@ -1,5 +1,7 @@
 //! djinn-stems: split a track into drums, bass, other and vocals with SCNet
-//! Roformer on the GPU (MLX). Writes DIR/<source>.wav, float32 stereo 44.1 kHz.
+//! Roformer, on whichever engine splits fastest on this computer: MLX on an
+//! Apple GPU, or ONNX Runtime on a GPU it has a provider for or on the CPU.
+//! Writes DIR/<source>.wav, float32 stereo 44.1 kHz.
 
 const std = @import("std");
 const djinn = @import("djinn");
@@ -7,6 +9,9 @@ const mlx = @import("mlx.zig");
 const scnet = @import("scnet.zig");
 const serve = @import("serve.zig");
 const store = @import("store.zig");
+const ort = @import("ort.zig");
+const scnet_ort = @import("scnet_ort.zig");
+const builtin = @import("builtin");
 const Io = std.Io;
 
 pub const checkpoint = "scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt";
@@ -30,6 +35,17 @@ const usage =
     \\                   (as --serve does)
     \\  --serve          no FILE: tracks come on stdin and stems go to stdout
     \\                   piece by piece, the frames wanted first (see serve.zig)
+    \\  --backend B      mlx (Apple GPU), cuda (NVIDIA GPU), directml (GPU on
+    \\                   Windows), coreml (Mac GPU) or cpu, the last four on ONNX
+    \\                   Runtime; auto (default): the fastest of them here
+    \\  --onnx FILE      the network for ONNX Runtime, scnet_roformer.onnx
+    \\                   (default: in ~/.cache/djinn)
+    \\  --threads N      ONNX Runtime's CPU threads (default: its choice)
+    \\  --engine         no FILE: print the engine auto uses and how many times
+    \\                   faster than playback it splits, timing every engine
+    \\                   here the first time (kept in ~/.cache/djinn/stems-engine
+    \\                   until djinn-stems changes)
+    \\  --calibrate      no FILE: time the engines again (or only --backend B)
     \\
 ;
 
@@ -46,6 +62,11 @@ pub fn main(init: std.process.Init) !void {
     var run: Run = .{ .io = io, .gpa = gpa, .weights = undefined };
     var weights: ?[]const u8 = null;
     var serving = false;
+    var calibrate = false;
+    var which = false;
+    var backend: Backend = .auto;
+    var onnx: ?[]const u8 = null;
+    var threads: u32 = 0;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -65,6 +86,16 @@ pub fn main(init: std.process.Init) !void {
             run.dtype = .float32;
         } else if (eql(a, "--serve")) {
             serving = true;
+        } else if (eql(a, "--calibrate")) {
+            calibrate = true;
+        } else if (eql(a, "--engine")) {
+            which = true;
+        } else if (eql(a, "--backend")) {
+            backend = std.meta.stringToEnum(Backend, try value(args, &i)) orelse return usageError();
+        } else if (eql(a, "--onnx")) {
+            onnx = try value(args, &i);
+        } else if (eql(a, "--threads")) {
+            threads = try std.fmt.parseInt(u32, try value(args, &i), 10);
         } else if (eql(a, "--from")) {
             const v = try std.fmt.parseFloat(f64, try value(args, &i));
             if (!(v >= 0)) return usageError();
@@ -75,14 +106,43 @@ pub fn main(init: std.process.Init) !void {
             path = a;
         }
     }
-    if (serving == (path != null)) return usageError();
-    run.weights = weights orelse blk: {
-        if (store.embedded(checkpoint) != null) break :blk store.builtin ++ checkpoint;
-        break :blk try found(io, arena, init.environ_map.get("HOME") orelse return usageError());
+    if (@as(u8, @intFromBool(serving)) + @intFromBool(calibrate) + @intFromBool(which) + @intFromBool(path != null) != 1) return usageError();
+    var engines: Engines = .{
+        .gpa = gpa,
+        .io = io,
+        .arena = arena,
+        .home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE"),
+        .weights = weights,
+        .onnx = onnx,
+        .threads = threads,
+        .dtype = run.dtype,
     };
+    defer engines.deinit();
+    if (calibrate or which) {
+        const pick = (if (which and backend == .auto) engines.kept() else null) orelse try engines.time(backend);
+        try w.print("engine {t}, {d:.0} ms a segment, {d:.1}x real time\n", .{ pick.backend, pick.each * 1000, pick.speed(run.opts.overlap) });
+        return w.flush();
+    }
+    if (backend == .auto) backend = (engines.kept() orelse try engines.time(.auto)).backend;
 
+    if (provider(backend)) |p| {
+        const model = try engines.onOrt(p);
+        defer model.deinit();
+        const seg = model.segments();
+        if (serving) return serve.run(gpa, io, .{ .ort = seg }, run.opts.overlap);
+        const stereo = try decodeStereo44k(gpa, io, path.?);
+        defer gpa.free(stereo);
+        const t0 = Io.Timestamp.now(io, .awake);
+        try writeStems(gpa, io, run.out_dir, stereo, seg, run.from orelse 0, run.opts.overlap);
+        const dur = @as(f64, @floatFromInt(stereo.len / 2)) / scnet.sample_rate;
+        const t = secs(t0, Io.Timestamp.now(io, .awake));
+        try w.print("{s}: {d:.1} s of audio on ONNX Runtime {s} ({t}), separate and write {d:.2} s ({d:.1}x real time), stems in {s}/\n", .{ path.?, dur, engines.rt.?.version, p, t, dur / t, run.out_dir });
+        return w.flush();
+    }
+    if (!mlx_runs) return error.NoAppleGpu;
+    run.weights = try engines.weightsPath();
     mlx.init();
-    if (serving) return serve.run(gpa, io, run.weights, run.opts.overlap);
+    if (serving) return serve.run(gpa, io, .{ .mlx = run.weights }, run.opts.overlap);
     const file = path.?;
     const t0 = Io.Timestamp.now(io, .awake);
     const stereo = try decodeStereo44k(gpa, io, file);
@@ -155,7 +215,8 @@ const Run = struct {
         }
         mlx.resetPeakMemory();
         if (r.from) |from| {
-            try anyOrder(r.gpa, model, c, stereo, from, r.opts.overlap, &out);
+            var on: scnet.OnMlx = .{ .m = model, .compiled = c, .gpa = r.gpa };
+            try anyOrder(r.gpa, on.segments(), stereo, from, r.opts.overlap, &out);
         } else scnet.separate(model, r.gpa, c, stereo, r.opts, .{ .ptr = &out, .write = Output.write }) catch |err| return mlxFailed(err, "separating");
         for (&out.files, &out.writers) |*f, *fw| {
             try fw.interface.flush();
@@ -186,7 +247,7 @@ const Output = struct {
 
 /// Separates as --serve does, segment by segment from `from`, and writes the
 /// pieces in order once all are in.
-fn anyOrder(gpa: std.mem.Allocator, model: *scnet.Model, c: ?*const scnet.Compiled, stereo: []const f32, from: usize, overlap: f32, out: *Output) !void {
+fn anyOrder(gpa: std.mem.Allocator, seg: scnet.Segments, stereo: []const f32, from: usize, overlap: f32, out: *Output) !void {
     const Whole = struct {
         stems: [4][]f32,
         fn write(ptr: *anyopaque, start: usize, stems: [4][]const f32) anyerror!void {
@@ -200,8 +261,206 @@ fn anyOrder(gpa: std.mem.Allocator, model: *scnet.Model, c: ?*const scnet.Compil
     var job = try scnet.Job.init(gpa, try gpa.dupe(f32, stereo), overlap);
     defer job.deinit();
     job.from = from;
-    while (job.next()) |k| job.run(model, c, k, .{ .ptr = &whole, .write = Whole.write }) catch |err| return mlxFailed(err, "separating");
+    while (job.next()) |k| job.runWith(seg, k, .{ .ptr = &whole, .write = Whole.write }) catch |err| return mlxFailed(err, "separating");
     try Output.write(out, 0, .{ whole.stems[0], whole.stems[1], whole.stems[2], whole.stems[3] });
+}
+
+const Backend = enum { auto, mlx, cpu, coreml, cuda, directml };
+
+fn provider(b: Backend) ?ort.Provider {
+    return switch (b) {
+        .auto, .mlx => null,
+        .cpu => .cpu,
+        .coreml => .coreml,
+        .cuda => .cuda,
+        .directml => .directml,
+    };
+}
+
+const mlx_runs = builtin.os.tag == .macos and builtin.cpu.arch == .aarch64;
+
+/// An engine and the seconds it takes a segment.
+const Pick = struct {
+    backend: Backend,
+    each: f64,
+
+    /// Times faster than playback: each segment brings (1 - overlap) of 8 s.
+    fn speed(p: Pick, overlap: f32) f64 {
+        return (1 - overlap) * @as(f64, scnet.segment) / scnet.sample_rate / p.each;
+    }
+};
+
+/// The engines that can split on this computer, timed once to pick the
+/// fastest, which every run with --backend auto then takes.
+const Engines = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    arena: std.mem.Allocator,
+    home: ?[]const u8,
+    weights: ?[]const u8,
+    onnx: ?[]const u8,
+    threads: u32,
+    dtype: mlx.Dtype,
+    rt: ?ort.Runtime = null,
+    looked: struct { rt: bool = false, net: bool = false } = .{},
+    net: ?[]const u8 = null,
+
+    /// Timed in this order; the first wins a tie.
+    const order = [_]Backend{ .mlx, .cuda, .directml, .coreml, .cpu };
+    const kept_name = "stems-engine";
+
+    fn deinit(e: *Engines) void {
+        if (e.rt) |*r| r.close();
+    }
+
+    fn weightsPath(e: *Engines) ![]const u8 {
+        if (e.weights) |x| return x;
+        if (store.embedded(checkpoint) != null) return store.builtin ++ checkpoint;
+        return found(e.io, e.arena, e.home orelse return usageError());
+    }
+
+    /// ONNX Runtime, opened once; null, said once, when there is none.
+    fn runtime(e: *Engines) ?*ort.Runtime {
+        if (!e.looked.rt) {
+            e.looked.rt = true;
+            e.rt = ort.Runtime.open(e.gpa, e.io, e.home) catch |err| blk: {
+                std.debug.print("No ONNX Runtime found ({t}): put its library beside djinn-stems or in ~/.cache/djinn/onnxruntime/, or set DJINN_ORT.\n", .{err});
+                break :blk null;
+            };
+        }
+        return if (e.rt) |*r| r else null;
+    }
+
+    /// The network for ONNX Runtime; null, said once, when there is none.
+    fn network(e: *Engines) ?[]const u8 {
+        if (!e.looked.net) {
+            e.looked.net = true;
+            const p = e.onnx orelse std.fmt.allocPrint(e.arena, "{s}/.cache/djinn/{s}", .{ e.home orelse "~", scnet_ort.file }) catch return null;
+            if (Io.Dir.cwd().access(e.io, p, .{})) |_| e.net = p else |_| std.debug.print("No SCNet network for ONNX Runtime at {s}: it is not distributed yet (docs/porting.md).\n", .{p});
+        }
+        return e.net;
+    }
+
+    fn onOrt(e: *Engines, p: ort.Provider) !*scnet_ort.Model {
+        const rt = e.runtime() orelse return error.NoOnnxRuntime;
+        if (!rt.offers(p)) {
+            std.debug.print("This ONNX Runtime {s} has no {t}: get a build that does.\n", .{ rt.version, p });
+            return error.NoProvider;
+        }
+        return scnet_ort.Model.load(e.gpa, e.io, rt, e.network() orelse return error.NoNetwork, p, e.threads);
+    }
+
+    /// Seconds a segment of noise takes on `b`, after one to warm up.
+    fn timeOne(e: *Engines, b: Backend) !f64 {
+        if (provider(b)) |p| {
+            const rt = e.runtime() orelse return error.Unavailable;
+            if (!rt.offers(p) or e.network() == null) return error.Unavailable;
+            const m = try e.onOrt(p);
+            defer m.deinit();
+            return perSegment(e.gpa, e.io, m.segments());
+        }
+        if (!mlx_runs) return error.Unavailable;
+        mlx.init();
+        const model = scnet.Model.load(e.gpa, e.io, try e.weightsPath(), e.dtype) catch |err| return mlxFailed(err, "loading the weights");
+        defer model.deinit();
+        var compiled = try scnet.Compiled.init(e.gpa, model);
+        defer compiled.deinit();
+        defer mlx.clearCache();
+        var on: scnet.OnMlx = .{ .m = model, .compiled = &compiled, .gpa = e.gpa };
+        return perSegment(e.gpa, e.io, on.segments());
+    }
+
+    /// Times every engine that runs here, or only `only`, and keeps the
+    /// fastest of all for auto.
+    fn time(e: *Engines, only: Backend) !Pick {
+        var best: ?Pick = null;
+        for (order) |b| {
+            if (only != .auto and b != only) continue;
+            const each = e.timeOne(b) catch |err| {
+                if (err != error.Unavailable) std.debug.print("{t}: failed ({t})\n", .{ b, err });
+                continue;
+            };
+            std.debug.print("{t}: {d:.0} ms a segment\n", .{ b, each * 1000 });
+            if (best == null or each < best.?.each) best = .{ .backend = b, .each = each };
+        }
+        const pick = best orelse {
+            std.debug.print("No engine can split here.\n", .{});
+            return error.NoEngine;
+        };
+        if (only == .auto) e.keep(pick);
+        return pick;
+    }
+
+    /// The file the pick is kept in, and what it is kept for: this
+    /// djinn-stems, by size and time.
+    fn keptAt(e: *Engines) ?struct { path: []const u8, id: []const u8 } {
+        const home = e.home orelse return null;
+        const exe = std.process.executablePathAlloc(e.io, e.arena) catch return null;
+        const st = Io.Dir.cwd().statFile(e.io, exe, .{}) catch return null;
+        return .{
+            .path = std.fmt.allocPrint(e.arena, "{s}/.cache/djinn/{s}", .{ home, kept_name }) catch return null,
+            .id = std.fmt.allocPrint(e.arena, "{d}.{d}", .{ st.size, st.mtime.toNanoseconds() }) catch return null,
+        };
+    }
+
+    /// "<id> <backend> <ms a segment>"
+    fn kept(e: *Engines) ?Pick {
+        const at = e.keptAt() orelse return null;
+        const f = store.read(e.io, e.arena, at.path, .limited(256)) catch return null;
+        var it = std.mem.tokenizeAny(u8, f.bytes, " \r\n");
+        if (!eql(it.next() orelse return null, at.id)) return null;
+        const b = std.meta.stringToEnum(Backend, it.next() orelse return null) orelse return null;
+        const ms = std.fmt.parseFloat(f64, it.next() orelse return null) catch return null;
+        if (b == .auto or !(ms > 0)) return null;
+        return .{ .backend = b, .each = ms / 1000 };
+    }
+
+    fn keep(e: *Engines, p: Pick) void {
+        const at = e.keptAt() orelse return;
+        const line = std.fmt.allocPrint(e.arena, "{s} {t} {d:.1}\n", .{ at.id, p.backend, p.each * 1000 }) catch return;
+        const cwd = Io.Dir.cwd();
+        cwd.createDirPath(e.io, std.fs.path.dirname(at.path).?) catch {};
+        cwd.writeFile(e.io, .{ .sub_path = at.path, .data = line }) catch |err| std.debug.print("engine not kept: {t}\n", .{err});
+    }
+};
+
+fn perSegment(gpa: std.mem.Allocator, io: Io, seg: scnet.Segments) !f64 {
+    const input = try gpa.alloc(f32, 2 * scnet.segment);
+    defer gpa.free(input);
+    var rng = std.Random.DefaultPrng.init(1);
+    for (input) |*x| x.* = (rng.random().float(f32) - 0.5) * 0.2;
+    const out = try gpa.alloc(f32, 8 * scnet.segment);
+    defer gpa.free(out);
+    try seg.run(seg.ptr, input, out);
+    const n = 3;
+    const t0 = Io.Timestamp.now(io, .awake);
+    for (0..n) |_| try seg.run(seg.ptr, input, out);
+    return secs(t0, Io.Timestamp.now(io, .awake)) / n;
+}
+
+/// Separates segment by segment from `from` on `seg` and writes the four
+/// stems to `out_dir`, as the MLX path does.
+fn writeStems(gpa: std.mem.Allocator, io: Io, out_dir: []const u8, stereo: []const f32, seg: scnet.Segments, from: usize, overlap: f32) !void {
+    var dir = try Io.Dir.cwd().createDirPathOpen(io, out_dir, .{});
+    defer dir.close(io);
+    var out: Output = .{ .io = io };
+    defer out.deinit();
+    const names = comptime blk: {
+        var a: [4][]const u8 = undefined;
+        for (&a, scnet.sources) |*x, s| x.* = s ++ ".wav";
+        break :blk a;
+    };
+    for (&out.files, &out.writers, &out.bufs, names) |*f, *fw, *b, name| {
+        f.* = try dir.createFileAtomic(io, name, .{ .replace = true });
+        out.open += 1;
+        fw.* = f.file.writer(io, b);
+        try fw.interface.writeAll(&try djinn.wav.headerF32(2, scnet.sample_rate, stereo.len / 2));
+    }
+    try anyOrder(gpa, seg, stereo, from, overlap, &out);
+    for (&out.files, &out.writers) |*f, *fw| {
+        try fw.interface.flush();
+        try f.replace(io);
+    }
 }
 
 /// Decodes `path` to interleaved stereo at the model's rate, without copies

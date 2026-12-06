@@ -560,6 +560,33 @@ pub fn separate(m: *Model, gpa: Allocator, compiled: ?*const Compiled, stereo: [
     }
 }
 
+/// One segment through the network, whatever runs it: (2, segment) planar
+/// stereo in, (8, segment) out, the sources' channels as `sources` orders them.
+pub const Segments = struct {
+    ptr: *anyopaque,
+    run: *const fn (ptr: *anyopaque, input: []const f32, out: []f32) anyerror!void,
+};
+
+pub const OnMlx = struct {
+    m: *Model,
+    compiled: ?*const Compiled,
+    gpa: Allocator,
+
+    pub fn segments(o: *OnMlx) Segments {
+        return .{ .ptr = o, .run = run };
+    }
+
+    fn run(ptr: *anyopaque, input: []const f32, out: []f32) !void {
+        const o: *OnMlx = @ptrCast(@alignCast(ptr));
+        var ctx = Ctx.init(o.gpa);
+        defer ctx.deinit();
+        const x = try ctx.fromSlice(f32, input, &.{ 1, 2, segment });
+        const y = if (o.compiled) |c| try c.apply(&ctx, x) else try o.m.forward(&ctx, x);
+        try mlx.eval(&.{y});
+        @memcpy(out, mlx.dataF32(y)[0 .. 8 * segment]);
+    }
+};
+
 /// A track separated one segment at a time, in any order: the frames around
 /// `from` first, for a host that plays them. Each piece of frames between
 /// segment edges goes out as soon as every segment over it is done, as
@@ -654,8 +681,14 @@ pub const Job = struct {
         return std.mem.allEqual(bool, j.sent, true);
     }
 
-    /// Runs segment `k` and sends every piece it completes to `sink`.
+    /// Runs segment `k` on MLX and sends every piece it completes to `sink`.
     pub fn run(j: *Job, m: *Model, compiled: ?*const Compiled, k: usize, sink: Sink) !void {
+        var on: OnMlx = .{ .m = m, .compiled = compiled, .gpa = j.gpa };
+        return j.runWith(on.segments(), k, sink);
+    }
+
+    /// Runs segment `k` on `seg` and sends every piece it completes to `sink`.
+    pub fn runWith(j: *Job, seg: Segments, k: usize, sink: Sink) !void {
         const o = j.off(k);
         const l = j.len(k);
         const input = try j.gpa.alloc(f32, 2 * segment);
@@ -664,12 +697,9 @@ pub const Job = struct {
         for (0..2) |ch| for (input[ch * segment ..][0..l], 0..) |*d, i| {
             d.* = j.stereo[2 * (o + i) + ch];
         };
-        var ctx = Ctx.init(j.gpa);
-        defer ctx.deinit();
-        const x = try ctx.fromSlice(f32, input, &.{ 1, 2, segment });
-        const y = if (compiled) |c| try c.apply(&ctx, x) else try m.forward(&ctx, x);
-        try mlx.eval(&.{y});
-        const all = mlx.dataF32(y);
+        const all = try j.gpa.alloc(f32, 8 * segment);
+        defer j.gpa.free(all);
+        try seg.run(seg.ptr, input, all);
         if (!allFinite(all)) return error.NonFinite;
         const out = try j.gpa.alloc(f32, 8 * l);
         for (0..8) |sc| @memcpy(out[sc * l ..][0..l], all[sc * segment ..][0..l]);

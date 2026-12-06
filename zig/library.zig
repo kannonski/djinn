@@ -7,6 +7,8 @@
 //! sorted here, which the browse knobs walk.
 
 const std = @import("std");
+const spec = @import("spec.zig");
+const Spec = spec.Spec;
 const djinn = @import("djinn");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -140,6 +142,8 @@ pub const Library = struct {
     analysing: std.atomic.Value(u32) = .init(0),
     /// Whether a deck plays: then only two analyses run at a time.
     busy: ?Busy = null,
+    /// What this computer may do while a deck plays; unset: everything.
+    spec: ?*const Spec = null,
     /// Whether no deck holds a track yet: then two djinn-sections run.
     unused: ?Busy = null,
     /// The `Pass`es stopped in Settings, a bit each.
@@ -1526,7 +1530,7 @@ pub const Library = struct {
         var styles = tools.styles;
         var moods = tools.moods;
         while (styles != null or moods != null) {
-            if (l.stopped(.styles)) {
+            if (l.stopped(.styles) or !l.mayRun(.heavy)) {
                 try l.io.sleep(.fromSeconds(1), .awake);
                 continue;
             }
@@ -1562,13 +1566,34 @@ pub const Library = struct {
     }
 
     /// Ends `child` once the styles are stopped in Settings.
+    fn mayRun(l: *const Library, w: spec.Work) bool {
+        return if (l.spec) |x| x.mayRun(w) else true;
+    }
+
+    /// Asks `tool` for `file`, killing it if a deck starts where the models
+    /// may not run while one plays: null then, the tool gone.
+    fn askUnlessPlaying(l: *Library, tool: *Asker, file: []const u8, w: spec.Work) !?[]const u8 {
+        var cut: std.atomic.Value(bool) = .init(false);
+        var watch = if (tool.child.id) |pid| l.io.concurrent(cutter, .{ l, pid, &cut, w }) catch null else null;
+        const answer = tool.ask(file);
+        if (watch) |*f| f.cancel(l.io) catch {};
+        if (cut.load(.acquire)) return null;
+        return try answer;
+    }
+
+    fn cutter(l: *Library, pid: std.process.Child.Id, cut: *std.atomic.Value(bool), w: spec.Work) Io.Cancelable!void {
+        while (l.mayRun(w)) try l.io.sleep(.fromMilliseconds(250), .awake);
+        cut.store(true, .release);
+        djinn.platform.kill(pid, false);
+    }
+
     fn stopWith(l: *Library, child: *const std.process.Child) ?Io.Future(Io.Cancelable!void) {
         const pid = child.id orelse return null;
         return l.io.concurrent(stopper, .{ l, pid }) catch null;
     }
 
     fn stopper(l: *Library, pid: std.process.Child.Id) Io.Cancelable!void {
-        while (!l.stopped(.styles)) try l.io.sleep(.fromMilliseconds(500), .awake);
+        while (!l.stopped(.styles) and l.mayRun(.heavy)) try l.io.sleep(.fromMilliseconds(500), .awake);
         djinn.platform.kill(pid, false);
     }
 
@@ -1618,7 +1643,7 @@ pub const Library = struct {
             l.append(std.fmt.bufPrint(&out, "M\t{d}\t{s}\n", .{ id, line[at + 1 .. end] }) catch continue);
         }
         const term = try child.wait(io);
-        if (l.stopped(.styles)) return l.unclaimed(batch, &answered);
+        if (l.stopped(.styles) or !l.mayRun(.heavy)) return l.unclaimed(batch, &answered);
         if (!term.success()) return error.DjinnMoodsFailed;
         for (batch, 0..) |id, j| if (!answered.isSet(j)) {
             l.setFeels(id, @splat(no_feel));
@@ -1650,6 +1675,12 @@ pub const Library = struct {
                 l.unclaim(Flag.claimed_prep);
             } else try l.io.sleep(.fromSeconds(1), .awake);
         }
+    }
+
+    fn unclaimOne(l: *Library, id: u32, bit: u16) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        _ = @atomicRmw(u16, l.flagsPtr(id), .And, ~bit, .acq_rel);
     }
 
     fn unclaim(l: *Library, bit: u16) void {
@@ -1737,7 +1768,7 @@ pub const Library = struct {
                 };
                 running = true;
             }
-            const answer = tool.ask(file) catch |err| {
+            const answer = (l.askUnlessPlaying(&tool, file, if (which == .beats) .light else .heavy) catch |err| {
                 if (err == error.Canceled) return error.Canceled;
                 tool.end(io);
                 running = false;
@@ -1747,6 +1778,12 @@ pub const Library = struct {
                     log.warn("{t} ahead stopped: {s} failed 3 times in a row", .{ which, p.tool[0] });
                     return true;
                 }
+                continue;
+            }) orelse {
+                tool.end(io);
+                running = false;
+                l.unclaimOne(id, Flag.claimed_prep);
+                l.next_prep.store(0, .monotonic);
                 continue;
             };
             missed = 0;
@@ -1850,12 +1887,16 @@ pub const Library = struct {
                 tool.start(io, argv) catch |err| return log.warn("no stems kept: {s}: {t}", .{ p.tool[0], err });
                 running = true;
             }
-            const answer = tool.ask(file) catch |err| {
+            const answer = (l.askUnlessPlaying(&tool, file, .heavy) catch |err| {
                 if (err == error.Canceled) return error.Canceled;
                 tool.end(io);
                 running = false;
                 log.warn("stems kept: {s}: {t}", .{ file, err });
                 failed.put(gpa, id, {}) catch {};
+                continue;
+            }) orelse {
+                tool.end(io);
+                running = false;
                 continue;
             };
             const tab = std.mem.lastIndexOfScalar(u8, answer, '\t') orelse answer.len;
@@ -2015,7 +2056,7 @@ pub const Library = struct {
             };
         }
         const term = try child.wait(io);
-        if (l.stopped(.styles)) return l.unclaimed(batch, &answered);
+        if (l.stopped(.styles) or !l.mayRun(.heavy)) return l.unclaimed(batch, &answered);
         if (!term.success()) return error.DjinnStylesFailed;
         // What it could not read is not asked again.
         for (batch, 0..) |id, j| if (!answered.isSet(j)) {

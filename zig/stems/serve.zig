@@ -42,7 +42,10 @@ const Inbox = struct {
 
 const Entry = struct { id: u64, job: scnet.Job, seq: u64 };
 
-pub fn run(gpa: Allocator, io: Io, weights: []const u8, overlap: f32) !void {
+/// What splits: MLX with the checkpoint at this path, or segments on ONNX Runtime.
+pub const Engine = union(enum) { mlx: []const u8, ort: scnet.Segments };
+
+pub fn run(gpa: Allocator, io: Io, engine: Engine, overlap: f32) !void {
     var models: [2]?*scnet.Model = .{ null, null };
     var compiled: [2]?scnet.Compiled = .{ null, null };
     defer for (models, compiled) |m, c| {
@@ -58,9 +61,11 @@ pub fn run(gpa: Allocator, io: Io, weights: []const u8, overlap: f32) !void {
     var reader = try io.concurrent(readRequests, .{ gpa, io, &inbox });
     defer reader.cancel(io);
 
-    models[0] = try scnet.Model.load(gpa, io, weights, .float16);
-    compiled[0] = try scnet.Compiled.init(gpa, models[0].?);
-    try scnet.warmUp(models[0].?, gpa, &compiled[0].?, 1);
+    if (engine == .mlx) {
+        models[0] = try scnet.Model.load(gpa, io, engine.mlx, .float16);
+        compiled[0] = try scnet.Compiled.init(gpa, models[0].?);
+        try scnet.warmUp(models[0].?, gpa, &compiled[0].?, 1);
+    }
 
     var buf: [1 << 16]u8 = undefined;
     var stdout = Io.File.stdout().writer(io, &buf);
@@ -82,7 +87,7 @@ pub fn run(gpa: Allocator, io: Io, weights: []const u8, overlap: f32) !void {
             inbox.mutex.lockUncancelable(io);
             defer inbox.mutex.unlock(io);
             while (jobs.items.len == 0 and inbox.msgs.items.len == 0 and !inbox.closed) {
-                mlx.clearCache();
+                if (engine == .mlx) mlx.clearCache();
                 inbox.cond.waitUncancelable(io, &inbox.mutex);
             }
             if (inbox.closed) return;
@@ -129,12 +134,18 @@ pub fn run(gpa: Allocator, io: Io, weights: []const u8, overlap: f32) !void {
             _ = jobs.swapRemove(pick.?);
             continue;
         };
-        const ok = blk: {
+        const ok = if (engine == .ort) blk: {
+            e.job.runWith(engine.ort, k, sink) catch |err| {
+                std.debug.print("djinn-stems: {t}\n", .{err});
+                break :blk false;
+            };
+            break :blk true;
+        } else blk: {
             e.job.run(models[0].?, &compiled[0].?, k, sink) catch |err| switch (err) {
                 error.NonFinite => {
                     // float16 overflowed: this segment again in float32.
                     if (models[1] == null) {
-                        models[1] = scnet.Model.load(gpa, io, weights, .float32) catch break :blk false;
+                        models[1] = scnet.Model.load(gpa, io, engine.mlx, .float32) catch break :blk false;
                         compiled[1] = scnet.Compiled.init(gpa, models[1].?) catch break :blk false;
                     }
                     e.job.run(models[1].?, &compiled[1].?, k, sink) catch break :blk false;

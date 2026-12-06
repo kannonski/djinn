@@ -215,6 +215,31 @@ pub const Real = struct {
         gpa.free(r.work);
     }
 
+    /// X[k] for k in 0..n/2 inclusive of `frame` × `window`, unscaled.
+    pub fn spectrum(r: *Real, frame: []const f32, window: []const f32, out: []Complex) void {
+        const n = r.n;
+        std.debug.assert(frame.len == n and window.len == n and out.len == n / 2 + 1);
+        for (r.buf, frame, window) |*b, x, w| b.* = x * w;
+        pffft_transform_ordered(r.setup, r.buf.ptr, r.buf.ptr, r.work.ptr, pffft_forward);
+        out[0] = .{ .re = r.buf[0], .im = 0 };
+        out[n / 2] = .{ .re = r.buf[1], .im = 0 };
+        for (1..n / 2) |k| out[k] = .{ .re = r.buf[2 * k], .im = r.buf[2 * k + 1] };
+    }
+
+    /// n·x for x the real signal whose X[0..n/2] inclusive is `spec`.
+    pub fn inverse(r: *Real, spec: []const Complex, x: []f32) void {
+        const n = r.n;
+        std.debug.assert(spec.len == n / 2 + 1 and x.len == n);
+        r.buf[0] = spec[0].re;
+        r.buf[1] = spec[n / 2].re;
+        for (1..n / 2) |k| {
+            r.buf[2 * k] = spec[k].re;
+            r.buf[2 * k + 1] = spec[k].im;
+        }
+        pffft_transform_ordered(r.setup, r.buf.ptr, r.buf.ptr, r.work.ptr, pffft_backward);
+        @memcpy(x, r.buf);
+    }
+
     /// |X[k]|² for k in 0..n/2 inclusive of `frame` × `window`.
     pub fn power(r: *Real, frame: []const f32, window: []const f32, out: []f32) void {
         const n = r.n;

@@ -8,6 +8,8 @@
 const std = @import("std");
 const djinn = @import("djinn");
 const stemcache = @import("stemcache.zig");
+const config = @import("config.zig");
+const Spec = @import("spec.zig").Spec;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Engine = djinn.engine.Engine;
@@ -22,12 +24,18 @@ const batch = 48;
 
 pub const State = enum { none, splitting, ready, failed, unavailable };
 
+/// Whether tracks are split as they load. `offline`: this computer may not
+/// split while a deck plays (spec.zig), stems kept ahead still play; `off`:
+/// set so (`live_stems` in the config folder).
+pub const Live = enum { deciding, on, offline, off };
+
 pub const Stream = struct {
     gpa: Allocator,
     io: Io,
     engine: *Engine,
     cache: *const stemcache.Cache,
     tool: []const []const u8,
+    config_dir: ?[]const u8 = null,
 
     /// Guards the fields below up to `child`. Only the filler frees jobs and
     /// targets, and never holds it while it takes the engine's.
@@ -44,6 +52,8 @@ pub const Stream = struct {
     /// what comes for a track forgotten never lands on the same one asked
     /// again.
     asked: u64 = 0,
+    live: Live = .deciding,
+    spec: ?*const Spec = null,
 
     child: ?std.process.Child = null,
     write_lock: Io.Mutex = .init,
@@ -55,10 +65,36 @@ pub const Stream = struct {
         return .{ .gpa = gpa, .io = io, .engine = engine, .cache = cache, .tool = tool };
     }
 
-    /// Starts djinn-stems and the filler, in place for good: stems from the
-    /// cache work without djinn-stems.
+    /// Starts the filler, then djinn-stems once this computer is known to
+    /// split fast enough: stems from the cache work without it.
     pub fn start(s: *Stream) void {
         s.tasks.concurrent(s.io, filler, .{s}) catch return log.warn("no stems: no thread", .{});
+        s.tasks.concurrent(s.io, decide, .{s}) catch s.spawn();
+    }
+
+    fn decide(s: *Stream) void {
+        var buf: [256]u8 = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&buf);
+        const set = if (s.config_dir) |d| config.read(fba.allocator(), s.io, d, "live_stems") catch null else null;
+        const live: Live = if (set != null and std.mem.eql(u8, set.?, "off")) .off else blk: {
+            const spec = s.spec orelse break :blk .on;
+            while (spec.liveFor(.light) == null) s.io.sleep(.fromMilliseconds(200), .awake) catch return;
+            break :blk if (spec.liveFor(.light).?) .on else .offline;
+        };
+        {
+            s.lock.lockUncancelable(s.io);
+            defer s.lock.unlock(s.io);
+            s.live = live;
+            if (live != .on) s.gone = true;
+        }
+        switch (live) {
+            .offline => log.info("live stems off: stems kept ahead still play", .{}),
+            .off => log.info("live stems off, as set", .{}),
+            else => s.spawn(),
+        }
+    }
+
+    fn spawn(s: *Stream) void {
         s.child = spawn: {
             const argv = std.mem.concat(s.gpa, []const u8, &.{ s.tool, &.{"--serve"} }) catch |err| break :spawn err;
             defer s.gpa.free(argv);
@@ -80,6 +116,12 @@ pub const Stream = struct {
             defer s.lock.unlock(s.io);
             s.gone = true;
         };
+    }
+
+    pub fn liveState(s: *Stream) Live {
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
+        return s.live;
     }
 
     pub fn deinit(s: *Stream) void {

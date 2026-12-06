@@ -219,6 +219,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
             controller.library = l;
             server.library = l;
             l.busy = .{ .ctx = &engine, .f = decksPlaying };
+            l.spec = &server.spec;
             if (config_dir) |d| if (config.read(arena, io, d, "analysis") catch null) |off| {
                 var it = std.mem.tokenizeScalar(u8, off, ' ');
                 while (it.next()) |x| if (std.meta.stringToEnum(Library.Pass, x)) |pass| l.setStopped(pass, true);
@@ -338,6 +339,7 @@ test {
     _ = @import("lists.zig");
     _ = @import("tags.zig");
     _ = @import("sectioncache.zig");
+    _ = @import("spec.zig");
     _ = @import("serato.zig");
     _ = @import("words.zig");
     _ = @import("midi.zig");

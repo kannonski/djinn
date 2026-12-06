@@ -87,6 +87,8 @@ body {
 .sname { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .sname small { color: var(--dim); font-size: .72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sval { margin-left: auto; color: var(--dim); font-size: .74rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.scard.comp { border-style: dashed; }
+.scard .warn { color: #ffc65c; }
 .sdot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--cue); box-shadow: 0 0 8px #34d39988; }
 .serr { color: #f87171; margin: 0; }
 .sfx { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .55rem .4rem; align-items: center; }

@@ -48,6 +48,7 @@ const Stream = @import("stemstream.zig").Stream;
 const streamload = @import("streamload.zig");
 const beatcache = @import("beatcache.zig");
 const sectioncache = @import("sectioncache.zig");
+const spec = @import("spec.zig");
 const Library = @import("library.zig").Library;
 const words_mod = @import("words.zig");
 const places = @import("places.zig");
@@ -94,6 +95,8 @@ pub const Server = struct {
     stems: ?stemcache.Cache = null,
     /// Stems onto the decks, split as they play; from `serve` on.
     stream: ?Stream = null,
+    /// What this computer may do while a deck plays, measured as it starts.
+    spec: spec.Spec,
     beats: ?beatcache.Cache = null,
     /// What a controller browses, if any.
     library: ?*Library = null,
@@ -199,7 +202,12 @@ pub const Server = struct {
             .stems = cache,
             .beats = beat_cache,
             .sections = section_cache,
+            .spec = .{ .engine = engine },
         };
+    }
+
+    fn measure(s: *Server) void {
+        s.spec.measure(s.gpa, s.io, if (s.stems) |c| c.tool else null);
     }
 
     pub fn deinit(s: *Server) void {
@@ -223,8 +231,12 @@ pub const Server = struct {
     pub fn serve(s: *Server, address: Io.net.IpAddress) !void {
         if (s.stems) |*c| {
             s.stream = .init(s.gpa, s.io, s.engine, c, c.tool);
-            s.stream.?.start();
+            s.stream.?.config_dir = s.config_dir;
+            s.stream.?.spec = &s.spec;
         }
+        if (s.beats) |*b| b.spec = &s.spec;
+        s.tasks.concurrent(s.io, measure, .{s}) catch s.spec.tier.store(.offline, .release);
+        if (s.stream) |*x| x.start();
         if (s.marks_dir != null) s.tasks.concurrent(s.io, keepMarks, .{s}) catch log.warn("marks are not kept: no thread", .{});
         s.tasks.concurrent(s.io, freeRetired, .{s}) catch log.warn("replaced tracks are freed only on the next command: no thread", .{});
         if (s.lists != null) s.tasks.concurrent(s.io, keepHistory, .{s}) catch log.warn("no history: no thread", .{});
@@ -807,7 +819,7 @@ pub const Server = struct {
                 s.setSections(d, id, if (kept) |k| .{ .id = id, .state = .ready, .list = k } else .{ .id = id });
                 if (kept != null) continue;
             }
-            if (!std.mem.eql(u8, s.stemsState(d, id), "ready") or s.finding.swap(true, .acquire)) continue;
+            if (!std.mem.eql(u8, s.stemsState(d, id), "ready") or !s.spec.mayRun(.heavy) or s.finding.swap(true, .acquire)) continue;
             s.setSections(d, id, .{ .id = id, .state = .finding });
             s.tasks.concurrent(s.io, sectionsOf, .{ s, d, id }) catch {
                 s.finding.store(false, .release);
@@ -1115,6 +1127,16 @@ pub const Server = struct {
             .level_match = e.level_match.load(.monotonic),
             .transitions = s.tr_gen.load(.monotonic),
             .rack = s.rack.view(s.io),
+            .computer = ComputerMsg{
+                .tier = s.spec.tier.load(.acquire),
+                .speed = if (s.spec.liveFor(.light) != null) s.spec.speed else null,
+                .engine = if (s.spec.liveFor(.light) != null) s.spec.splitter else "",
+                .memory_gb = @intCast(s.spec.memory >> 30),
+                .need = spec.need,
+                .need_gb = spec.memory_needed >> 30,
+                .light_gb = spec.memory_light >> 30,
+                .live_stems = if (s.stream) |*x| x.liveState() else null,
+            },
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
             .decks = .{ .a = decks[0], .b = decks[1] },
             .plan = planMsg(e, &taken_bufs),
@@ -1138,6 +1160,9 @@ pub const Server = struct {
             }) else null,
         });
     }
+
+    /// Which models run while a deck plays (spec.zig), and what decided it.
+    const ComputerMsg = struct { tier: spec.Tier, speed: ?f32, engine: []const u8, memory_gb: u32, need: f32, need_gb: u64, light_gb: u64, live_stems: ?@import("stemstream.zig").Live };
 
     /// The plan armed or running: `at` and `beat` in the outgoing deck's
     /// beats, `beat` < 0 until it starts; `taken`, the controls the DJ took.

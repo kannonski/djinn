@@ -31,6 +31,14 @@
   };
   const NAME: Record<Sec, string> = { audio: 'Audio', ctrl: 'Controller', lib: 'Library', look: 'Display', fx: 'Effects', mix: 'Transitions', phones: 'Phones' };
   const rk = $derived(S()?.rack);
+  const C = $derived(S()?.computer);
+  const ENGINE: Record<string, string> = { mlx: 'Apple GPU', cuda: 'NVIDIA GPU', directml: 'GPU', coreml: 'Mac GPU', cpu: 'CPU' };
+  const times = (x: number) => `${x >= 10 ? x.toFixed(0) : x.toFixed(1)}×`;
+  const compName = $derived(C ? [ENGINE[C.engine] ?? 'No stems engine', C.speed ? times(C.speed) : '', `${C.memory_gb} GB`].filter(Boolean).join(' · ') : '');
+  /** What it falls short of. */
+  const compShort = $derived(
+    C?.tier === 'offline' ? [(C.speed ?? 0) < C.need ? `${times(C.speed ?? 0)} of ${C.need}×` : '', C.memory_gb < C.light_gb ? `${C.memory_gb} of ${C.light_gb} GB` : ''].filter(Boolean).join(' · ') : '',
+  );
   const favs = $derived(rk ? FX_KINDS.filter((k) => isFav(rk, k)).length : 0);
   const shown = $derived(SECS.filter((s) => s !== 'ctrl' || info?.controller));
   const sec = $derived(shown.includes(ui.sec) ? ui.sec : 'audio');
@@ -235,6 +243,26 @@
           </button>
         </div>
         <h3>Analysis{#if L?.scanning}<span class="spill">scanning</span>{/if}</h3>
+        {#if C}
+          <div class="scard static comp">
+            <Icon name="cpu" />
+            {#if C.tier === 'measuring'}
+              <span class="sname"><b>Measuring this computer…</b></span>
+            {:else}
+              <span class="sname">
+                <b>{compName}</b>
+                {#if C.tier === 'live'}
+                  <small>Stems, beats and sections as tracks load</small>
+                {:else if C.tier === 'stems'}
+                  <small>Stems and beats as tracks load · <span class="warn">sections and styles while nothing plays</span></small>
+                {:else}
+                  <small><span class="warn">Only while nothing plays</span>{compShort ? ` · ${compShort}` : ''}</small>
+                {/if}
+              </span>
+              {#if C.tier !== 'offline'}<span class="sdot"></span>{/if}
+            {/if}
+          </div>
+        {/if}
         <div class="acards">
           {#each done as [what, n, pass]}
             {@const k = L && L.total ? n / L.total : 0}

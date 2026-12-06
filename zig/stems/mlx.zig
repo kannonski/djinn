@@ -10,6 +10,7 @@ pub const Array = extern struct { ctx: ?*anyopaque = null };
 pub const Stream = extern struct { ctx: ?*anyopaque = null };
 pub const VecArray = extern struct { ctx: ?*anyopaque = null };
 pub const Closure = extern struct { ctx: ?*anyopaque = null };
+const Device = extern struct { ctx: ?*anyopaque = null };
 
 pub const Dtype = enum(c_int) { bool, uint8, uint16, uint32, uint64, int8, int16, int32, int64, float16, float32, float64, bfloat16, complex64 };
 const fft_norm_backward: c_int = 0;
@@ -25,6 +26,9 @@ extern fn mlx_array_size(a: Array) usize;
 extern fn mlx_array_dtype(a: Array) Dtype;
 extern fn mlx_array_data_float32(a: Array) ?[*]const f32;
 extern fn mlx_default_gpu_stream_new() Stream;
+extern fn mlx_default_cpu_stream_new() Stream;
+extern fn mlx_device_new_type(t: c_int, index: c_int) Device;
+extern fn mlx_set_default_device(d: Device) c_int;
 extern fn mlx_stream_free(s: Stream) c_int;
 extern fn mlx_vector_array_new() VecArray;
 extern fn mlx_vector_array_new_data(data: [*]const Array, n: usize) VecArray;
@@ -214,12 +218,23 @@ pub fn Compiled(comptime Payload: type, comptime f: fn (*Payload, *Ctx, Array) E
     };
 }
 
+/// DJINN_DEVICE=cpu runs the models on MLX's CPU backend, as on a computer
+/// without a GPU MLX can use.
+pub fn onCpu() bool {
+    const v = std.c.getenv("DJINN_DEVICE") orelse return false;
+    return std.mem.eql(u8, std.mem.span(v), "cpu");
+}
+
 pub const Ctx = struct {
     gpa: Allocator,
     s: Stream,
     owned: std.ArrayList(Array) = .empty,
 
     pub fn init(gpa: Allocator) Ctx {
+        if (onCpu()) {
+            _ = mlx_set_default_device(mlx_device_new_type(0, 0));
+            return .{ .gpa = gpa, .s = mlx_default_cpu_stream_new() };
+        }
         return .{ .gpa = gpa, .s = mlx_default_gpu_stream_new() };
     }
 

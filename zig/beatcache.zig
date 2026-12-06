@@ -5,6 +5,7 @@
 //! are used.
 
 const std = @import("std");
+const Spec = @import("spec.zig").Spec;
 const djinn = @import("djinn");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -19,6 +20,8 @@ pub const Cache = struct {
     tool: []const []const u8,
     /// The sections kept (sectioncache.zig): their allin1 downbeats pick a club track's bar 1.
     sections: ?Io.Dir = null,
+    /// Unset or allowing: djinn-beats may run as a track loads.
+    spec: ?*const Spec = null,
 
     pub fn source(c: *Cache) djinn.track.BeatSource {
         return .{ .ctx = c, .get = get };
@@ -27,7 +30,7 @@ pub const Cache = struct {
     fn get(ctx: *anyopaque, gpa: Allocator, io: Io, d: djinn.track.Decoded, id: u64) ?djinn.netbeats.NetBeats {
         const c: *Cache = @ptrCast(@alignCast(ctx));
         var n = c.fetch(gpa, io, d, id) catch |err| {
-            if (err != error.Canceled) log.warn("analysis beats instead: {t}", .{err});
+            if (err != error.Canceled and err != error.NotWhilePlaying) log.warn("analysis beats instead: {t}", .{err});
             return null;
         };
         if (c.sections) |dir| n.peaks = peaksOf(gpa, io, dir, id);
@@ -38,6 +41,7 @@ pub const Cache = struct {
         var name_buf: [32]u8 = undefined;
         const name = std.fmt.bufPrint(&name_buf, "{x:0>16}.beats", .{id}) catch unreachable;
         if (try djinn.netbeats.read(gpa, io, c.dir, name)) |n| return n;
+        if (c.spec) |x| if (!x.mayRun(.light)) return error.NotWhilePlaying;
 
         // Mono is all djinn-beats uses (Beat This! averages the channels).
         var in_buf: [32]u8 = undefined;

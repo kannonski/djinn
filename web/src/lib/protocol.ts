@@ -134,6 +134,23 @@ export interface State {
   decks: Record<DeckId, DeckState>;
   plan: PlanState | null;
   library: LibraryState | null;
+  computer: Computer;
+}
+
+/** Which models run while a deck plays. Where djinn-stems splits `need`
+ * times faster than playback: stems and beats with `light_gb` of memory,
+ * sections, styles and moods too with `need_gb`. The rest runs only while
+ * nothing plays; what is already analysed is used everywhere. */
+export interface Computer {
+  tier: 'measuring' | 'live' | 'stems' | 'offline';
+  speed: number | null;
+  /** The engine djinn-stems picked: mlx, cuda, directml, coreml or cpu. */
+  engine: string;
+  memory_gb: number;
+  need: number;
+  need_gb: number;
+  light_gb: number;
+  live_stems: 'deciding' | 'on' | 'offline' | 'off' | null;
 }
 
 export type Command =

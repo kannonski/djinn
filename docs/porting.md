@@ -27,7 +27,7 @@ a new machine.
 | Decoding | `zig/decode.zig` | miniaudio for MP3, FLAC and WAV everywhere; M4A and the rest through FFmpeg (built into the bundle, or `ffmpeg` on PATH). |
 | MIDI | `zig/midi.zig`, `zig/midi/*.zig` | one backend per OS behind one interface (below). |
 | Everything else | `zig/platform.zig` | mapping a file, ending a child process, the computer's name, Ctrl-C. |
-| The models | `zig/stems/*.zig` | MLX, on Apple GPUs (below). |
+| The models | `zig/stems/*.zig` | MLX on Apple GPUs; stems also on ONNX Runtime (below). |
 | The app | `zig/app.zig`, `zig/bundle.zig` | the macOS app and its menu bar item. |
 
 ## What is missing
@@ -54,10 +54,26 @@ Apple's GPU. Without them djinn still finds the beat grid and the key itself
 (`zig/analysis.zig`, `zig/keynet.zig`); there are no stems, sections or
 styles.
 
-MLX also runs on Linux with CUDA or on the CPU, so the first step there is
-building `zig/bundle/mlx.zig` without Metal. Windows would need another
-runtime under the same tools (`zig/stems/main.zig` and the others), such as
-ONNX Runtime.
+djinn-stems already splits on ONNX Runtime too (`zig/stems/ort.zig`,
+`zig/stems/scnet_ort.zig`): CUDA, DirectML, Core ML or the CPU, beside MLX.
+It times every engine it can run the first time and keeps the fastest
+(`djinn-stems --engine`). The host reads that speed and the memory at start
+(`zig/spec.zig`): at 3× playback and 16 GB everything runs while a deck
+plays, with 8 GB stems and beats only, below that the models run only while
+no deck plays. Analysis made ahead is used on any computer.
+
+Still missing:
+
+- building djinn-stems without MLX, so it builds on Linux and Windows;
+- the SCNet network for ONNX Runtime: exported from MSST's PyTorch model
+  with the STFT outside and the FFTs as matrix products, but the export
+  script is not in the repository yet, nor a place to download the network
+  and ONNX Runtime from;
+- beats, sections, styles and moods on ONNX Runtime the same way, or on MLX,
+  which also runs on Linux with CUDA or on the CPU (`zig/bundle/mlx.zig`
+  built without Metal);
+- on the CPU engine, a cap on the threads live work takes, and stems and
+  beats at most while a deck plays: the models would compete with the sound.
 
 ### Windows details
 
