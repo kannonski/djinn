@@ -1,6 +1,7 @@
 //! Which engine runs the models here: MLX where this build has it (Apple's
-//! GPU, or NVIDIA's with an mlx-c built for CUDA), else ONNX Runtime on what
-//! djinn-stems timed fastest. Every tool takes --backend; auto is that pick.
+//! GPU, the CPU on Linux, or NVIDIA's GPU with an mlx-c built for CUDA), else
+//! ONNX Runtime on what djinn-stems timed fastest. Every tool takes --backend;
+//! auto is that pick.
 
 const std = @import("std");
 const options = @import("build_options");
@@ -14,10 +15,10 @@ pub const has_mlx = options.mlx;
 pub const Backend = enum { auto, mlx, cpu, coreml, cuda, directml };
 
 pub const backends_usage =
-    \\  --backend B      mlx (Apple GPU, or NVIDIA with mlx-c built for CUDA),
-    \\                   cuda (NVIDIA GPU), directml (GPU on Windows), coreml or
-    \\                   cpu (ONNX Runtime), auto: what djinn-stems --engine
-    \\                   picked here (default)
+    \\  --backend B      mlx (Apple GPU, the CPU on Linux, or NVIDIA with mlx-c
+    \\                   built for CUDA), cuda (NVIDIA GPU), directml (GPU on
+    \\                   Windows), coreml or cpu (ONNX Runtime), auto: what
+    \\                   djinn-stems --engine picked here (default)
     \\  --threads N      ONNX Runtime's CPU threads (default: one a core)
     \\
 ;

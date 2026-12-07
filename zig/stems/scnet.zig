@@ -75,8 +75,9 @@ pub const Model = struct {
         errdefer gpa.destroy(m);
         m.ctx = Ctx.init(gpa);
         errdefer m.ctx.deinit();
-        m.dtype = dtype;
-        var l: Loader = .{ .ctx = &m.ctx, .ck = &ck, .dtype = dtype };
+        // Most CPUs emulate float16, ten times slower.
+        m.dtype = if (mlx.onCpu()) .float32 else dtype;
+        var l: Loader = .{ .ctx = &m.ctx, .ck = &ck, .dtype = m.dtype };
 
         m.first = try matrix(&m.ctx, try l.get("first_conv.weight", .{}));
         for (&m.enc, 0..) |*e, i| {

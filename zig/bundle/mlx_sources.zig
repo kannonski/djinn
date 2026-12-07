@@ -117,6 +117,21 @@ pub const core = [_][]const u8{
     "mlx/utils.cpp",
 };
 
+/// In place of the GPU backends, the bnns.cpp GEMMs and JACCL on Linux
+/// (-DMLX_BUILD_METAL=OFF), next to the rest of `core`.
+pub const cpu_only = [_][]const u8{
+    "mlx/backend/cpu/gemms/simd_bf16.cpp",
+    "mlx/backend/cpu/gemms/simd_fp16.cpp",
+    "mlx/backend/metal/no_metal.cpp",
+    "mlx/backend/no_gpu/allocator.cpp",
+    "mlx/backend/no_gpu/device_info.cpp",
+    "mlx/backend/no_gpu/eval.cpp",
+    "mlx/backend/no_gpu/event.cpp",
+    "mlx/backend/no_gpu/fence.cpp",
+    "mlx/backend/no_gpu/primitives.cpp",
+    "mlx/distributed/jaccl/no_jaccl.cpp",
+};
+
 /// The JACCL distributed backend's library, which core's jaccl.cpp calls.
 pub const jaccl = [_][]const u8{
     "mlx/distributed/jaccl/lib/jaccl/jaccl.cpp",

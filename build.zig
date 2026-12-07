@@ -30,16 +30,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet.zig"), .target = target, .imports = &.{.{ .name = "djinn", .module = djinn }} }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet_ort.zig"), .target = target, .imports = &.{.{ .name = "djinn", .module = djinn }} }) })).step);
 
-    // Always ReleaseFast, whatever -Doptimize says.
-    const fast = b.createModule(.{
-        .root_source_file = b.path("zig/root.zig"),
-        .target = target,
-        .optimize = .ReleaseFast,
-    });
-    addPffft(b, fast);
-    addSoxr(b, fast);
-    addMiniaudio(b, fast);
-    addConfig(b, fast, false);
+    const fast = fastModule(b, target);
     const bench = b.addExecutable(.{
         .name = "djinn-bench",
         .root_module = b.createModule(.{
@@ -84,39 +75,87 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run the engine host: zig build run -- [options]").dependOn(&run_host.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_mod })).step);
 
-    // The analysis tools: on the GPU through mlx-c (Apple's, or NVIDIA's with
-    // an mlx-c built for CUDA), and on ONNX Runtime everywhere (zig/stems/engine.zig).
-    const mlx_prefix = b.option([]const u8, "mlx", "mlx-c install prefix (default /opt/homebrew on macOS; elsewhere, an mlx-c to build with, else ONNX Runtime alone)");
-    const with_mlx = target.result.os.tag == .macos or mlx_prefix != null;
-    const tool_options = b.addOptions();
-    tool_options.addOption(bool, "mlx", with_mlx);
-    const tools = [_]struct { name: []const u8, root: []const u8, step: []const u8, about: []const u8 }{
-        .{ .name = "djinn-stems", .root = "zig/stems/main.zig", .step = "stems", .about = "Build djinn-stems, SCNet Roformer stems" },
-        .{ .name = "djinn-beats", .root = "zig/stems/beats.zig", .step = "beats", .about = "Build djinn-beats, Beat This! beats and downbeats" },
-        .{ .name = "djinn-styles", .root = "zig/stems/styles.zig", .step = "styles", .about = "Build djinn-styles, MAEST music styles" },
-        .{ .name = "djinn-sections", .root = "zig/stems/sections.zig", .step = "sections", .about = "Build djinn-sections, All-In-One song sections" },
-        .{ .name = "djinn-moods", .root = "zig/stems/moods.zig", .step = "moods", .about = "Build djinn-moods, EffNet-Discogs vocals, timbre and moods" },
-    };
+    // The analysis tools: on MLX (Apple's GPU, the CPU on Linux, or NVIDIA's
+    // GPU with an mlx-c built for CUDA) and on ONNX Runtime everywhere
+    // (zig/stems/engine.zig).
+    const mlx_prefix = b.option([]const u8, "mlx", "mlx-c install prefix (default /opt/homebrew on macOS; on Linux one built for CUDA, say, else MLX for the CPU is built here; on Windows, ONNX Runtime alone without it)");
+    const levels = b.option(bool, "levels", "x86-64 Linux: the tools once a CPU level, in bin/x86-64-v2, -v3 and -v4; djinn starts the highest this CPU runs") orelse false;
     const tools_step = b.step("tools", "Build the five analysis tools");
+    if (levels and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
+        for (x86_levels) |l| {
+            var query = target.query;
+            query.cpu_model = .{ .explicit = l.model };
+            const t = b.resolveTargetQuery(query);
+            addTools(b, t, fastModule(b, t), mlx_prefix, tools_step, b.fmt("bin/{s}", .{l.dir}));
+        }
+    } else addTools(b, target, fast, mlx_prefix, tools_step, null);
+
+    if (target.result.os.tag == .macos) addBundle(b, target);
+}
+
+/// Always ReleaseFast, whatever -Doptimize says.
+fn fastModule(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module {
+    const mod = b.createModule(.{
+        .root_source_file = b.path("zig/root.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+    });
+    addPffft(b, mod);
+    addSoxr(b, mod);
+    addMiniaudio(b, mod);
+    addConfig(b, mod, false);
+    return mod;
+}
+
+const tools = [_]struct { name: []const u8, root: []const u8, step: []const u8, about: []const u8 }{
+    .{ .name = "djinn-stems", .root = "zig/stems/main.zig", .step = "stems", .about = "Build djinn-stems, SCNet Roformer stems" },
+    .{ .name = "djinn-beats", .root = "zig/stems/beats.zig", .step = "beats", .about = "Build djinn-beats, Beat This! beats and downbeats" },
+    .{ .name = "djinn-styles", .root = "zig/stems/styles.zig", .step = "styles", .about = "Build djinn-styles, MAEST music styles" },
+    .{ .name = "djinn-sections", .root = "zig/stems/sections.zig", .step = "sections", .about = "Build djinn-sections, All-In-One song sections" },
+    .{ .name = "djinn-moods", .root = "zig/stems/moods.zig", .step = "moods", .about = "Build djinn-moods, EffNet-Discogs vocals, timbre and moods" },
+};
+
+/// The folders of -Dlevels, as zig/main.zig looks for them.
+const x86_levels = [_]struct { dir: []const u8, model: *const std.Target.Cpu.Model }{
+    .{ .dir = "x86-64-v2", .model = &std.Target.x86.cpu.x86_64_v2 },
+    .{ .dir = "x86-64-v3", .model = &std.Target.x86.cpu.x86_64_v3 },
+    .{ .dir = "x86-64-v4", .model = &std.Target.x86.cpu.x86_64_v4 },
+};
+
+/// The five tools for `target`, in `dir` (else bin/, with a step each).
+fn addTools(b: *std.Build, target: std.Build.ResolvedTarget, djinn: *std.Build.Module, mlx_prefix: ?[]const u8, tools_step: *std.Build.Step, dir: ?[]const u8) void {
+    const os = target.result.os.tag;
+    const mlx_cpu = if (os == .linux and mlx_prefix == null) mlxCpu(b, target) else null;
+    const with_mlx = os == .macos or mlx_prefix != null or mlx_cpu != null;
+    const options = b.addOptions();
+    options.addOption(bool, "mlx", with_mlx);
     for (tools) |t| {
         const mod = b.createModule(.{
             .root_source_file = b.path(t.root),
             .target = target,
             .optimize = .ReleaseFast,
-            .imports = &.{ .{ .name = "djinn", .module = fast }, .{ .name = "build_options", .module = tool_options.createModule() } },
+            .imports = &.{ .{ .name = "djinn", .module = djinn }, .{ .name = "build_options", .module = options.createModule() } },
             .link_libc = true,
         });
-        if (with_mlx) {
+        if (mlx_cpu) |lib| {
+            mod.linkLibrary(lib);
+            mod.link_libcpp = true;
+        } else if (with_mlx) {
             mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{mlx_prefix orelse "/opt/homebrew"}) });
             mod.linkSystemLibrary("mlxc", .{});
         }
         const exe = b.addExecutable(.{ .name = t.name, .root_module = mod });
-        const install = b.addInstallArtifact(exe, .{});
-        b.step(t.step, t.about).dependOn(&install.step);
+        const install = b.addInstallArtifact(exe, if (dir) |d| .{ .dest_dir = .{ .override = .{ .custom = d } } } else .{});
+        if (dir == null) b.step(t.step, t.about).dependOn(&install.step);
         tools_step.dependOn(&install.step);
     }
+}
 
-    if (target.result.os.tag == .macos) addBundle(b, target);
+/// MLX on the CPU, built here (zig/bundle/mlx.zig); null until fetched.
+fn mlxCpu(b: *std.Build, target: std.Build.ResolvedTarget) ?*std.Build.Step.Compile {
+    const deps: [4]?*std.Build.Dependency = .{ b.lazyDependency("mlx", .{}), b.lazyDependency("mlx_c", .{}), b.lazyDependency("json", .{}), b.lazyDependency("fmt", .{}) };
+    for (deps) |d| if (d == null) return null;
+    return bundle_mlx.buildCpu(b, target, .{ .mlx = deps[0].?, .mlx_c = deps[1].?, .json = deps[2].?, .fmt = deps[3].? });
 }
 
 /// One binary, zig-out/bundle/djinn: the host with its tools as subcommands,

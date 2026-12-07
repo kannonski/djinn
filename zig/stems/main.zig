@@ -1,6 +1,7 @@
 //! djinn-stems: split a track into drums, bass, other and vocals with SCNet
-//! Roformer, on whichever engine splits fastest on this computer: MLX on an
-//! Apple GPU, or ONNX Runtime on a GPU it has a provider for or on the CPU.
+//! Roformer, on whichever engine splits fastest on this computer: MLX (on an
+//! Apple GPU, or the CPU on Linux), or ONNX Runtime on a GPU it has a provider
+//! for or on the CPU.
 //! Writes DIR/<source>.wav, float32 stereo 44.1 kHz.
 
 const std = @import("std");
@@ -30,15 +31,17 @@ const usage =
     \\  --overlap F      fraction of each segment (8 s) shared with the next
     \\                   (default: 0.25)
     \\  --no-compile     run the graph eagerly instead of compiling it
-    \\  --float32        float32 throughout (default: float16 weights and
-    \\                   activations, redone in float32 if they overflow)
+    \\  --float32        float32 throughout (default on the CPU; on the GPU
+    \\                   float16 weights and activations, redone in float32 if
+    \\                   they overflow)
     \\  --from SECS      separate segment by segment from SECS on, then back
     \\                   (as --serve does)
     \\  --serve          no FILE: tracks come on stdin and stems go to stdout
     \\                   piece by piece, the frames wanted first (see serve.zig)
-    \\  --backend B      mlx (Apple GPU), cuda (NVIDIA GPU), directml (GPU on
-    \\                   Windows), coreml (Mac GPU) or cpu, the last four on ONNX
-    \\                   Runtime; auto (default): the fastest of them here
+    \\  --backend B      mlx (Apple GPU, the CPU on Linux), cuda (NVIDIA GPU),
+    \\                   directml (GPU on Windows), coreml (Mac GPU) or cpu, the
+    \\                   last four on ONNX Runtime; auto (default): the fastest
+    \\                   of them here
     \\  --onnx FILE      the network for ONNX Runtime, scnet_roformer.onnx
     \\                   (default: in ~/.cache/djinn)
     \\  --threads N      ONNX Runtime's CPU threads (default: its choice)
@@ -143,6 +146,7 @@ pub fn main(init: std.process.Init) !void {
     if (!mlx_runs) return error.NoAppleGpu;
     run.weights = try engines.weightsPath();
     mlx.init();
+    if (mlx.onCpu()) run.dtype = .float32;
     if (serving) return serve.run(gpa, io, .{ .mlx = run.weights }, run.opts.overlap);
     const file = path.?;
     const t0 = Io.Timestamp.now(io, .awake);

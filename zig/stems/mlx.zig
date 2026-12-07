@@ -29,6 +29,9 @@ extern fn mlx_default_gpu_stream_new() Stream;
 extern fn mlx_default_cpu_stream_new() Stream;
 extern fn mlx_device_new_type(t: c_int, index: c_int) Device;
 extern fn mlx_set_default_device(d: Device) c_int;
+extern fn mlx_device_is_available(avail: *bool, d: Device) c_int;
+extern fn mlx_device_free(d: Device) c_int;
+extern fn mlx_disable_compile() c_int;
 extern fn mlx_stream_free(s: Stream) c_int;
 extern fn mlx_vector_array_new() VecArray;
 extern fn mlx_vector_array_new_data(data: [*]const Array, n: usize) VecArray;
@@ -104,6 +107,8 @@ fn onError(msg: [*:0]const u8, _: ?*anyopaque) callconv(.c) void {
 /// message instead and return error.Mlx.
 pub fn init() void {
     mlx_set_error_handler(onError, null, null);
+    // On the CPU, compiling runs a C++ compiler at first use and gains nothing.
+    if (onCpu()) _ = mlx_disable_compile();
 }
 
 /// How much MLX keeps of the buffers it frees, for reuse; by default up to
@@ -218,11 +223,14 @@ pub fn Compiled(comptime Payload: type, comptime f: fn (*Payload, *Ctx, Array) E
     };
 }
 
-/// DJINN_DEVICE=cpu runs the models on MLX's CPU backend, as on a computer
-/// without a GPU MLX can use.
+/// The models run on MLX's CPU backend: with no GPU MLX can use (its Linux
+/// build here), or DJINN_DEVICE=cpu.
 pub fn onCpu() bool {
-    const v = std.c.getenv("DJINN_DEVICE") orelse return false;
-    return std.mem.eql(u8, std.mem.span(v), "cpu");
+    if (std.c.getenv("DJINN_DEVICE")) |v| if (std.mem.eql(u8, std.mem.span(v), "cpu")) return true;
+    const gpu = mlx_device_new_type(1, 0);
+    defer _ = mlx_device_free(gpu);
+    var avail = false;
+    return mlx_device_is_available(&avail, gpu) != 0 or !avail;
 }
 
 pub const Ctx = struct {

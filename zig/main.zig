@@ -266,7 +266,6 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     return server.restart.load(.acquire);
 }
 
-
 fn decksPlaying(ctx: *anyopaque) bool {
     const e: *djinn.engine.Engine = @ptrCast(@alignCast(ctx));
     for (&e.decks) |*d| if (d.playing.load(.monotonic)) return true;
@@ -285,15 +284,32 @@ fn printDevice(_: void, d: output.Device) void {
 }
 
 /// What starts tool `name`: this binary and `name` when bundled, else
-/// djinn-`name` next to this binary, else on PATH.
+/// djinn-`name` next to this binary (in the folder of the highest CPU level
+/// this computer runs, built with -Dlevels), else on PATH.
 fn tool(init: std.process.Init, bundled: bool, name: []const u8) ![]const []const u8 {
     const a = init.arena.allocator();
     if (bundled) return a.dupe([]const u8, &.{ try std.process.executablePathAlloc(init.io, a), name });
     const exe = try std.fmt.allocPrint(a, "djinn-{s}", .{name});
     const dir = std.process.executableDirPathAlloc(init.io, a) catch return a.dupe([]const u8, &.{exe});
+    for (cpuLevels(init.io)) |level| {
+        const p = try std.fs.path.join(a, &.{ dir, level, exe });
+        if (std.Io.Dir.cwd().access(init.io, p, .{})) |_| return a.dupe([]const u8, &.{p}) else |_| {}
+    }
     const p = try std.fs.path.join(a, &.{ dir, exe });
     std.Io.Dir.cwd().access(init.io, p, .{}) catch return a.dupe([]const u8, &.{exe});
     return a.dupe([]const u8, &.{p});
+}
+
+/// build.zig's -Dlevels folders this CPU runs, highest first.
+fn cpuLevels(io: std.Io) []const []const u8 {
+    const names = [_][]const u8{ "x86-64-v4", "x86-64-v3", "x86-64-v2" };
+    if (builtin.cpu.arch != .x86_64 or builtin.os.tag != .linux) return &.{};
+    const f = (std.zig.system.resolveTargetQuery(io, .{}) catch return &.{}).cpu.features;
+    const x86 = std.Target.x86;
+    if (x86.featureSetHasAll(f, .{ .avx512f, .avx512bw, .avx512cd, .avx512dq, .avx512vl })) return &names;
+    if (x86.featureSetHasAll(f, .{ .avx2, .bmi, .bmi2, .f16c, .fma, .lzcnt, .movbe, .xsave })) return names[1..];
+    if (x86.featureSetHasAll(f, .{ .cx16, .popcnt, .sahf, .sse4_2, .ssse3 })) return names[2..];
+    return &.{};
 }
 
 /// The files of `from` that `to` lacks, copied there.

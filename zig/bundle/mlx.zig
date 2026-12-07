@@ -1,6 +1,7 @@
-//! MLX and mlx-c as one static library for the bundle, built as MLX's CMake
-//! builds them (mlx_sources.zig); the Metal kernels go through Xcode's
-//! compiler, and MLX's own scripts turn the rest into source for first use.
+//! MLX and mlx-c as one static library, built as MLX's CMake builds them
+//! (mlx_sources.zig): for the bundle on Apple's GPU, whose Metal kernels go
+//! through Xcode's compiler and MLX's own scripts turn the rest into source for
+//! first use; and on the CPU alone for Linux's tools (buildCpu).
 
 const std = @import("std");
 const sources = @import("mlx_sources.zig");
@@ -71,4 +72,59 @@ pub fn build(b: *std.Build, target: std.Build.ResolvedTarget, d: Deps) Mlx {
     const lib = b.addLibrary(.{ .name = "mlx", .root_module = mod, .linkage = .static });
     for ([_][]const u8{ "Metal", "Foundation", "QuartzCore", "Accelerate", "IOKit" }) |f| mod.linkFramework(f, .{});
     return .{ .lib = lib, .metallib = metallib, .includes = includes };
+}
+
+pub const CpuDeps = struct {
+    mlx: *std.Build.Dependency,
+    mlx_c: *std.Build.Dependency,
+    json: *std.Build.Dependency,
+    fmt: *std.Build.Dependency,
+};
+
+const cpu_flags = [_][]const u8{ "-std=gnu++20", "-O3", "-DNDEBUG", "-fPIC", "-w", "-fvisibility=hidden", "-fvisibility-inlines-hidden", "-DFMT_HEADER_ONLY=1", "-DMLX_STATIC" };
+
+/// Patched by mlx_cpu/*.patch: depthwise and 1×1 convolutions, contiguous copies.
+const patched = [_][]const u8{ "conv", "copy" };
+
+/// MLX and mlx-c on the CPU alone, for Linux, as its CMake builds them there,
+/// with djinn's changes in mlx_cpu/: vector loops for any CPU (vec_simd.h),
+/// the patches, and a BLAS loaded at run time (blas.c).
+pub fn buildCpu(b: *std.Build, target: std.Build.ResolvedTarget, d: CpuDeps) *std.Build.Step.Compile {
+    const root = d.mlx.path("");
+    const own = b.path("zig/bundle/mlx_cpu");
+    // Its debug info would be 140 MB of each tool's 165.
+    const mod = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .strip = true, .link_libc = true, .link_libcpp = true });
+    // Ahead of MLX's own: our simd/type.h, cblas.h and lapack.h.
+    for ([_]LazyPath{ own.path(b, "include"), d.mlx_c.path(""), root, d.json.path("single_include/nlohmann"), d.fmt.path("include") }) |p| mod.addIncludePath(p);
+
+    var files: std.ArrayList([]const u8) = .empty;
+    for (sources.core) |f| {
+        if (std.mem.startsWith(u8, f, "mlx/backend/metal/") or std.mem.startsWith(u8, f, "mlx/backend/gpu/")) continue;
+        if (eql(f, "mlx/backend/cpu/gemms/bnns.cpp") or eql(f, "mlx/distributed/jaccl/jaccl.cpp")) continue;
+        if (for (patched) |p| {
+            if (eql(f, b.fmt("mlx/backend/cpu/{s}.cpp", .{p}))) break true;
+        } else false) continue;
+        files.append(b.allocator, f) catch @panic("OOM");
+    }
+    files.appendSlice(b.allocator, &sources.cpu_only) catch @panic("OOM");
+    mod.addCSourceFiles(.{ .root = root, .files = files.items, .flags = &cpu_flags });
+    mod.addCSourceFile(.{ .file = d.mlx.path("mlx/version.cpp"), .flags = &(cpu_flags ++ [_][]const u8{"-DMLX_VERSION=\"0.32.5\""}) });
+    for (patched) |p| {
+        const run = b.addSystemCommand(&.{ "patch", "-s", "-o" });
+        const out = run.addOutputFileArg(b.fmt("{s}.cpp", .{p}));
+        run.addFileArg(d.mlx.path(b.fmt("mlx/backend/cpu/{s}.cpp", .{p})));
+        run.addFileArg(own.path(b, b.fmt("{s}.patch", .{p})));
+        mod.addCSourceFile(.{ .file = out, .flags = &cpu_flags });
+    }
+    mod.addCSourceFile(.{ .file = own.path(b, "compiled_preamble.cpp"), .flags = &cpu_flags });
+    mod.addCSourceFile(.{ .file = own.path(b, "blas.c"), .flags = &.{"-O2"} });
+
+    const fast_flags = b.allocator.dupe([]const u8, &(cpu_flags ++ [_][]const u8{ "-include", b.root.joinString(b.allocator, "zig/bundle/mlx_c_fast.h") catch @panic("OOM") })) catch @panic("OOM");
+    for (mlx_c) |f| mod.addCSourceFile(.{ .file = d.mlx_c.path(b.fmt("mlx/c/{s}.cpp", .{f})), .flags = if (eql(f, "fast")) fast_flags else &cpu_flags });
+    for ([_][]const u8{ "dl", "pthread", "m" }) |l| mod.linkSystemLibrary(l, .{});
+    return b.addLibrary(.{ .name = "mlx", .root_module = mod, .linkage = .static });
+}
+
+fn eql(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
 }

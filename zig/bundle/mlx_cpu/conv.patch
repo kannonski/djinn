@@ -1,0 +1,134 @@
+--- a/mlx/backend/cpu/conv.cpp
++++ b/mlx/backend/cpu/conv.cpp
+@@ -1156,6 +1156,114 @@
+       in_dilation,
+       flip,
+       stream);
++}
++
++// 1x1, stride 1, no padding: the input is already the product's matrix.
++void pointwise_conv_cpu(const array& in, const array& wt, array out, Stream stream) {
++  auto& encoder = cpu::get_command_encoder(stream);
++  encoder.set_input_array(in);
++  encoder.set_input_array(wt);
++  encoder.set_output_array(out);
++  encoder.dispatch([in_ptr = in.data<float>(),
++                    wt_ptr = wt.data<float>(),
++                    out_ptr = out.data<float>(),
++                    M = int(in.size() / in.shape(-1)),
++                    C = in.shape(-1),
++                    O = wt.shape(0)]() {
++    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, M, O, C, 1.0f, in_ptr, C, wt_ptr, C, 0.0f, out_ptr, O);
++  });
++}
++
++bool is_pointwise(
++    const array& in,
++    const array& wt,
++    const std::vector<int>& padding_lo,
++    const std::vector<int>& padding_hi,
++    const std::vector<int>& wt_strides,
++    const std::vector<int>& wt_dilation,
++    const std::vector<int>& in_dilation,
++    bool flip) {
++  if (flip || in.dtype() != float32 || wt.dtype() != float32 ||
++      !in.flags().row_contiguous || !wt.flags().row_contiguous ||
++      wt.shape(-1) != in.shape(-1)) {
++    return false;
++  }
++  for (int i = 1; i < wt.ndim() - 1; ++i) {
++    if (wt.shape(i) != 1) {
++      return false;
++    }
++  }
++  for (size_t i = 0; i < wt_strides.size(); ++i) {
++    if (wt_strides[i] != 1 || padding_lo[i] != 0 || padding_hi[i] != 0 ||
++        in_dilation[i] != 1) {
++      return false;
++    }
++  }
++  return true;
++}
++
++// Depthwise (one filter a channel), channels last: vectorized over channels.
++void depthwise_conv_2D_cpu(
++    const array& in,
++    const array& wt,
++    array out,
++    const std::vector<int>& padding_lo,
++    const std::vector<int>& wt_strides,
++    const std::vector<int>& wt_dilation,
++    Stream stream) {
++  auto& encoder = cpu::get_command_encoder(stream);
++  encoder.set_input_array(in);
++  encoder.set_input_array(wt);
++  encoder.set_output_array(out);
++  encoder.dispatch([in_ptr = in.data<float>(),
++                    wt_ptr = wt.data<float>(),
++                    out_ptr = out.data<float>(),
++                    N = in.shape(0),
++                    iH = in.shape(1),
++                    iW = in.shape(2),
++                    C = in.shape(3),
++                    oH = out.shape(1),
++                    oW = out.shape(2),
++                    kH = wt.shape(1),
++                    kW = wt.shape(2),
++                    sH = wt_strides[0],
++                    sW = wt_strides[1],
++                    pH = padding_lo[0],
++                    pW = padding_lo[1],
++                    dH = wt_dilation[0],
++                    dW = wt_dilation[1]]() {
++    std::vector<float> w(size_t(kH) * kW * C);
++    for (int c = 0; c < C; ++c) {
++      for (int k = 0; k < kH * kW; ++k) {
++        w[size_t(k) * C + c] = wt_ptr[size_t(c) * kH * kW + k];
++      }
++    }
++    for (int n = 0; n < N; ++n) {
++      for (int oy = 0; oy < oH; ++oy) {
++        for (int ox = 0; ox < oW; ++ox) {
++          float* o = out_ptr + ((size_t(n) * oH + oy) * oW + ox) * C;
++          std::fill_n(o, C, 0.0f);
++          for (int ky = 0; ky < kH; ++ky) {
++            int iy = oy * sH - pH + ky * dH;
++            if (iy < 0 || iy >= iH) {
++              continue;
++            }
++            for (int kx = 0; kx < kW; ++kx) {
++              int ix = ox * sW - pW + kx * dW;
++              if (ix < 0 || ix >= iW) {
++                continue;
++              }
++              const float* src = in_ptr + ((size_t(n) * iH + iy) * iW + ix) * C;
++              const float* wk = w.data() + (size_t(ky) * kW + kx) * C;
++              for (int c = 0; c < C; ++c) {
++                o[c] += src[c] * wk[c];
++              }
++            }
++          }
++        }
++      }
++    }
++  });
+ }
+ 
+ void conv_2D_cpu(
+@@ -1170,6 +1278,16 @@
+     bool flip,
+     Stream stream) {
+   const int groups = in.shape().back() / wt.shape().back();
++  if (is_pointwise(in, wt, padding_lo, padding_hi, wt_strides, wt_dilation, in_dilation, flip)) {
++    return pointwise_conv_cpu(in, wt, out, stream);
++  }
++  if (groups > 1 && wt.shape(3) == 1 && wt.shape(0) == groups &&
++      in_dilation[0] == 1 && in_dilation[1] == 1 && !flip &&
++      in.dtype() == float32 && wt.dtype() == float32 &&
++      in.flags().row_contiguous && wt.flags().row_contiguous) {
++    return depthwise_conv_2D_cpu(
++        in, wt, out, padding_lo, wt_strides, wt_dilation, stream);
++  }
+   if (wt_dilation[0] == 1 && wt_dilation[1] == 1 && in_dilation[0] == 1 &&
+       in_dilation[1] == 1 && groups == 1) {
+     return explicit_gemm_conv_ND_cpu(

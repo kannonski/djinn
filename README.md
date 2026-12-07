@@ -50,7 +50,7 @@ and an effect over part of it.
 |---|---|---|---|
 | Decks, mixer, effects, library, the page | yes | builds and plays | builds, untested |
 | Beat grid and key | yes | yes | yes |
-| Stems, sections, styles, moods (the models) | yes, on the GPU (MLX) | on ONNX Runtime (CPU or CUDA), graphs exported by hand | builds, untested |
+| Stems, sections, styles, moods (the models) | yes, on the GPU (MLX) | yes, on the CPU (MLX built in, needs OpenBLAS), or on ONNX Runtime (CUDA) | builds, untested |
 | MIDI controllers | yes | not yet (ALSA) | not yet (WinMM) |
 | One-click app | djinn.app | — | — |
 

@@ -1,0 +1,20 @@
+--- a/mlx/backend/cpu/copy.cpp
++++ b/mlx/backend/cpu/copy.cpp
+@@ -48,6 +48,17 @@
+   auto stride_dst = o_strides[axis];
+   auto N = shape[axis];
+ 
++  if constexpr (D == 1) {
++    // Contiguous rows (slices, concatenation, padding) as one vector copy.
++    if (stride_src == 1 && stride_dst == 1) {
++      if constexpr (std::is_same_v<SrcT, DstT>) {
++        std::copy(src, src + N, dst);
++      } else {
++        std::transform(src, src + N, dst, [](SrcT x) { return static_cast<DstT>(x); });
++      }
++      return;
++    }
++  }
+   for (int i = 0; i < N; i++) {
+     if constexpr (D > 1) {
+       copy_dims<SrcT, DstT, D - 1>(

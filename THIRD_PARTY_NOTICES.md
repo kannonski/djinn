@@ -12,12 +12,15 @@ below, each under its own licence. Libraries are fetched by `zig build` from
 | [PFFFT](https://github.com/marton78/pffft), Julien Pommier, Hayati Ayguen, Dario Mambro | FFTs | BSD-like (FFTPACK licence) |
 | [libsoxr](https://sourceforge.net/projects/soxr/) 0.1.3 | resampling for the beat model | LGPL-2.1-or-later |
 | [FFmpeg](https://ffmpeg.org) 9.1, built LGPL only (no GPL, no nonfree) | decoding M4A and others, in the bundle | LGPL-2.1-or-later |
-| [MLX](https://github.com/ml-explore/mlx) and [mlx-c](https://github.com/ml-explore/mlx-c), Apple Inc. | the models, on Apple GPUs | MIT |
+| [MLX](https://github.com/ml-explore/mlx) and [mlx-c](https://github.com/ml-explore/mlx-c), Apple Inc. | the models, on Apple GPUs and on the CPU on Linux (with djinn's changes in `zig/bundle/mlx_cpu/`) | MIT |
 | [metal-cpp](https://developer.apple.com/metal/cpp/), Apple Inc. | building MLX | Apache-2.0 |
 | [JSON for Modern C++](https://github.com/nlohmann/json), Niels Lohmann | building MLX | MIT |
 | [{fmt}](https://github.com/fmtlib/fmt), Victor Zverovich and contributors | building MLX | MIT |
 | [Svelte](https://svelte.dev), [Vite](https://vite.dev) | the page | MIT |
 | [Lucide](https://lucide.dev) 0.460, Lucide Contributors, with parts of Feather by Cole Bemis | the page's icons, as paths in `web/src/lib/icons.ts` | ISC (Feather's parts MIT) |
+
+On Linux, MLX's matrix products use the computer's own BLAS (OpenBLAS,
+BSD-3-Clause), loaded at run time and not shipped.
 
 The LGPL libraries are linked into djinn; their sources are at the links
 above, and djinn's own sources are in this repository, so anyone can rebuild
