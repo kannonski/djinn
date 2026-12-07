@@ -244,6 +244,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
                 .stems = if (keep_stems) stems_path else null,
                 .kept_stems = if (stems != null) kept_stems else null,
                 .cached_stems = stems_path,
+                .marks = marks_path,
             });
         }
     };
@@ -337,7 +338,6 @@ test {
     _ = @import("places.zig");
     _ = @import("config.zig");
     _ = @import("lists.zig");
-    _ = @import("tags.zig");
     _ = @import("sectioncache.zig");
     _ = @import("spec.zig");
     _ = @import("serato.zig");

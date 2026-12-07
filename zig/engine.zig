@@ -41,7 +41,7 @@ pub const Track = struct {
     /// The analysed beats at `sample_rate`.
     grid: sync.Grid = .{},
     marks: Marks = .{},
-    /// A hash of the decoded audio, which its marks are saved under; 0 while
+    /// marks.trackId of its file, which its marks are saved under; 0 while
     /// a track streams in, until it is all decoded.
     id: u64 = 0,
     /// `samples` are from `std.heap.page_allocator`: zeros as mapped, for a

@@ -28,6 +28,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/allin1.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/onnx.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet.zig"), .target = target, .imports = &.{.{ .name = "djinn", .module = djinn }} }) })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet_ort.zig"), .target = target, .imports = &.{.{ .name = "djinn", .module = djinn }} }) })).step);
 
     // Always ReleaseFast, whatever -Doptimize says.
     const fast = b.createModule(.{
@@ -83,67 +84,39 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run the engine host: zig build run -- [options]").dependOn(&run_host.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_mod })).step);
 
-    // Stem separation on Apple GPUs through mlx-c; built only by `zig build stems`.
-    if (target.result.os.tag == .macos) {
-        const prefix = b.option([]const u8, "mlx", "mlx-c install prefix (default /opt/homebrew)") orelse "/opt/homebrew";
+    // The analysis tools: on the GPU through mlx-c (Apple's, or NVIDIA's with
+    // an mlx-c built for CUDA), and on ONNX Runtime everywhere (zig/stems/engine.zig).
+    const mlx_prefix = b.option([]const u8, "mlx", "mlx-c install prefix (default /opt/homebrew on macOS; elsewhere, an mlx-c to build with, else ONNX Runtime alone)");
+    const with_mlx = target.result.os.tag == .macos or mlx_prefix != null;
+    const tool_options = b.addOptions();
+    tool_options.addOption(bool, "mlx", with_mlx);
+    const tools = [_]struct { name: []const u8, root: []const u8, step: []const u8, about: []const u8 }{
+        .{ .name = "djinn-stems", .root = "zig/stems/main.zig", .step = "stems", .about = "Build djinn-stems, SCNet Roformer stems" },
+        .{ .name = "djinn-beats", .root = "zig/stems/beats.zig", .step = "beats", .about = "Build djinn-beats, Beat This! beats and downbeats" },
+        .{ .name = "djinn-styles", .root = "zig/stems/styles.zig", .step = "styles", .about = "Build djinn-styles, MAEST music styles" },
+        .{ .name = "djinn-sections", .root = "zig/stems/sections.zig", .step = "sections", .about = "Build djinn-sections, All-In-One song sections" },
+        .{ .name = "djinn-moods", .root = "zig/stems/moods.zig", .step = "moods", .about = "Build djinn-moods, EffNet-Discogs vocals, timbre and moods" },
+    };
+    const tools_step = b.step("tools", "Build the five analysis tools");
+    for (tools) |t| {
         const mod = b.createModule(.{
-            .root_source_file = b.path("zig/stems/main.zig"),
+            .root_source_file = b.path(t.root),
             .target = target,
             .optimize = .ReleaseFast,
-            .imports = &.{.{ .name = "djinn", .module = fast }},
+            .imports = &.{ .{ .name = "djinn", .module = fast }, .{ .name = "build_options", .module = tool_options.createModule() } },
             .link_libc = true,
         });
-        mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
-        mod.linkSystemLibrary("mlxc", .{});
-        const stems = b.addExecutable(.{ .name = "djinn-stems", .root_module = mod });
-        b.step("stems", "Build djinn-stems (needs mlx-c: brew install mlx-c)").dependOn(&b.addInstallArtifact(stems, .{}).step);
-        const beats_mod = b.createModule(.{
-            .root_source_file = b.path("zig/stems/beats.zig"),
-            .target = target,
-            .optimize = .ReleaseFast,
-            .imports = &.{.{ .name = "djinn", .module = fast }},
-            .link_libc = true,
-        });
-        beats_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
-        beats_mod.linkSystemLibrary("mlxc", .{});
-        const beats = b.addExecutable(.{ .name = "djinn-beats", .root_module = beats_mod });
-        b.step("beats", "Build djinn-beats, Beat This! on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(beats, .{}).step);
-        const styles_mod = b.createModule(.{
-            .root_source_file = b.path("zig/stems/styles.zig"),
-            .target = target,
-            .optimize = .ReleaseFast,
-            .imports = &.{.{ .name = "djinn", .module = fast }},
-            .link_libc = true,
-        });
-        styles_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
-        styles_mod.linkSystemLibrary("mlxc", .{});
-        const styles = b.addExecutable(.{ .name = "djinn-styles", .root_module = styles_mod });
-        b.step("styles", "Build djinn-styles, MAEST music styles on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(styles, .{}).step);
-        const sections_mod = b.createModule(.{
-            .root_source_file = b.path("zig/stems/sections.zig"),
-            .target = target,
-            .optimize = .ReleaseFast,
-            .imports = &.{.{ .name = "djinn", .module = fast }},
-            .link_libc = true,
-        });
-        sections_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
-        sections_mod.linkSystemLibrary("mlxc", .{});
-        const sections = b.addExecutable(.{ .name = "djinn-sections", .root_module = sections_mod });
-        b.step("sections", "Build djinn-sections, All-In-One song sections on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(sections, .{}).step);
-        const moods_mod = b.createModule(.{
-            .root_source_file = b.path("zig/stems/moods.zig"),
-            .target = target,
-            .optimize = .ReleaseFast,
-            .imports = &.{.{ .name = "djinn", .module = fast }},
-            .link_libc = true,
-        });
-        moods_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
-        moods_mod.linkSystemLibrary("mlxc", .{});
-        const moods = b.addExecutable(.{ .name = "djinn-moods", .root_module = moods_mod });
-        b.step("moods", "Build djinn-moods, EffNet-Discogs vocals, timbre and moods on MLX (needs mlx-c)").dependOn(&b.addInstallArtifact(moods, .{}).step);
-
-        addBundle(b, target);
+        if (with_mlx) {
+            mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{mlx_prefix orelse "/opt/homebrew"}) });
+            mod.linkSystemLibrary("mlxc", .{});
+        }
+        const exe = b.addExecutable(.{ .name = t.name, .root_module = mod });
+        const install = b.addInstallArtifact(exe, .{});
+        b.step(t.step, t.about).dependOn(&install.step);
+        tools_step.dependOn(&install.step);
     }
+
+    if (target.result.os.tag == .macos) addBundle(b, target);
 }
 
 /// One binary, zig-out/bundle/djinn: the host with its tools as subcommands,
@@ -169,6 +142,9 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
     djinn.linkLibrary(bundle_ffmpeg.library(b, target, ffmpeg_dep orelse return));
 
     const mod = appModule(b, "zig/bundle.zig", target, djinn);
+    const bundle_options = b.addOptions();
+    bundle_options.addOption(bool, "mlx", true);
+    mod.addImport("build_options", bundle_options.createModule());
     addHost(b, mod);
     for (mlx.includes) |p| mod.addIncludePath(p);
     mod.addCSourceFile(.{ .file = b.path("zig/bundle/metallib.cpp"), .flags = &.{"-std=c++20"} });

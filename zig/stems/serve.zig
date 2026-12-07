@@ -21,6 +21,7 @@ const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const scnet = @import("scnet.zig");
+const has_mlx = @import("engine.zig").has_mlx;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -61,7 +62,7 @@ pub fn run(gpa: Allocator, io: Io, engine: Engine, overlap: f32) !void {
     var reader = try io.concurrent(readRequests, .{ gpa, io, &inbox });
     defer reader.cancel(io);
 
-    if (engine == .mlx) {
+    if (has_mlx and engine == .mlx) {
         models[0] = try scnet.Model.load(gpa, io, engine.mlx, .float16);
         compiled[0] = try scnet.Compiled.init(gpa, models[0].?);
         try scnet.warmUp(models[0].?, gpa, &compiled[0].?, 1);
@@ -87,7 +88,7 @@ pub fn run(gpa: Allocator, io: Io, engine: Engine, overlap: f32) !void {
             inbox.mutex.lockUncancelable(io);
             defer inbox.mutex.unlock(io);
             while (jobs.items.len == 0 and inbox.msgs.items.len == 0 and !inbox.closed) {
-                if (engine == .mlx) mlx.clearCache();
+                if (has_mlx and engine == .mlx) mlx.clearCache();
                 inbox.cond.waitUncancelable(io, &inbox.mutex);
             }
             if (inbox.closed) return;
@@ -134,7 +135,7 @@ pub fn run(gpa: Allocator, io: Io, engine: Engine, overlap: f32) !void {
             _ = jobs.swapRemove(pick.?);
             continue;
         };
-        const ok = if (engine == .ort) blk: {
+        const ok = if (!has_mlx or engine == .ort) blk: {
             e.job.runWith(engine.ort, k, sink) catch |err| {
                 std.debug.print("djinn-stems: {t}\n", .{err});
                 break :blk false;

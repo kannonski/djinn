@@ -667,7 +667,10 @@ pub const Server = struct {
         const t0 = Io.Timestamp.now(s.io, .awake);
         var decoded = djinn.decode.file(s.gpa, s.io, path) catch |err| return log.err("{s}: {t}", .{ path, err });
         defer decoded.deinit(s.gpa);
-        _ = s.load(d, gen, decoded, std.fs.path.basename(path), t0) catch |err| switch (err) {
+        const old = djinn.marks.decodedId(decoded.samples, decoded.channels, decoded.sample_rate);
+        const id = djinn.marks.trackId(s.io, path) catch old;
+        s.adoptKept(old, id);
+        _ = s.load(d, gen, decoded, id, std.fs.path.basename(path), t0) catch |err| switch (err) {
             error.Replaced => return,
             else => return log.err("{s}: {t}", .{ path, err }),
         };
@@ -735,15 +738,29 @@ pub const Server = struct {
     /// on. The track may be freed as soon as another load replaces it, so read
     /// it under `engine.lock` only. `gen` is from `ask`: a load asked of the
     /// deck later goes on it instead, error.Replaced.
-    fn load(s: *Server, d: u1, gen: u64, decoded: djinn.track.Decoded, name: []const u8, t0: Io.Timestamp) !*djinn.engine.Track {
-        const id = djinn.marks.trackId(decoded.samples, decoded.channels, decoded.sample_rate);
+    /// Files kept for a track under its id from before marks.trackId was
+    /// its file's (`old`), moved to its id in every folder the decks use.
+    pub fn adoptKept(s: *Server, old: u64, new: u64) void {
+        if (old == new) return;
+        var moved: usize = 0;
+        if (s.marks_dir) |dir| moved += djinn.marks.adopt(s.io, dir, old, new);
+        if (s.beats) |c| moved += djinn.marks.adopt(s.io, c.dir, old, new);
+        if (s.sections) |c| moved += djinn.marks.adopt(s.io, c.dir, old, new);
+        if (s.stems) |c| {
+            moved += djinn.marks.adopt(s.io, c.dir, old, new);
+            if (c.kept) |k| moved += djinn.marks.adopt(s.io, k, old, new);
+        }
+        if (moved > 0) log.info("{d} files kept under {x:0>16} now under {x:0>16}", .{ moved, old, new });
+    }
+
+    fn load(s: *Server, d: u1, gen: u64, decoded: djinn.track.Decoded, id: u64, name: []const u8, t0: Io.Timestamp) !*djinn.engine.Track {
         const saved: ?djinn.marks.Saved = if (s.marks_dir) |dir| djinn.marks.load(s.gpa, s.io, dir, id) else null;
         errdefer if (s.stream) |*x| x.unload(d, gen);
         // Asked for while the track is built.
         var asking = if (s.stream) |*x| s.io.async(Stream.want, .{ x, d, gen, id, decoded, if (saved) |v| v.cue orelse firstSound(decoded) else firstSound(decoded) }) else null;
         defer if (asking) |*f| f.await(s.io);
         const t = while (true) {
-            const t = try djinn.track.build(s.gpa, s.io, decoded, name, s.engine.sample_rate.load(.monotonic), if (s.beats) |*c| c.source() else null);
+            const t = try djinn.track.build(s.gpa, s.io, decoded, id, name, s.engine.sample_rate.load(.monotonic), if (s.beats) |*c| c.source() else null);
             if (saved) |v| v.apply(t);
             s.place(d, gen, t) catch |err| switch (err) {
                 error.SampleRateChanged => {
@@ -1827,10 +1844,13 @@ pub const Server = struct {
         var decoded = djinn.decode.memory(s.gpa, s.io, part.data, part.name) catch |err|
             return text(req, .unsupported_media_type, @errorName(err));
         defer decoded.deinit(s.gpa);
+        const old = djinn.marks.decodedId(decoded.samples, decoded.channels, decoded.sample_rate);
+        const id = djinn.marks.trackIdOf(s.io, part.data) catch old;
+        s.adoptKept(old, id);
         var json: Io.Writer.Allocating = .init(s.gpa);
         defer json.deinit();
         {
-            const t = s.load(d, gen, decoded, part.name, t0) catch |err| switch (err) {
+            const t = s.load(d, gen, decoded, id, part.name, t0) catch |err| switch (err) {
                 error.Replaced => return text(req, .conflict, "replaced by another load"),
                 else => return err,
             };

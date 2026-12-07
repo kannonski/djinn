@@ -14,10 +14,10 @@ const Error = mlx.Error;
 
 pub const sample_rate = 22050;
 pub const fps = 50;
-const hop = 441;
-const n_fft = 1024;
-const n_bins = n_fft / 2 + 1;
-const n_mels = 128;
+pub const hop = 441;
+pub const n_fft = 1024;
+pub const n_bins = n_fft / 2 + 1;
+pub const n_mels = 128;
 /// Frames per forward pass: the training excerpt, 30 s.
 pub const chunk = 1500;
 /// Frames at each end of a chunk whose predictions are not kept.
@@ -97,47 +97,20 @@ pub const Model = struct {
         gpa.destroy(m);
     }
 
-    /// torchaudio's MelSpectrogram as Beat This! sets it up: periodic Hann
-    /// window, frames scaled by 1/sqrt(n_fft) ("frame_length", which torch.stft
-    /// applies, not the window's energy), magnitudes, Slaney mel scale from
-    /// 30 Hz to 11 kHz, filters not area-normalized.
     fn constants(m: *Model) !void {
-        var win: [n_fft]f32 = undefined;
-        for (&win, 0..) |*w, i| w.* = @floatCast((0.5 - 0.5 * @cos(2 * std.math.pi * @as(f64, @floatFromInt(i)) / n_fft)) / @sqrt(@as(f64, n_fft)));
+        const win = window();
         m.window = try m.ctx.fromSlice(f32, &win, &.{n_fft});
-
-        const fb = try m.ctx.gpa.alloc(f32, n_bins * n_mels);
+        const fb = try melBank(m.ctx.gpa);
         defer m.ctx.gpa.free(fb);
-        var f_pts: [n_mels + 2]f64 = undefined;
-        const lo = hzToMel(30);
-        const hi = hzToMel(11000);
-        for (&f_pts, 0..) |*f, k| f.* = melToHz(lo + (hi - lo) * @as(f64, @floatFromInt(k)) / (n_mels + 1));
-        for (0..n_bins) |i| {
-            const hz = @as(f64, @floatFromInt(i)) * (sample_rate / 2) / (n_bins - 1);
-            for (0..n_mels) |j| {
-                const down = (hz - f_pts[j]) / (f_pts[j + 1] - f_pts[j]);
-                const up = (f_pts[j + 2] - hz) / (f_pts[j + 2] - f_pts[j + 1]);
-                fb[i * n_mels + j] = @floatCast(@max(0, @min(down, up)));
-            }
-        }
         m.mel = try m.ctx.fromSlice(f32, fb, &.{ n_bins, n_mels });
     }
 
     /// Log-mel spectrogram (T, 128) of mono audio at 22050 Hz, T = 1 + n/441:
     /// centred frames (reflect padding), then log1p(1000 x).
     fn spectrogram(m: *const Model, ctx: *Ctx, gpa: Allocator, mono: []const f32) !Array {
-        const pad = n_fft / 2;
-        if (mono.len <= pad) return error.TooShort;
-        const padded = try gpa.alloc(f32, mono.len + 2 * pad);
+        const padded = try reflectPadded(gpa, mono);
         defer gpa.free(padded);
-        const n: i64 = @intCast(mono.len);
-        for (padded, 0..) |*x, i| {
-            var j: i64 = @as(i64, @intCast(i)) - pad;
-            if (j < 0) j = -j;
-            if (j >= n) j = 2 * (n - 1) - j;
-            x.* = mono[@intCast(j)];
-        }
-        const frames: c_int = @intCast(1 + mono.len / hop);
+        const frames: c_int = @intCast(frameCount(mono.len));
         const sig = try ctx.fromSlice(f32, padded, &.{@intCast(padded.len)});
         const fr = try ctx.asStrided(sig, &.{ frames, n_fft }, &.{ hop, 1 }, 0);
         const spec = try ctx.rfft(try ctx.mul(fr, m.window), n_fft, -1);
@@ -206,19 +179,11 @@ pub fn logits(m: *const Model, gpa: Allocator, mono: []const f32, batch: usize) 
     try mlx.eval(&.{spect});
     const t: i64 = mlx.dim(spect, 0);
 
-    var starts: std.ArrayList(i64) = .empty;
+    var starts = try chunkStarts(gpa, t);
     defer starts.deinit(gpa);
-    var s: i64 = -border;
-    while (s < t - border) : (s += chunk - 2 * border) try starts.append(gpa, s);
-    if (t > chunk - 2 * border) starts.items[starts.items.len - 1] = t - (chunk - border);
-
-    const out: Logits = .{ .beat = try gpa.alloc(f32, @intCast(t)), .downbeat = try gpa.alloc(f32, @intCast(t)) };
-    errdefer out.deinit(gpa);
-    @memset(out.beat, -1000);
-    @memset(out.downbeat, -1000);
-    const filled = try gpa.alloc(bool, @intCast(t));
-    defer gpa.free(filled);
-    @memset(filled, false);
+    var agg = try Aggregate.init(gpa, @intCast(t));
+    errdefer agg.out.deinit(gpa);
+    defer gpa.free(agg.filled);
 
     var i: usize = 0;
     while (i < starts.items.len) {
@@ -238,22 +203,121 @@ pub fn logits(m: *const Model, gpa: Allocator, mono: []const f32, batch: usize) 
         try mlx.eval(&.{y});
         const v = mlx.dataF32(y);
         const len: i64 = mlx.dim(y, 1);
-        for (starts.items[i .. i + n], 0..) |st, k| {
-            var j: i64 = border;
-            while (j < len - border) : (j += 1) {
-                const at = st + j;
-                if (at < 0 or at >= t or filled[@intCast(at)]) continue;
-                filled[@intCast(at)] = true;
-                const q: usize = @intCast((@as(i64, @intCast(k)) * len + j) * 2);
-                out.beat[@intCast(at)] = v[q];
-                out.downbeat[@intCast(at)] = v[q + 1];
-            }
-        }
+        for (starts.items[i .. i + n], 0..) |st, k| agg.keep(st, v[k * @as(usize, @intCast(len)) * 2 ..][0 .. @as(usize, @intCast(len)) * 2], .interleaved);
         ctx.releaseAllBut(spect);
         i += n;
     }
-    return out;
+    return agg.out;
 }
+
+/// torchaudio's MelSpectrogram window as Beat This! sets it up: periodic Hann,
+/// frames scaled by 1/sqrt(n_fft) ("frame_length", which torch.stft applies,
+/// not the window's energy).
+pub fn window() [n_fft]f32 {
+    var win: [n_fft]f32 = undefined;
+    for (&win, 0..) |*w, i| w.* = @floatCast((0.5 - 0.5 * @cos(2 * std.math.pi * @as(f64, @floatFromInt(i)) / n_fft)) / @sqrt(@as(f64, n_fft)));
+    return win;
+}
+
+/// Slaney mel scale from 30 Hz to 11 kHz, filters not area-normalized:
+/// (n_bins × n_mels), row-major.
+pub fn melBank(gpa: Allocator) ![]f32 {
+    const fb = try gpa.alloc(f32, n_bins * n_mels);
+    var f_pts: [n_mels + 2]f64 = undefined;
+    const lo = hzToMel(30);
+    const hi = hzToMel(11000);
+    for (&f_pts, 0..) |*f, k| f.* = melToHz(lo + (hi - lo) * @as(f64, @floatFromInt(k)) / (n_mels + 1));
+    for (0..n_bins) |i| {
+        const hz = @as(f64, @floatFromInt(i)) * (sample_rate / 2) / (n_bins - 1);
+        for (0..n_mels) |j| {
+            const down = (hz - f_pts[j]) / (f_pts[j + 1] - f_pts[j]);
+            const up = (f_pts[j + 2] - hz) / (f_pts[j + 2] - f_pts[j + 1]);
+            fb[i * n_mels + j] = @floatCast(@max(0, @min(down, up)));
+        }
+    }
+    return fb;
+}
+
+/// Spectrogram frames of `n` samples: centred, one every hop.
+pub fn frameCount(n: usize) usize {
+    return 1 + n / hop;
+}
+
+/// `mono` with n_fft/2 reflected at each end, as centred frames take it.
+pub fn reflectPadded(gpa: Allocator, mono: []const f32) ![]f32 {
+    const pad = n_fft / 2;
+    if (mono.len <= pad) return error.TooShort;
+    const padded = try gpa.alloc(f32, mono.len + 2 * pad);
+    const n: i64 = @intCast(mono.len);
+    for (padded, 0..) |*x, i| {
+        var j: i64 = @as(i64, @intCast(i)) - pad;
+        if (j < 0) j = -j;
+        if (j >= n) j = 2 * (n - 1) - j;
+        x.* = mono[@intCast(j)];
+    }
+    return padded;
+}
+
+/// Where each chunk of `t` frames starts, as split_piece with avoid_short_end:
+/// −border, then every chunk − 2·border, the last one ending at the end.
+pub fn chunkStarts(gpa: Allocator, t: i64) !std.ArrayList(i64) {
+    var starts: std.ArrayList(i64) = .empty;
+    errdefer starts.deinit(gpa);
+    var s: i64 = -border;
+    while (s < t - border) : (s += chunk - 2 * border) try starts.append(gpa, s);
+    if (t > chunk - 2 * border) starts.items[starts.items.len - 1] = t - (chunk - border);
+    return starts;
+}
+
+/// Frames of chunk starting at `st`: from `lo` to `hi` of the spectrogram,
+/// with `left` and `right` zero frames around them.
+pub const Span = struct { lo: usize, hi: usize, left: usize, right: usize };
+
+pub fn span(st: i64, t: i64) Span {
+    return .{
+        .lo = @intCast(@max(st, 0)),
+        .hi = @intCast(@min(st + chunk, t)),
+        .left = @intCast(@max(0, -st)),
+        .right = @intCast(@max(0, @min(border, st + chunk - t))),
+    };
+}
+
+/// The piece's logits from its chunks' (keep_first): each frame from the
+/// first chunk that keeps it, `border` frames at each end not kept.
+pub const Aggregate = struct {
+    out: Logits,
+    filled: []bool,
+
+    pub fn init(gpa: Allocator, t: usize) !Aggregate {
+        const out: Logits = .{ .beat = try gpa.alloc(f32, t), .downbeat = try gpa.alloc(f32, t) };
+        errdefer out.deinit(gpa);
+        @memset(out.beat, -1000);
+        @memset(out.downbeat, -1000);
+        const filled = try gpa.alloc(bool, t);
+        @memset(filled, false);
+        return .{ .out = out, .filled = filled };
+    }
+
+    /// `v`: a chunk's logits, (len, 2) interleaved or (2, len) planar.
+    pub fn keep(a: *Aggregate, st: i64, v: []const f32, layout: enum { interleaved, planar }) void {
+        const len: i64 = @intCast(v.len / 2);
+        const t: i64 = @intCast(a.filled.len);
+        var j: i64 = border;
+        while (j < len - border) : (j += 1) {
+            const at = st + j;
+            if (at < 0 or at >= t or a.filled[@intCast(at)]) continue;
+            a.filled[@intCast(at)] = true;
+            const ju: usize = @intCast(j);
+            const lu: usize = @intCast(len);
+            const b, const d = switch (layout) {
+                .interleaved => .{ v[2 * ju], v[2 * ju + 1] },
+                .planar => .{ v[ju], v[lu + ju] },
+            };
+            a.out.beat[@intCast(at)] = b;
+            a.out.downbeat[@intCast(at)] = d;
+        }
+    }
+};
 
 pub const Beats = struct {
     beats: []f64,

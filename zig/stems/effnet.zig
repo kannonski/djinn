@@ -246,7 +246,7 @@ fn loadGraph(gpa: Allocator, io: std.Io, dir: []const u8, name: []const u8, ctx:
 }
 
 /// The index of `class` in the head's .json "classes".
-fn positiveClass(gpa: Allocator, io: std.Io, dir: []const u8, name: []const u8, class: []const u8) !usize {
+pub fn positiveClass(gpa: Allocator, io: std.Io, dir: []const u8, name: []const u8, class: []const u8) !usize {
     const path = try std.fmt.allocPrint(gpa, "{s}/{s}.json", .{ dir, name });
     defer gpa.free(path);
     const f = try store.read(io, gpa, path, .limited(1 << 20));

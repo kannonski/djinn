@@ -13,7 +13,7 @@ const djinn = @import("djinn");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.library);
-const djinn_tags = @import("tags.zig");
+const djinn_tags = djinn.tags;
 const stemcache = @import("stemcache.zig");
 
 pub const none = std.math.maxInt(u32);
@@ -181,8 +181,9 @@ pub const Library = struct {
         feels: [feels_n]u8 = @splat(no_feel),
         /// tags.audioHash, once `Flag.hashed`.
         hash: u64 = 0,
-        /// The hash of its audio as the decks find it (marks.trackId), which
-        /// names its files ahead; 0 until `Flag.beaten`, or if not found.
+        /// marks.trackId, which names its files ahead (`hash` once they are
+        /// moved from the id before, adoptIds); 0 until `Flag.beaten`, or if
+        /// not found.
         audio: u64 = 0,
         /// The tempo it starts and ends at (`endTempos`); 0: unknown.
         ends: [2]f32 = .{ 0, 0 },
@@ -225,6 +226,8 @@ pub const Library = struct {
         /// (`wantStems`), and the decks' cache, which may have some already.
         kept_stems: ?[]const u8 = null,
         cached_stems: ?[]const u8 = null,
+        /// Where the decks keep cue points and loops.
+        marks: ?[]const u8 = null,
     };
 
     /// What Settings starts and stops: the analysis (bpm, key, sound), the
@@ -752,6 +755,70 @@ pub const Library = struct {
         l.mark(id, Flag.beaten, &l.beaten);
     }
 
+    fn hashOf(l: *Library, id: u32) u64 {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        return if (id < l.paths.items.len and l.flagsOf(id) & Flag.hashed != 0) l.tracks.items(.hash)[id] else 0;
+    }
+
+    fn setAudio(l: *Library, id: u32, audio_id: u64) void {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return;
+        l.tracks.items(.audio)[id] = audio_id;
+    }
+
+    /// Files found ahead before the id was the file's audio (marks.trackId;
+    /// `audio` then hashed the decoded audio, which MP3 decoding on ARM and
+    /// on x86 does not quite agree on): moved to the file's id, once.
+    fn adoptIds(l: *Library, tools: Tools) Io.Cancelable!void {
+        const io = l.io;
+        const gpa = l.gpa;
+        const paths = [_]?[]const u8{ tools.marks, if (tools.beats) |p| p.dir else null, if (tools.sections) |p| p.dir else null, tools.kept_stems, tools.cached_stems };
+        var dirs: [paths.len]?Io.Dir = @splat(null);
+        defer for (dirs) |d| if (d) |x| x.close(io);
+        var kept: std.AutoHashMapUnmanaged(u64, void) = .empty;
+        defer kept.deinit(gpa);
+        for (paths, &dirs) |p, *d| {
+            const dir = Io.Dir.cwd().openDir(io, p orelse continue, .{ .iterate = true }) catch continue;
+            d.* = dir;
+            var it = dir.iterate();
+            while (it.next(io) catch null) |e| {
+                if (e.kind != .file or e.name.len < 17 or e.name[16] != '.') continue;
+                kept.put(gpa, std.fmt.parseInt(u64, e.name[0..16], 16) catch continue, {}) catch return;
+            }
+        }
+        var tracks: usize = 0;
+        var files: usize = 0;
+        var id: u32 = 0;
+        while (true) : (id += 1) {
+            const old, var new = blk: {
+                l.lock.lockSharedUncancelable(io);
+                defer l.lock.unlockShared(io);
+                if (id >= l.paths.items.len) break :blk .{ @as(u64, 1), @as(u64, 1) };
+                const t = l.tracks.slice();
+                const f = l.flagsOf(id);
+                if (f & Flag.beaten == 0 or t.items(.audio)[id] == 0) break :blk .{ @as(u64, 0), @as(u64, 0) };
+                break :blk .{ t.items(.audio)[id], if (f & Flag.hashed != 0) t.items(.hash)[id] else 0 };
+            };
+            if (old == 1 and new == 1) break;
+            if (old == 0 or old == new) continue;
+            if (new == 0) {
+                l.hashOne(id);
+                new = l.hashOf(id);
+                if (new == 0) continue;
+            }
+            if (kept.contains(old)) for (dirs) |d| {
+                files += djinn.marks.adopt(io, d orelse continue, old, new);
+            };
+            l.setAudio(id, new);
+            l.appendFmt("U\t{d}\t{x:0>16}\n", .{ id, new });
+            tracks += 1;
+            if (tracks % 256 == 0) try io.checkCancel();
+        }
+        if (tracks > 0) log.info("{d} tracks now known by their file's audio, {d} files moved", .{ tracks, files });
+    }
+
     fn setEnds(l: *Library, id: u32, ends: [2]f32, beat: u8) void {
         l.lock.lockSharedUncancelable(l.io);
         defer l.lock.unlockShared(l.io);
@@ -1080,6 +1147,11 @@ pub const Library = struct {
                     if (!std.mem.eql(u8, f.next() orelse "", "2")) continue;
                     l.setBeaten(id, bpm, std.fmt.parseInt(u64, hex, 16) catch 0);
                 },
+                'U' => {
+                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
+                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
+                    l.setAudio(id, std.fmt.parseInt(u64, rest[tab + 1 ..], 16) catch continue);
+                },
                 'R' => {
                     var f = std.mem.splitScalar(u8, rest, '\t');
                     const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
@@ -1206,6 +1278,7 @@ pub const Library = struct {
         l.scanning.store(false, .release);
         // The orders by path and name, ready for the first page.
         l.query("", .i, false) catch {};
+        try l.adoptIds(tools);
         const cpus = std.Thread.getCpuCount() catch 4;
         const n = std.math.clamp(cpus / 2, 2, 6);
         for (0..n) |k| {

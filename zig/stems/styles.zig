@@ -1,4 +1,5 @@
-//! djinn-styles: music styles with MAEST on the GPU (MLX). One line per file:
+//! djinn-styles: music styles with MAEST on the GPU (MLX), or on ONNX Runtime
+//! (engine.zig). One line per file:
 //! path, the top styles with their scores ("Category---Style:score",
 //! semicolon-separated: some labels have commas), with --embed the track's
 //! embedding, with --moods its moods from the same decoded audio, analysis
@@ -8,6 +9,9 @@ const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const maest = @import("maest.zig");
+const maest_ort = @import("maest_ort.zig");
+const engine = @import("engine.zig");
+const ort = @import("ort.zig");
 const effnet = @import("effnet.zig");
 const moods = @import("moods.zig");
 const audio = @import("audio.zig");
@@ -25,9 +29,11 @@ const weights_url = "https://huggingface.co/mtg-upf/discogs-maest-30s-pw-129e-51
 const usage =
     \\usage: djinn-styles [options] FILE...
     \\
-    \\  --weights DIR    MAEST's model.safetensors and config.json (default:
-    \\                   ~/.cache/djinn/maest-519l)
-    \\  --batch N        30 s windows per forward pass, 1 to 64 (default: 4)
+    \\  --weights DIR    MAEST's model.safetensors and config.json, and
+    \\                   model.onnx for ONNX Runtime (scripts/onnx/maest.py)
+    \\                   (default: ~/.cache/djinn/maest-519l)
+    \\  --batch N        30 s windows per forward pass, 1 to 64 (default: 4,
+    \\                   1 on ONNX Runtime: 1.2 GB a window on the CPU)
     \\  --windows N      at most N windows a track, spread over it (default: 16)
     \\  --top N          styles printed a track (default: 5)
     \\  --embed          also print each track's embedding (2304 float16,
@@ -39,8 +45,7 @@ const usage =
     \\                   djinn-moods --label prints it (empty without it)
     \\  --dump DIR       also write each file's spectrogram windows, their
     \\                   logits and their embeddings to DIR/<name>.f32
-    \\
-;
+++ engine.backends_usage;
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -54,12 +59,14 @@ pub fn main(init: std.process.Init) !void {
     var files: std.ArrayList([]const u8) = .empty;
     var weights: ?[]const u8 = null;
     var dump_dir: ?[]const u8 = null;
-    var batch: usize = 4;
+    var batch: ?usize = null;
     var max_windows: usize = 16;
     var top: usize = 5;
     var embed = false;
     var mood_patches: ?usize = null;
     var label = false;
+    var backend: engine.Backend = .auto;
+    var threads: u32 = 0;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -77,6 +84,10 @@ pub fn main(init: std.process.Init) !void {
             mood_patches = try number(args, &i, 0, 100000);
         } else if (eql(a, "--label")) {
             label = true;
+        } else if (eql(a, "--backend")) {
+            backend = std.meta.stringToEnum(engine.Backend, try value(args, &i)) orelse return usageError();
+        } else if (eql(a, "--threads")) {
+            threads = engine.parseThreads(try value(args, &i)) catch return usageError();
         } else if (eql(a, "--top")) {
             top = try number(args, &i, 1, 1000);
         } else if (a.len > 0 and a[0] == '-') {
@@ -86,36 +97,52 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     if (files.items.len == 0) return usageError();
-    const dir = weights orelse blk: {
-        if (store.embedded(weights_dir ++ "/model.safetensors") != null) break :blk store.builtin ++ weights_dir;
-        const home = init.environ_map.get("HOME") orelse return usageError();
-        const p = try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home, weights_dir });
-        if (Io.Dir.cwd().access(io, try std.fs.path.join(arena, &.{ p, "model.safetensors" }), .{})) |_| break :blk p else |_| {}
-        std.debug.print("No MAEST weights found. The authors' are 348 MB:\n", .{});
-        for ([_][]const u8{ "config.json", "model.safetensors" }) |f|
-            std.debug.print("  curl -fL --create-dirs -o ~/.cache/djinn/{s}/{s} {s}/{s}\n", .{ weights_dir, f, weights_url, f });
-        return error.NoWeights;
-    };
-
-    mlx.init();
-    // As fast (beats 9% slower), a third of the memory or less.
-    mlx.limitCache(4 << 30);
-    const model = maest.Model.load(gpa, io, dir) catch |err| {
-        std.debug.print("loading {s}: {t}: {s}\n", .{ dir, err, mlx.lastError() });
-        return err;
-    };
-    defer model.deinit();
-    // Without its models the styles still go out.
-    const feel: ?*effnet.Model = if (mood_patches == null) null else blk: {
-        const d = moods.weightsDir(init, arena, null) catch break :blk null;
-        break :blk effnet.Model.load(gpa, io, d) catch |err| {
-            std.debug.print("loading {s}: {t}: {s}\n", .{ d, err, mlx.lastError() });
-            break :blk null;
+    const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
+    const picked = engine.resolve(io, arena, home, backend);
+    var rt: ?ort.Runtime = null;
+    defer if (rt) |*r| r.close();
+    var model: Net = undefined;
+    if (engine.provider(picked)) |p| {
+        const dir = weights orelse try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home orelse "~", weights_dir });
+        const graph = if (weights) |d| try std.fs.path.join(arena, &.{ d, maest_ort.file }) else try engine.graph(io, arena, home, weights_dir ++ "/" ++ maest_ort.file);
+        rt = try engine.runtime(gpa, io, home, p);
+        model = .{ .ort = maest_ort.Model.load(gpa, io, &rt.?, dir, graph, p, threads) catch |err| {
+            std.debug.print("loading {s}: {t}\n", .{ graph, err });
+            return err;
+        } };
+    } else if (comptime !engine.has_mlx) {
+        std.debug.print("This djinn-styles is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+        return error.NoMlx;
+    } else {
+        const dir = weights orelse blk: {
+            if (store.embedded(weights_dir ++ "/model.safetensors") != null) break :blk store.builtin ++ weights_dir;
+            const h = home orelse return usageError();
+            const p = try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ h, weights_dir });
+            if (Io.Dir.cwd().access(io, try std.fs.path.join(arena, &.{ p, "model.safetensors" }), .{})) |_| break :blk p else |_| {}
+            std.debug.print("No MAEST weights found. The authors' are 348 MB:\n", .{});
+            for ([_][]const u8{ "config.json", "model.safetensors" }) |f|
+                std.debug.print("  curl -fL --create-dirs -o ~/.cache/djinn/{s}/{s} {s}/{s}\n", .{ weights_dir, f, weights_url, f });
+            return error.NoWeights;
         };
+        mlx.init();
+        // As fast (beats 9% slower), a third of the memory or less.
+        mlx.limitCache(4 << 30);
+        model = .{ .mlx = maest.Model.load(gpa, io, dir) catch |err| {
+            std.debug.print("loading {s}: {t}: {s}\n", .{ dir, err, mlx.lastError() });
+            return err;
+        } };
+    }
+    defer model.deinit();
+    const per_pass = batch orelse @as(usize, if (model == .ort) 1 else 4);
+    // Without its models the styles still go out.
+    const feel: ?moods.Feel = if (mood_patches == null) null else blk: {
+        const d = moods.weightsDir(init, arena, null) catch break :blk null;
+        break :blk moods.Feel.load(gpa, io, d, picked, if (rt) |*r| r else null, threads) catch null;
     };
     defer if (feel) |m| m.deinit();
+    const labels = model.labels();
 
-    const order = try gpa.alloc(usize, model.labels.len);
+    const order = try gpa.alloc(usize, labels.len);
     defer gpa.free(order);
     var dump: maest.Dump = .{};
     defer dump.deinit(gpa);
@@ -127,8 +154,8 @@ pub fn main(init: std.process.Init) !void {
         defer gpa.free(mono);
         const t0 = Io.Timestamp.now(io, .awake);
         dump.clear();
-        const s = maest.classify(model, gpa, mono, batch, max_windows, if (dump_dir != null) &dump else null) catch |err| {
-            std.debug.print("{s}: {t}: {s}\n", .{ file, err, mlx.lastError() });
+        const s = model.classify(gpa, mono, per_pass, max_windows, if (dump_dir != null) &dump else null) catch |err| {
+            std.debug.print("{s}: {t}: {s}\n", .{ file, err, model.lastError() });
             continue;
         };
         defer s.deinit(gpa);
@@ -140,7 +167,7 @@ pub fn main(init: std.process.Init) !void {
             }
         }.more);
         try w.print("{s}\t", .{file});
-        for (order[0..@min(top, order.len)], 0..) |k, n| try w.print("{s}{s}:{d:.3}", .{ if (n > 0) ";" else "", model.labels[k], s.mean[k] });
+        for (order[0..@min(top, order.len)], 0..) |k, n| try w.print("{s}{s}:{d:.3}", .{ if (n > 0) ";" else "", labels[k], s.mean[k] });
         if (embed) {
             var half: [maest.embedding_size]f16 = undefined;
             for (&half, s.embedding) |*h, x| h.* = @floatCast(x);
@@ -153,11 +180,11 @@ pub fn main(init: std.process.Init) !void {
             if (feel) |m| {
                 const mel = try effnet.melFrames(gpa, mono, patches);
                 defer gpa.free(mel);
-                if (effnet.classify(m, gpa, mel, 32, patches, null)) |f| {
+                if (m.classify(gpa, mel, 32, patches, null)) |f| {
                     if (f.patches > 0) for (f.mean, 0..) |p, k| try w.print("{s}{d:.3}", .{ if (k > 0) " " else "", p });
                     if (f.patches > 0) lab = f.label;
                 } else |err| {
-                    std.debug.print("{s}: moods: {t}: {s}\n", .{ file, err, mlx.lastError() });
+                    std.debug.print("{s}: moods: {t}: {s}\n", .{ file, err, m.lastError() });
                     try w.writeAll("-");
                 }
             } else try w.writeAll("-");
@@ -182,6 +209,37 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 }
+
+/// MAEST on the engine picked.
+const Net = union(enum) {
+    mlx: if (engine.has_mlx) *maest.Model else void,
+    ort: *maest_ort.Model,
+
+    fn labels(n: Net) []const []const u8 {
+        return switch (n) {
+            .mlx => |m| if (comptime engine.has_mlx) m.labels else unreachable,
+            .ort => |m| m.labels,
+        };
+    }
+
+    fn classify(n: Net, gpa: std.mem.Allocator, mono: []const f32, batch: usize, max_windows: usize, dump: ?*maest.Dump) !maest.Scores {
+        return switch (n) {
+            .mlx => |m| if (comptime engine.has_mlx) maest.classify(m, gpa, mono, batch, max_windows, dump) else unreachable,
+            .ort => |m| maest_ort.classify(m, gpa, mono, batch, max_windows, dump),
+        };
+    }
+
+    fn lastError(n: Net) []const u8 {
+        return if (comptime engine.has_mlx) (if (n == .mlx) mlx.lastError() else "") else "";
+    }
+
+    fn deinit(n: Net) void {
+        switch (n) {
+            .mlx => |m| if (comptime engine.has_mlx) m.deinit(),
+            .ort => |m| m.deinit(),
+        }
+    }
+};
 
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);

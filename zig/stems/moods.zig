@@ -1,5 +1,6 @@
 //! djinn-moods: vocals, timbre, danceability and moods with EffNet-Discogs
-//! and Essentia's classifier heads on the GPU (MLX). One line per file: path,
+//! and Essentia's classifier heads on the GPU (MLX), or on ONNX Runtime
+//! (engine.zig). One line per file: path,
 //! then per head its positive class's probability averaged over the patches
 //! (voice, bright, danceable, happy, sad, aggressive, relaxed, party), then
 //! the milliseconds from decoding to scores.
@@ -8,6 +9,9 @@ const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const effnet = @import("effnet.zig");
+const effnet_ort = @import("effnet_ort.zig");
+const engine = @import("engine.zig");
+const ort = @import("ort.zig");
 const audio = @import("audio.zig");
 const store = @import("store.zig");
 const Io = std.Io;
@@ -25,7 +29,8 @@ const usage =
     \\                   <head>-discogs-effnet-1.onnx, each with its .json
     \\                   (default: ~/.cache/djinn/effnet)
     \\  --batch N        patches (2 s each) per forward pass, 1 to 256
-    \\                   (default: 32)
+    \\                   (default: 32; on ONNX Runtime always 64, the label
+    \\                   model's)
     \\  --patches N      at most N patches a track, spread over it; 0 for all,
     \\                   as Essentia (default: 0)
     \\  --embed          also print each track's embedding (1280 float16,
@@ -36,8 +41,7 @@ const usage =
     \\  --dump DIR       also write each file's 16 kHz samples, log-mel frames,
     \\                   patch starts and per-patch outputs to
     \\                   DIR/<name>.{pcm,mel,starts,out}
-    \\
-;
+++ engine.backends_usage;
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -57,6 +61,8 @@ pub fn main(init: std.process.Init) !void {
     var max_patches: usize = 0;
     var embed = false;
     var label = false;
+    var backend: engine.Backend = .auto;
+    var threads: u32 = 0;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -72,6 +78,10 @@ pub fn main(init: std.process.Init) !void {
             embed = true;
         } else if (eql(a, "--label")) {
             label = true;
+        } else if (eql(a, "--backend")) {
+            backend = std.meta.stringToEnum(engine.Backend, try value(args, &i)) orelse return usageError();
+        } else if (eql(a, "--threads")) {
+            threads = engine.parseThreads(try value(args, &i)) catch return usageError();
         } else if (a.len > 0 and a[0] == '-') {
             return usageError();
         } else {
@@ -81,13 +91,12 @@ pub fn main(init: std.process.Init) !void {
     if (files.items.len == 0) return usageError();
     const dir = try weightsDir(init, arena, weights);
 
-    mlx.init();
-    // As fast (beats 9% slower), a third of the memory or less.
-    mlx.limitCache(4 << 30);
-    const model = effnet.Model.load(gpa, io, dir) catch |err| {
-        std.debug.print("loading {s}: {t}: {s}\n", .{ dir, err, mlx.lastError() });
-        return err;
-    };
+    const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
+    const b = engine.resolve(io, arena, home, backend);
+    var rt: ?ort.Runtime = null;
+    defer if (rt) |*r| r.close();
+    if (engine.provider(b)) |p| rt = try engine.runtime(gpa, io, home, p);
+    const model = try Feel.load(gpa, io, dir, b, if (rt) |*r| r else null, threads);
     defer model.deinit();
 
     var dump: effnet.Dump = .{};
@@ -102,8 +111,8 @@ pub fn main(init: std.process.Init) !void {
         const mel = try effnet.melFrames(gpa, mono, max_patches);
         defer gpa.free(mel);
         dump.clear();
-        const s = effnet.classify(model, gpa, mel, batch, max_patches, if (dump_dir != null) &dump else null) catch |err| {
-            std.debug.print("{s}: {t}: {s}\n", .{ file, err, mlx.lastError() });
+        const s = model.classify(gpa, mel, batch, max_patches, if (dump_dir != null) &dump else null) catch |err| {
+            std.debug.print("{s}: {t}: {s}\n", .{ file, err, model.lastError() });
             continue;
         };
         const ms = @as(f64, @floatFromInt(Io.Timestamp.now(io, .awake).toNanoseconds() - t0.toNanoseconds())) / 1e6;
@@ -135,6 +144,50 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 }
+
+/// EffNet on the engine picked.
+pub const Feel = union(enum) {
+    mlx: if (engine.has_mlx) *effnet.Model else void,
+    ort: *effnet_ort.Model,
+
+    /// From `dir`; `rt` given for ONNX Runtime's backends.
+    pub fn load(gpa: std.mem.Allocator, io: Io, dir: []const u8, b: engine.Backend, rt: ?*ort.Runtime, threads: u32) !Feel {
+        if (engine.provider(b)) |p| return .{ .ort = effnet_ort.Model.load(gpa, io, rt.?, dir, p, threads) catch |err| {
+            std.debug.print("loading {s}: {t}\n", .{ dir, err });
+            return err;
+        } };
+        if (comptime !engine.has_mlx) {
+            std.debug.print("Built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+            return error.NoMlx;
+        } else {
+            mlx.init();
+            // As fast (beats 9% slower), a third of the memory or less.
+            mlx.limitCache(4 << 30);
+            return .{ .mlx = effnet.Model.load(gpa, io, dir) catch |err| {
+                std.debug.print("loading {s}: {t}: {s}\n", .{ dir, err, mlx.lastError() });
+                return err;
+            } };
+        }
+    }
+
+    pub fn classify(f: Feel, gpa: std.mem.Allocator, mel: []const f32, batch: usize, max_patches: usize, dump: ?*effnet.Dump) !effnet.Scores {
+        return switch (f) {
+            .mlx => |m| if (comptime engine.has_mlx) effnet.classify(m, gpa, mel, batch, max_patches, dump) else unreachable,
+            .ort => |m| effnet_ort.classify(m, gpa, mel, max_patches, dump),
+        };
+    }
+
+    pub fn lastError(f: Feel) []const u8 {
+        return if (comptime engine.has_mlx) (if (f == .mlx) mlx.lastError() else "") else "";
+    }
+
+    pub fn deinit(f: Feel) void {
+        switch (f) {
+            .mlx => |m| if (comptime engine.has_mlx) m.deinit(),
+            .ort => |m| m.deinit(),
+        }
+    }
+};
 
 fn writeDump(gpa: std.mem.Allocator, io: Io, dir: []const u8, base: []const u8, ext: []const u8, bytes: []const u8) !void {
     const name = try std.fmt.allocPrint(gpa, "{s}/{s}.{s}", .{ dir, base, ext });

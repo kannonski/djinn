@@ -16,18 +16,18 @@ const Ctx = mlx.Ctx;
 const Error = mlx.Error;
 
 pub const sample_rate = 16000;
-const n_fft = 512;
-const hop = 256;
-const n_bins = n_fft / 2 + 1;
-const n_mels = 96;
+pub const n_fft = 512;
+pub const hop = 256;
+pub const n_bins = n_fft / 2 + 1;
+pub const n_mels = 96;
 /// Frames per window: the training excerpt, 30 s.
 pub const frames = 1876;
-const window_samples = frames * hop;
+pub const window_samples = frames * hop;
 /// A track's last window counts only when this long.
 const min_samples = 10 * sample_rate;
 /// The training set's log-mel statistics (Discogs20), as the feature extractor uses them.
-const mel_mean = 2.06755686098554;
-const mel_std = 1.268292820667291;
+pub const mel_mean = 2.06755686098554;
+pub const mel_std = 1.268292820667291;
 const heads = 12;
 const embedding_layer = 7;
 pub const embedding_size = 3 * 768;
@@ -123,23 +123,10 @@ pub const Model = struct {
     /// window, power spectrum, Slaney mel scale from 0 to 8 kHz with Slaney
     /// (area) normalization.
     fn constants(m: *Model) !void {
-        var win: [n_fft]f32 = undefined;
-        for (&win, 0..) |*w, i| w.* = @floatCast(0.5 - 0.5 * @cos(2 * std.math.pi * @as(f64, @floatFromInt(i)) / n_fft));
+        const win = window();
         m.window = try m.ctx.fromSlice(f32, &win, &.{n_fft});
-
-        const fb = try m.ctx.gpa.alloc(f32, n_bins * n_mels);
+        const fb = try melBank(m.ctx.gpa);
         defer m.ctx.gpa.free(fb);
-        var f_pts: [n_mels + 2]f64 = undefined;
-        const hi = hzToMel(sample_rate / 2);
-        for (&f_pts, 0..) |*f, k| f.* = melToHz(hi * @as(f64, @floatFromInt(k)) / (n_mels + 1));
-        for (0..n_bins) |i| {
-            const hz = @as(f64, @floatFromInt(i)) * (sample_rate / 2) / (n_bins - 1);
-            for (0..n_mels) |j| {
-                const down = (hz - f_pts[j]) / (f_pts[j + 1] - f_pts[j]);
-                const up = (f_pts[j + 2] - hz) / (f_pts[j + 2] - f_pts[j + 1]);
-                fb[i * n_mels + j] = @floatCast(@max(0, @min(down, up)) * 2 / (f_pts[j + 2] - f_pts[j]));
-            }
-        }
         m.mel = try m.ctx.fromSlice(f32, fb, &.{ n_bins, n_mels });
     }
 
@@ -200,6 +187,31 @@ pub const Model = struct {
 };
 
 const Compiled = mlx.Compiled(Model, Model.traced);
+
+/// The feature extractor's (transformers' audio_utils) periodic Hann window.
+pub fn window() [n_fft]f32 {
+    var win: [n_fft]f32 = undefined;
+    for (&win, 0..) |*w, i| w.* = @floatCast(0.5 - 0.5 * @cos(2 * std.math.pi * @as(f64, @floatFromInt(i)) / n_fft));
+    return win;
+}
+
+/// Its mel filters (n_bins × n_mels): Slaney mel scale from 0 to 8 kHz,
+/// Slaney (area) normalization.
+pub fn melBank(gpa: Allocator) ![]f32 {
+    const fb = try gpa.alloc(f32, n_bins * n_mels);
+    var f_pts: [n_mels + 2]f64 = undefined;
+    const hi = hzToMel(sample_rate / 2);
+    for (&f_pts, 0..) |*f, k| f.* = melToHz(hi * @as(f64, @floatFromInt(k)) / (n_mels + 1));
+    for (0..n_bins) |i| {
+        const hz = @as(f64, @floatFromInt(i)) * (sample_rate / 2) / (n_bins - 1);
+        for (0..n_mels) |j| {
+            const down = (hz - f_pts[j]) / (f_pts[j + 1] - f_pts[j]);
+            const up = (f_pts[j + 2] - hz) / (f_pts[j + 2] - f_pts[j + 1]);
+            fb[i * n_mels + j] = @floatCast(@max(0, @min(down, up)) * 2 / (f_pts[j + 2] - f_pts[j]));
+        }
+    }
+    return fb;
+}
 
 /// Where a track's windows start: every 30 s, the last only when at least
 /// 10 s long (or when it is the only one), at most `max` of them spread over
@@ -292,7 +304,7 @@ pub fn classify(m: *const Model, gpa: Allocator, mono: []const f32, batch: usize
 }
 
 /// config.json's id2label, in label order.
-fn readLabels(arena: Allocator, io: std.Io, dir: []const u8) ![]const []const u8 {
+pub fn readLabels(arena: Allocator, io: std.Io, dir: []const u8) ![]const []const u8 {
     const path = try std.fs.path.join(arena, &.{ dir, "config.json" });
     const bytes = (try store.read(io, arena, path, .limited(1 << 22))).bytes;
     const Config = struct { id2label: std.json.ArrayHashMap([]const u8) };

@@ -1,5 +1,6 @@
 //! djinn-sections: where a song's sections change and their names, with
-//! All-In-One on the GPU (MLX), from the stems djinn-stems kept and the track:
+//! All-In-One on the GPU (MLX) or on ONNX Runtime (engine.zig), from the stems
+//! djinn-stems kept and the track:
 //! Raveform's (intro, buildup, drop, breakdown…) for tracks more like club
 //! tracks, else Harmonix's (intro, verse, chorus…). One line: path, how much
 //! like club tracks, sections as start:label:probability:strength (seconds),
@@ -10,6 +11,10 @@ const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const allin1 = @import("allin1.zig");
+const allin1_ort = @import("allin1_ort.zig");
+const scnet_ort = @import("scnet_ort.zig");
+const engine = @import("engine.zig");
+const ort = @import("ort.zig");
 const store = @import("store.zig");
 const scnet = @import("scnet.zig");
 const sound = @import("audio.zig");
@@ -39,7 +44,8 @@ const usage =
     \\  --folds N        a song's sections from the first N Harmonix folds, 1 to
     \\                   8 (default 8)
     \\  --weights DIR    allin1's eight harmonix-fold*.pth, raveform-fold3-*.pth and
-    \\                   all-fold0-*.pth (default: ~/.cache/djinn/allin1)
+    \\                   all-fold0-*.pth, or for ONNX Runtime their .onnx graphs
+    \\                   (default: ~/.cache/djinn/allin1)
     \\  --out FILE       keep the sections there (for the host): a "# club" line,
     \\                   then start, label, probability, strength, a line each
     \\  --logits FILE    also write the Harmonix frame logits, 100 a second: T × 13
@@ -48,7 +54,7 @@ const usage =
     \\
     \\AUDIO - takes the tracks from stdin, a line each.
     \\
-;
+++ engine.backends_usage;
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -71,6 +77,8 @@ pub fn main(init: std.process.Init) !void {
     var overlap: f32 = 0.25;
     var speed: f32 = 1;
     var n_folds: usize = allin1.folds.len;
+    var backend: engine.Backend = .auto;
+    var threads: u32 = 0;
     var files: std.ArrayList([]const u8) = .empty;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -97,6 +105,10 @@ pub fn main(init: std.process.Init) !void {
         } else if (eql(a, "--folds")) {
             n_folds = try std.fmt.parseInt(usize, try value(args, &i), 10);
             if (n_folds < 1 or n_folds > allin1.folds.len) return usageError();
+        } else if (eql(a, "--backend")) {
+            backend = std.meta.stringToEnum(engine.Backend, try value(args, &i)) orelse return usageError();
+        } else if (eql(a, "--threads")) {
+            threads = engine.parseThreads(try value(args, &i)) catch return usageError();
         } else if (eql(a, "--speed")) {
             speed = try std.fmt.parseFloat(f32, try value(args, &i));
             if (!(speed >= 1 and speed <= 4)) return usageError();
@@ -112,19 +124,31 @@ pub fn main(init: std.process.Init) !void {
     } else if (out_dir != null or keep_dir != null or files.items.len != 1) return usageError();
     const file = audio orelse return usageError();
 
+    const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
+    const b = engine.resolve(io, arena, home, backend);
+    const on_ort = engine.provider(b) != null;
+    if (!on_ort and !engine.has_mlx) {
+        std.debug.print("This djinn-sections is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+        return error.NoMlx;
+    }
     const names = allin1.folds ++ allin1.club_folds;
     var paths: [names.len][]const u8 = undefined;
-    for (&paths, names) |*p, name| {
+    for (&paths, names) |*p, checkpoint| {
+        // ONNX Runtime's graphs beside the checkpoints, as scripts/onnx/allin1.py writes them.
+        const name = if (on_ort) try std.fmt.allocPrint(arena, "{s}.onnx", .{checkpoint[0 .. checkpoint.len - ".pth".len]}) else checkpoint;
         const sub = try std.fmt.allocPrint(arena, "allin1/{s}", .{name});
         p.* = if (weights) |d|
             try std.fs.path.join(arena, &.{ d, name })
         else if (store.embedded(sub) != null)
             try std.fmt.allocPrint(arena, "{s}{s}", .{ store.builtin, sub })
         else blk: {
-            const home = init.environ_map.get("HOME") orelse return usageError();
-            break :blk try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home, sub });
+            break :blk try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home orelse return usageError(), sub });
         };
         Io.Dir.cwd().access(io, p.*, .{}) catch if (!std.mem.startsWith(u8, p.*, store.builtin)) {
+            if (on_ort) {
+                std.debug.print("No {s} for ONNX Runtime: docs/porting.md says how to make it.\n", .{p.*});
+                return error.NoGraph;
+            }
             std.debug.print("No allin1 weights at {s}. The authors' are 10 × 1.4 MB:\n" ++
                 "  for f in {s}; do curl -fL --create-dirs -o ~/.cache/djinn/allin1/$f https://huggingface.co/taejunkim/allinone/resolve/main/$f; done\n", .{ p.*, comptime blk: {
                 var t: []const u8 = names[0];
@@ -135,30 +159,45 @@ pub fn main(init: std.process.Init) !void {
         };
     }
 
-    mlx.init();
-    // As fast (beats 9% slower), a third of the memory or less.
-    mlx.limitCache(4 << 30);
-    const model = allin1.Model.load(gpa, io, paths[0..n_folds], paths[allin1.folds.len..]) catch |err| {
-        std.debug.print("loading allin1: {t}: {s}\n", .{ err, mlx.lastError() });
-        return err;
-    };
-    defer model.deinit();
+    var rt: ?ort.Runtime = null;
+    defer if (rt) |*r| r.close();
+    var net: Net = undefined;
+    if (engine.provider(b)) |p| {
+        rt = try engine.runtime(gpa, io, home, p);
+        net = .{ .ort = .{ .model = try allin1_ort.Model.load(gpa, io, &rt.?, paths[0..n_folds], paths[allin1.folds.len..], p, threads), .provider = p, .threads = threads } };
+    } else if (comptime engine.has_mlx) {
+        mlx.init();
+        // As fast (beats 9% slower), a third of the memory or less.
+        mlx.limitCache(4 << 30);
+        net = .{ .mlx = allin1.Model.load(gpa, io, paths[0..n_folds], paths[allin1.folds.len..]) catch |err| {
+            std.debug.print("loading allin1: {t}: {s}\n", .{ err, mlx.lastError() });
+            return err;
+        } };
+    } else unreachable;
+    defer net.deinit();
 
     if (split) {
-        var sp: Split = .{ .gpa = gpa, .io = io, .model = model, .weights = try stemsWeights(init, arena), .out = undefined, .keep = null, .overlap = overlap, .speed = speed };
+        var sp: Split = .{ .gpa = gpa, .io = io, .net = net, .weights = undefined, .out = undefined, .keep = null, .overlap = overlap, .speed = speed };
         sp.out = try Io.Dir.cwd().createDirPathOpen(io, out_dir.?, .{});
         defer sp.out.close(io);
         if (keep_dir) |d| sp.keep = try Io.Dir.cwd().createDirPathOpen(io, d, .{});
         defer if (sp.keep) |*d| d.close(io);
-        sp.splitter = scnet.Model.load(gpa, io, sp.weights, .float16) catch |err| {
-            std.debug.print("loading SCNet: {t}: {s}\n", .{ err, mlx.lastError() });
-            return err;
-        };
+        switch (net) {
+            .ort => |o| {
+                const graph = try engine.graph(io, arena, home, scnet_ort.file);
+                sp.splitter = .{ .ort = try scnet_ort.Model.load(gpa, io, &rt.?, graph, o.provider, o.threads) };
+            },
+            .mlx => if (comptime engine.has_mlx) {
+                sp.weights = try stemsWeights(init, arena);
+                const m = scnet.Model.load(gpa, io, sp.weights, .float16) catch |err| {
+                    std.debug.print("loading SCNet: {t}: {s}\n", .{ err, mlx.lastError() });
+                    return err;
+                };
+                sp.splitter = .{ .mlx = .{ .model = m, .compiled = try scnet.Compiled.init(gpa, m) } };
+                try scnet.warmUp(m, gpa, &sp.splitter.mlx.compiled, 1);
+            } else unreachable,
+        }
         defer sp.splitter.deinit();
-        sp.compiled = try scnet.Compiled.init(gpa, sp.splitter);
-        defer sp.compiled.deinit();
-        defer if (sp.wide) |m| m.deinit();
-        try scnet.warmUp(sp.splitter, gpa, &sp.compiled, 1);
         const piped = files.items.len == 1 and eql(files.items[0], "-");
         var in_buf: [std.fs.max_path_bytes + 1]u8 = undefined;
         var stdin = Io.File.stdin().readerStreaming(io, &in_buf);
@@ -169,7 +208,7 @@ pub fn main(init: std.process.Init) !void {
             else if (k < files.items.len) files.items[k] else break;
             if (f.len == 0) continue;
             sp.one(w, f) catch |err| {
-                std.debug.print("{s}: {t} {s}\n", .{ f, err, mlx.lastError() });
+                std.debug.print("{s}: {t} {s}\n", .{ f, err, net.lastError() });
                 try w.print("{s}\t-\n", .{f});
             };
             try w.flush();
@@ -181,8 +220,8 @@ pub fn main(init: std.process.Init) !void {
     const parts = try monoStems(gpa, io, file, stems_path orelse return usageError());
     defer for (parts) |p| gpa.free(p);
 
-    const found = analyse(model, gpa, parts, spec_file != null, logits_file != null) catch |err| {
-        std.debug.print("{s}: {t}: {s}\n", .{ file, err, mlx.lastError() });
+    const found = analyse(net, gpa, parts, spec_file != null, logits_file != null) catch |err| {
+        std.debug.print("{s}: {t}: {s}\n", .{ file, err, net.lastError() });
         return err;
     };
     defer found.deinit(gpa);
@@ -212,19 +251,59 @@ const Found = struct {
     }
 };
 
+/// All-In-One on the engine picked.
+const Net = union(enum) {
+    mlx: if (engine.has_mlx) *allin1.Model else void,
+    ort: struct { model: *allin1_ort.Model, provider: ort.Provider, threads: u32 },
+
+    fn lastError(n: Net) []const u8 {
+        return if (comptime engine.has_mlx) (if (n == .mlx) mlx.lastError() else "") else "";
+    }
+
+    fn deinit(n: Net) void {
+        switch (n) {
+            .mlx => |m| if (comptime engine.has_mlx) m.deinit(),
+            .ort => |o| o.model.deinit(),
+        }
+    }
+};
+
 /// The sections of a track's stems, mono at 44.1 kHz in allin1's order.
-fn analyse(model: *const allin1.Model, gpa: Allocator, parts: [4][]f32, want_spec: bool, want_logits: bool) !Found {
-    var ctx = mlx.Ctx.init(gpa);
-    defer ctx.deinit();
-    var specs: [4]mlx.Array = undefined;
-    for (&specs, parts) |*s, p| s.* = try model.spectrogram(&ctx, gpa, p);
-    const spec = try ctx.stack(&specs, 0);
-    try mlx.eval(&.{spec});
-    const l = try model.logits(gpa, spec, want_logits);
+fn analyse(net: Net, gpa: Allocator, parts: [4][]f32, want_spec: bool, want_logits: bool) !Found {
+    switch (net) {
+        .ort => |o| {
+            var specs: [4][]f32 = undefined;
+            var made: usize = 0;
+            defer for (specs[0..made]) |x| gpa.free(x);
+            for (&specs, parts) |*x, p| {
+                x.* = try o.model.spectrogram(gpa, p);
+                made += 1;
+            }
+            const t = @min(@min(specs[0].len, specs[1].len), @min(specs[2].len, specs[3].len));
+            const spec = try gpa.alloc(f32, 4 * t);
+            defer gpa.free(spec);
+            for (specs, 0..) |x, k| @memcpy(spec[k * t ..][0..t], x[0..t]);
+            const l = try o.model.logits(gpa, spec, want_logits);
+            return foundFrom(gpa, l, if (want_spec) spec else null);
+        },
+        .mlx => |model| if (comptime engine.has_mlx) {
+            var ctx = mlx.Ctx.init(gpa);
+            defer ctx.deinit();
+            var specs: [4]mlx.Array = undefined;
+            for (&specs, parts) |*s, p| s.* = try model.spectrogram(&ctx, gpa, p);
+            const spec = try ctx.stack(&specs, 0);
+            try mlx.eval(&.{spec});
+            const l = try model.logits(gpa, spec, want_logits);
+            return foundFrom(gpa, l, if (want_spec) mlx.dataF32(spec) else null);
+        } else unreachable,
+    }
+}
+
+fn foundFrom(gpa: Allocator, l: allin1.Logits, spec: ?[]const f32) !Found {
     errdefer l.deinit(gpa);
     const secs = if (l.club >= 0.5) try allin1.sections(gpa, l.raveform, &allin1.club_labels) else try allin1.sections(gpa, l.harmonix, &allin1.labels);
     errdefer gpa.free(secs);
-    const bytes: []u8 = if (want_spec) try gpa.dupe(u8, std.mem.sliceAsBytes(mlx.dataF32(spec))) else &.{};
+    const bytes: []u8 = if (spec) |x| try gpa.dupe(u8, std.mem.sliceAsBytes(x)) else &.{};
     return .{ .logits = l, .club = l.club, .secs = secs, .spec = bytes };
 }
 
@@ -255,31 +334,47 @@ fn keepSections(gpa: Allocator, io: Io, dir: Io.Dir, name: []const u8, f: Found)
 const Split = struct {
     gpa: Allocator,
     io: Io,
-    model: *allin1.Model,
+    net: Net,
     weights: []const u8,
     out: Io.Dir,
     keep: ?Io.Dir,
     overlap: f32,
     speed: f32,
-    splitter: *scnet.Model = undefined,
-    compiled: scnet.Compiled = undefined,
-    /// In float32, for a track float16 overflows on.
-    wide: ?*scnet.Model = null,
+    splitter: Splitter = undefined,
+
+    const Splitter = union(enum) {
+        mlx: if (engine.has_mlx) struct {
+            model: *scnet.Model,
+            compiled: scnet.Compiled,
+            /// In float32, for a track float16 overflows on.
+            wide: ?*scnet.Model = null,
+        } else void,
+        ort: *scnet_ort.Model,
+
+        fn deinit(sp: *Splitter) void {
+            switch (sp.*) {
+                .mlx => |*m| if (comptime engine.has_mlx) {
+                    if (m.wide) |x| x.deinit();
+                    m.compiled.deinit();
+                    m.model.deinit();
+                },
+                .ort => |m| m.deinit(),
+            }
+        }
+    };
 
     fn one(sp: *Split, w: *Io.Writer, file: []const u8) !void {
         const gpa = sp.gpa;
         const io = sp.io;
         const t0 = Io.Timestamp.now(io, .awake);
-        const d = try djinn.decode.file(gpa, io, file);
-        const id = djinn.marks.trackId(d.samples, d.channels, d.sample_rate);
+        const id = try djinn.marks.trackId(io, file);
         var nb: [32]u8 = undefined;
         var sb: [32]u8 = undefined;
         const name = std.fmt.bufPrint(&nb, "{x:0>16}.sections", .{id}) catch unreachable;
         const stems_name = std.fmt.bufPrint(&sb, "{x:0>16}.stems", .{id}) catch unreachable;
-        if (isKept(io, sp.out, name) and if (sp.keep) |k| if (k.access(io, stems_name, .{})) |_| true else |_| false else true) {
-            gpa.free(d.samples);
+        if (isKept(io, sp.out, name) and if (sp.keep) |k| if (k.access(io, stems_name, .{})) |_| true else |_| false else true)
             return w.print("{s}\t{x:0>16}\n", .{ file, id });
-        }
+        const d = try djinn.decode.file(gpa, io, file);
         const st = stereo(gpa, d.samples, d.channels) catch |err| {
             gpa.free(d.samples);
             return err;
@@ -319,13 +414,22 @@ const Split = struct {
             c.keep = keep;
         }
         const sink: scnet.Sink = .{ .ptr = &c, .write = Collect.write };
-        scnet.separate(sp.splitter, gpa, &sp.compiled, mix, .{ .overlap = sp.overlap }, sink) catch |err| switch (err) {
-            error.NonFinite => {
-                if (sp.wide == null) sp.wide = try scnet.Model.load(gpa, io, sp.weights, .float32);
-                try scnet.separate(sp.wide.?, gpa, null, mix, .{ .overlap = sp.overlap }, sink);
+        switch (sp.splitter) {
+            .ort => |m| {
+                var job = try scnet.Job.init(gpa, try gpa.dupe(f32, mix), sp.overlap);
+                defer job.deinit();
+                while (job.next()) |k| try job.runWith(m.segments(), k, sink);
             },
-            else => return err,
-        };
+            .mlx => |*m| if (comptime engine.has_mlx) {
+                scnet.separate(m.model, gpa, &m.compiled, mix, .{ .overlap = sp.overlap }, sink) catch |err| switch (err) {
+                    error.NonFinite => {
+                        if (m.wide == null) m.wide = try scnet.Model.load(gpa, io, sp.weights, .float32);
+                        try scnet.separate(m.wide.?, gpa, null, mix, .{ .overlap = sp.overlap }, sink);
+                    },
+                    else => return err,
+                };
+            } else unreachable,
+        }
         var len = n;
         if (whole) |m| {
             len = m.len;
@@ -351,10 +455,10 @@ const Split = struct {
         var parts: [4][]f32 = undefined;
         for (&parts, c.mono) |*p, x| p.* = x[0..len];
         const t1 = Io.Timestamp.now(io, .awake);
-        const found = try analyse(sp.model, gpa, parts, false, false);
-        defer found.deinit(gpa);
+        const result = try analyse(sp.net, gpa, parts, false, false);
+        defer result.deinit(gpa);
         if (sp.keep) |dir| try keepStems(io, dir, stems_name, keep);
-        try keepSections(gpa, io, sp.out, name, found);
+        try keepSections(gpa, io, sp.out, name, result);
         std.debug.print("{s}: stems {d:.1} s, sections {d:.1} s\n", .{ std.fs.path.basename(file), seconds(t0, t1), seconds(t1, Io.Timestamp.now(io, .awake)) });
         try w.print("{s}\t{x:0>16}\n", .{ file, id });
     }

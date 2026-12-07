@@ -41,13 +41,13 @@ pub fn main(init: std.process.Init) !void {
                     var sdir = try Io.Dir.cwd().openDir(io, sd, .{});
                     defer sdir.close(io);
                     var nb: [32]u8 = undefined;
-                    net.peaks = try djinn.netbeats.readPeaks(gpa, io, sdir, std.fmt.bufPrint(&nb, "{x:0>16}.sections", .{djinn.marks.trackId(d.samples, d.channels, d.sample_rate)}) catch unreachable);
+                    net.peaks = try djinn.netbeats.readPeaks(gpa, io, sdir, std.fmt.bufPrint(&nb, "{x:0>16}.sections", .{try djinn.marks.trackId(io, path)}) catch unreachable);
                 }
                 try a.useBeats(gpa, net);
             }
         }
         const ms = @as(f64, @floatFromInt(Io.Timestamp.now(io, .awake).toNanoseconds() - t0.toNanoseconds())) / 1e6;
-        const id = djinn.marks.trackId(d.samples, d.channels, d.sample_rate);
+        const id = try djinn.marks.trackId(io, path);
         try w.print("{s}\t{d:.3}\t{d:.4}\t{d:.4}\t{s}\t{s}\t{s}\t{d:.3}\t{d:.0}\t{d}\t{x:0>16}\n", .{ path, a.duration_secs, a.bpm, a.beat_offset_secs, a.key.tonic, a.key.mode, a.key.camelot, a.key.confidence, ms, @intFromBool(a.steady), id });
         try w.flush();
         if (init.environ_map.get("DJ_BEATS")) |dir| {

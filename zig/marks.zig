@@ -1,9 +1,11 @@
 //! Cue points and loops kept between sessions: a small JSON file per track,
 //! named after a hash of its audio, so a track keeps them when it is renamed
-//! or retagged.
+//! or retagged. That id names all a track's files kept (beats, sections,
+//! stems) here and wherever djinn's tools ran.
 
 const std = @import("std");
 const xxh3 = @import("xxh3.zig");
+const tags = @import("tags.zig");
 const engine = @import("engine.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -79,9 +81,42 @@ fn mark(t: *const Track, s: f64) ?u64 {
     return @intFromFloat(f * @as(f64, @floatFromInt(engine.fp_one)));
 }
 
-/// What a track's marks are saved under: its decoded audio.
-pub fn trackId(samples: []const f32, channels: u16, sample_rate: u32) u64 {
+/// What a track's files are kept under: its audio as the file holds it,
+/// tags left out (tags.audioHash). The same on any computer, whichever
+/// decoder reads it.
+pub fn trackId(io: Io, path: []const u8) !u64 {
+    return tags.audioHash(io, path);
+}
+
+/// As trackId, of a file in memory.
+pub fn trackIdOf(io: Io, bytes: []const u8) !u64 {
+    return tags.audioHashOf(io, bytes);
+}
+
+/// The id files were kept under before: a hash of the decoded audio, which
+/// MP3 decoding on ARM and on x86 does not quite agree on. Only to find them.
+pub fn decodedId(samples: []const f32, channels: u16, sample_rate: u32) u64 {
     return xxh3.hash(@as(u64, sample_rate) << 16 | channels, std.mem.sliceAsBytes(samples));
+}
+
+/// Every kind of file kept under a track's id.
+pub const kept_exts = [_][]const u8{ ".json", ".beats", ".sections", ".mine", ".stems" };
+
+/// The files kept under `old` in `dir` renamed for `new`; one already kept
+/// under `new` stays as it is. How many moved.
+pub fn adopt(io: Io, dir: Io.Dir, old: u64, new: u64) usize {
+    if (old == new or old == 0 or new == 0) return 0;
+    var moved: usize = 0;
+    for (kept_exts) |ext| {
+        var from_buf: [32]u8 = undefined;
+        var to_buf: [32]u8 = undefined;
+        const from = std.fmt.bufPrint(&from_buf, "{x:0>16}{s}", .{ old, ext }) catch unreachable;
+        const to = std.fmt.bufPrint(&to_buf, "{x:0>16}{s}", .{ new, ext }) catch unreachable;
+        if (dir.access(io, to, .{})) |_| continue else |_| {}
+        dir.rename(from, dir, to, io) catch continue;
+        moved += 1;
+    }
+    return moved;
 }
 
 fn fileName(buf: *[21]u8, id: u64) []const u8 {
@@ -138,6 +173,20 @@ test "marks survive a save and a load, without the ones past the track's end" {
     try std.testing.expectEqual(2, again.bar_shift);
     try std.testing.expectApproxEqAbs(@as(f64, 6.5), again.bar_one[3].?, 1e-9);
     try std.testing.expect(again.bar_one[4] == null);
+}
+
+test "files kept under the old id move to the new one, none overwritten" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "00000000000000aa.json", .data = "old" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "00000000000000aa.sections", .data = "old" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "00000000000000bb.sections", .data = "new" });
+    try std.testing.expectEqual(@as(usize, 1), adopt(io, tmp.dir, 0xaa, 0xbb));
+    var buf: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("old", try tmp.dir.readFile(io, "00000000000000bb.json", &buf));
+    try std.testing.expectEqualStrings("new", try tmp.dir.readFile(io, "00000000000000bb.sections", &buf));
+    try std.testing.expectEqual(@as(usize, 0), adopt(io, tmp.dir, 0xaa, 0xbb));
 }
 
 test "near: equal but for a rate switch's rounding" {

@@ -27,7 +27,7 @@ a new machine.
 | Decoding | `zig/decode.zig` | miniaudio for MP3, FLAC and WAV everywhere; M4A and the rest through FFmpeg (built into the bundle, or `ffmpeg` on PATH). |
 | MIDI | `zig/midi.zig`, `zig/midi/*.zig` | one backend per OS behind one interface (below). |
 | Everything else | `zig/platform.zig` | mapping a file, ending a child process, the computer's name, Ctrl-C. |
-| The models | `zig/stems/*.zig` | MLX on Apple GPUs; stems also on ONNX Runtime (below). |
+| The models | `zig/stems/*.zig` | MLX on Apple GPUs, ONNX Runtime everywhere (below). |
 | The app | `zig/app.zig`, `zig/bundle.zig` | the macOS app and its menu bar item. |
 
 ## What is missing
@@ -49,29 +49,41 @@ Windows, and a mapping whose `match` is its name (docs/controllers.md).
 
 ### The models on Linux and Windows
 
-Stems, sections, beats and downbeats, styles and moods run on MLX, which uses
-Apple's GPU. Without them djinn still finds the beat grid and the key itself
-(`zig/analysis.zig`, `zig/keynet.zig`); there are no stems, sections or
-styles.
-
-djinn-stems already splits on ONNX Runtime too (`zig/stems/ort.zig`,
-`zig/stems/scnet_ort.zig`): CUDA, DirectML, Core ML or the CPU, beside MLX.
-It times every engine it can run the first time and keeps the fastest
-(`djinn-stems --engine`). The host reads that speed and the memory at start
-(`zig/spec.zig`): at 3× playback and 16 GB everything runs while a deck
+Stems, sections, beats and downbeats, styles and moods run on MLX (Apple's
+GPU) or on ONNX Runtime (`zig/stems/ort.zig`): CUDA, DirectML, Core ML or the
+CPU. `zig build tools` builds the five tools on any OS; on Linux and Windows
+without MLX, unless `-Dmlx=PREFIX` links an mlx-c (one built for CUDA, say).
+Every tool takes `--backend` and `--threads`; `auto`, the default, is what
+`djinn-stems --engine` timed fastest here, else MLX when built in, else the
+CPU (`zig/stems/engine.zig`). The host reads that speed and the memory at
+start (`zig/spec.zig`): at 3× playback and 16 GB everything runs while a deck
 plays, with 8 GB stems and beats only, below that the models run only while
 no deck plays. Analysis made ahead is used on any computer.
 
+ONNX Runtime is Microsoft's build (its releases, or the `onnxruntime` wheel's
+library): beside the tool, in `~/.cache/djinn/onnxruntime/`, or named by
+`DJINN_ORT`. djinn sets `ORT_DISABLE_TELEMETRY`: 1.32's builds
+send usage events otherwise.
+
+The graphs it runs, in `~/.cache/djinn`:
+
+| Graph | Made by | From |
+|---|---|---|
+| `beat_this-final0.onnx` | `scripts/onnx/beatthis.py` | the Beat This! checkpoint |
+| `allin1/<fold>.onnx` | `scripts/onnx/allin1.py` | the ten `.pth` folds |
+| `maest-519l/model.onnx` | `scripts/onnx/maest.py` | `model.safetensors` (beside `config.json`) |
+| `effnet/*.onnx` | Essentia's, as they are | |
+| `scnet_roformer.onnx` | MSST's PyTorch model, STFT outside, FFTs as matrix products | the script is not in the repository yet |
+
+The CPU front ends (spectrograms) are djinn's, the same as on MLX. On the
+CPU the results are MLX's: beats identical on 30 tracks in 30, sections
+identical (with TF32 off), the top five styles identical on 12 in 12, moods
+within 0.001.
+
 Still missing:
 
-- building djinn-stems without MLX, so it builds on Linux and Windows;
-- the SCNet network for ONNX Runtime: exported from MSST's PyTorch model
-  with the STFT outside and the FFTs as matrix products, but the export
-  script is not in the repository yet, nor a place to download the network
-  and ONNX Runtime from;
-- beats, sections, styles and moods on ONNX Runtime the same way, or on MLX,
-  which also runs on Linux with CUDA or on the CPU (`zig/bundle/mlx.zig`
-  built without Metal);
+- the SCNet export script, and a place to download the graphs and ONNX
+  Runtime from;
 - on the CPU engine, a cap on the threads live work takes, and stems and
   beats at most while a deck plays: the models would compete with the sound.
 

@@ -63,8 +63,11 @@ const Loader = struct {
     ch: usize,
     /// All of it as decoded, interleaved; never moved while read.
     decoded: std.ArrayList(f32) = .empty,
-    /// Of `decoded[0..hashed]`.
+    /// Of `decoded[0..hashed]`: once all in, the id files were kept under
+    /// before (marks.decodedId).
     hash: djinn.xxh3.Stream,
+    /// marks.trackId of its file; 0 when it could not be read.
+    file_id: u64 = 0,
     hashed: usize = 0,
     /// Ours until placed, then the engine's: touched only under its lock
     /// while the deck holds it.
@@ -98,6 +101,7 @@ const Loader = struct {
     fn run(l: *Loader, name: []const u8, path: []const u8) !void {
         const s = l.s;
         const gpa = s.gpa;
+        l.file_id = djinn.marks.trackId(s.io, path) catch 0;
         try l.decoded.ensureTotalCapacity(gpa, (l.src.frames + 1024) * l.ch);
         var end = try l.decode(first);
         while (true) {
@@ -496,7 +500,9 @@ const Loader = struct {
         const gpa = s.gpa;
         const e = s.engine;
         const t = l.t.?;
-        const id = l.hash.final();
+        const old = l.hash.final();
+        const id = if (l.file_id != 0) l.file_id else old;
+        s.adoptKept(old, id);
         const in_ms = ms(l.t0, s.io);
         // As long as the track, which is as long as the header said.
         const n = @as(usize, @intCast(l.src.frames)) * l.ch;

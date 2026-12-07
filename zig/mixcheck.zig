@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) !void {
     for (args[1..3], 0..) |path, d| {
         var decoded = try djinn.decode.file(gpa, io, path);
         defer decoded.deinit(gpa);
-        const t = try djinn.track.build(gpa, io, decoded, std.fs.path.basename(path), sr, null);
+        const t = try djinn.track.build(gpa, io, decoded, 0, std.fs.path.basename(path), sr, null);
         if (t.analysis.level) |l| std.debug.print("{c}: {d:.1} LUFS, tone {d:.1} {d:.1} {d:.1}, {d:.1} bpm\n", .{ "AB"[d], l.lufs, l.tone[0], l.tone[1], l.tone[2], t.analysis.bpm });
         try e.load(@intCast(d), t);
     }

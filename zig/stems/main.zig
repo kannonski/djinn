@@ -10,6 +10,7 @@ const scnet = @import("scnet.zig");
 const serve = @import("serve.zig");
 const store = @import("store.zig");
 const ort = @import("ort.zig");
+const engine = @import("engine.zig");
 const scnet_ort = @import("scnet_ort.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -265,19 +266,9 @@ fn anyOrder(gpa: std.mem.Allocator, seg: scnet.Segments, stereo: []const f32, fr
     try Output.write(out, 0, .{ whole.stems[0], whole.stems[1], whole.stems[2], whole.stems[3] });
 }
 
-const Backend = enum { auto, mlx, cpu, coreml, cuda, directml };
-
-fn provider(b: Backend) ?ort.Provider {
-    return switch (b) {
-        .auto, .mlx => null,
-        .cpu => .cpu,
-        .coreml => .coreml,
-        .cuda => .cuda,
-        .directml => .directml,
-    };
-}
-
-const mlx_runs = builtin.os.tag == .macos and builtin.cpu.arch == .aarch64;
+const Backend = engine.Backend;
+const provider = engine.provider;
+const mlx_runs = engine.has_mlx;
 
 /// An engine and the seconds it takes a segment.
 const Pick = struct {
@@ -307,7 +298,7 @@ const Engines = struct {
 
     /// Timed in this order; the first wins a tie.
     const order = [_]Backend{ .mlx, .cuda, .directml, .coreml, .cpu };
-    const kept_name = "stems-engine";
+    const kept_name = engine.kept_name;
 
     fn deinit(e: *Engines) void {
         if (e.rt) |*r| r.close();

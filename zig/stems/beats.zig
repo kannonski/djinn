@@ -1,11 +1,14 @@
-//! djinn-beats: beats and downbeats with Beat This! on the GPU (MLX). One line
-//! per file: path, beat times, downbeat times (seconds, comma-separated),
-//! analysis milliseconds.
+//! djinn-beats: beats and downbeats with Beat This! on the GPU (MLX), or on
+//! ONNX Runtime (engine.zig). One line per file: path, beat times, downbeat
+//! times (seconds, comma-separated), analysis milliseconds.
 
 const std = @import("std");
 const djinn = @import("djinn");
 const mlx = @import("mlx.zig");
 const beatthis = @import("beatthis.zig");
+const beatthis_ort = @import("beatthis_ort.zig");
+const engine = @import("engine.zig");
+const ort = @import("ort.zig");
 const audio = @import("audio.zig");
 const store = @import("store.zig");
 const Io = std.Io;
@@ -17,7 +20,9 @@ const usage =
     \\usage: djinn-beats [options] FILE...
     \\
     \\  --weights FILE   Beat This! checkpoint (default: beat_this-final0.ckpt in
-    \\                   ~/.cache/djinn, else in ~/.cache/torch/hub/checkpoints)
+    \\                   ~/.cache/djinn, else in ~/.cache/torch/hub/checkpoints),
+    \\                   or for ONNX Runtime its graph (default:
+    \\                   ~/.cache/djinn/beat_this-final0.onnx)
     \\  --batch N        30 s chunks per forward pass, 1 to 64 (default: 1, the
     \\                   fastest compiled)
     \\  --logits DIR     also write each file's frame logits, 50 a second, to
@@ -31,7 +36,7 @@ const usage =
     \\FILE - takes the files from stdin, a line each. A file that fails is
     \\answered "FILE<tab>-".
     \\
-;
+++ engine.backends_usage;
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -49,6 +54,8 @@ pub fn main(init: std.process.Init) !void {
     var out_file: ?[]const u8 = null;
     var ids_path: ?[]const u8 = null;
     var batch: usize = 1;
+    var backend: engine.Backend = .auto;
+    var threads: u32 = 0;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -65,6 +72,10 @@ pub fn main(init: std.process.Init) !void {
         } else if (eql(a, "--batch")) {
             batch = try std.fmt.parseInt(usize, try value(args, &i), 10);
             if (batch == 0 or batch > 64) return usageError();
+        } else if (eql(a, "--backend")) {
+            backend = std.meta.stringToEnum(engine.Backend, try value(args, &i)) orelse return usageError();
+        } else if (eql(a, "--threads")) {
+            threads = engine.parseThreads(try value(args, &i)) catch return usageError();
         } else if (a.len > 1 and a[0] == '-') {
             return usageError();
         } else {
@@ -72,31 +83,45 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     if (files.items.len == 0 or (out_file != null and files.items.len != 1)) return usageError();
-    const path = weights orelse blk: {
-        if (store.embedded(checkpoint) != null) break :blk store.builtin ++ checkpoint;
-        const home = init.environ_map.get("HOME") orelse return usageError();
-        for ([_][]const u8{ ".cache/djinn", ".cache/torch/hub/checkpoints" }) |dir| {
-            const p = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ home, dir, checkpoint });
-            if (Io.Dir.cwd().access(io, p, .{})) |_| break :blk p else |_| {}
-        }
-        std.debug.print("No Beat This! checkpoint found. The authors' is 81 MB:\n  curl -fL --create-dirs -o ~/.cache/djinn/{s} {s}\n", .{ checkpoint, checkpoint_url });
-        return error.NoWeights;
-    };
+    const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
+    const b = engine.resolve(io, arena, home, backend);
+    var net: Net = undefined;
+    var rt: ?ort.Runtime = null;
+    defer if (rt) |*r| r.close();
+    if (engine.provider(b)) |p| {
+        const graph = weights orelse try engine.graph(io, arena, home, beatthis_ort.file);
+        rt = try engine.runtime(gpa, io, home, p);
+        net = .{ .ort = try beatthis_ort.Model.load(gpa, io, &rt.?, graph, p, threads) };
+    } else if (comptime !engine.has_mlx) {
+        std.debug.print("This djinn-beats is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+        return error.NoMlx;
+    } else {
+        const path = weights orelse blk: {
+            if (store.embedded(checkpoint) != null) break :blk store.builtin ++ checkpoint;
+            const h = home orelse return usageError();
+            for ([_][]const u8{ ".cache/djinn", ".cache/torch/hub/checkpoints" }) |dir| {
+                const p = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ h, dir, checkpoint });
+                if (Io.Dir.cwd().access(io, p, .{})) |_| break :blk p else |_| {}
+            }
+            std.debug.print("No Beat This! checkpoint found. The authors' is 81 MB:\n  curl -fL --create-dirs -o ~/.cache/djinn/{s} {s}\n", .{ checkpoint, checkpoint_url });
+            return error.NoWeights;
+        };
 
-    // MLX's default TF32 products on M5 alone change the grid of 15 tracks in 32.
-    _ = setenv("MLX_ENABLE_TF32", "0", 1);
-    mlx.init();
-    // As fast (beats 9% slower), a third of the memory or less.
-    mlx.limitCache(4 << 30);
-    const model = beatthis.Model.load(gpa, io, path) catch |err| {
-        std.debug.print("loading {s}: {t}: {s}\n", .{ path, err, mlx.lastError() });
-        return err;
-    };
-    defer model.deinit();
+        // MLX's default TF32 products on M5 alone change the grid of 15 tracks in 32.
+        _ = setenv("MLX_ENABLE_TF32", "0", 1);
+        mlx.init();
+        // As fast (beats 9% slower), a third of the memory or less.
+        mlx.limitCache(4 << 30);
+        net = .{ .mlx = beatthis.Model.load(gpa, io, path) catch |err| {
+            std.debug.print("loading {s}: {t}: {s}\n", .{ path, err, mlx.lastError() });
+            return err;
+        } };
+    }
+    defer net.deinit();
 
     var ids: ?Io.Dir = if (ids_path) |p| try Io.Dir.cwd().createDirPathOpen(io, p, .{}) else null;
     defer if (ids) |*d| d.close(io);
-    const o: Opts = .{ .model = model, .batch = batch, .ids = ids, .out_dir = out_dir, .out_file = out_file, .logits_dir = logits_dir };
+    const o: Opts = .{ .net = net, .batch = batch, .ids = ids, .out_dir = out_dir, .out_file = out_file, .logits_dir = logits_dir };
     const piped = files.items.len == 1 and eql(files.items[0], "-");
     var in_buf: [std.fs.max_path_bytes + 1]u8 = undefined;
     var stdin = Io.File.stdin().readerStreaming(io, &in_buf);
@@ -107,15 +132,39 @@ pub fn main(init: std.process.Init) !void {
         else if (k < files.items.len) files.items[k] else break;
         if (file.len == 0) continue;
         one(gpa, io, w, o, file) catch |err| {
-            std.debug.print("{s}: {t} {s}\n", .{ file, err, mlx.lastError() });
+            std.debug.print("{s}: {t} {s}\n", .{ file, err, net.lastError() });
             try w.print("{s}\t-\n", .{file});
         };
         try w.flush();
     }
 }
 
+/// Beat This! on the engine picked.
+const Net = union(enum) {
+    mlx: if (engine.has_mlx) *beatthis.Model else void,
+    ort: *beatthis_ort.Model,
+
+    fn logits(n: Net, gpa: std.mem.Allocator, mono: []const f32, batch: usize) !beatthis.Logits {
+        return switch (n) {
+            .mlx => |m| if (comptime engine.has_mlx) beatthis.logits(m, gpa, mono, batch) else unreachable,
+            .ort => |m| m.logits(gpa, mono),
+        };
+    }
+
+    fn lastError(n: Net) []const u8 {
+        return if (comptime engine.has_mlx) (if (n == .mlx) mlx.lastError() else "") else "";
+    }
+
+    fn deinit(n: Net) void {
+        switch (n) {
+            .mlx => |m| if (comptime engine.has_mlx) m.deinit(),
+            .ort => |m| m.deinit(),
+        }
+    }
+};
+
 const Opts = struct {
-    model: *beatthis.Model,
+    net: Net,
     batch: usize,
     ids: ?Io.Dir,
     out_dir: ?[]const u8,
@@ -124,20 +173,21 @@ const Opts = struct {
 };
 
 fn one(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, o: Opts, file: []const u8) !void {
-    const in = try decodeMono22k(gpa, io, file);
-    defer gpa.free(in.mono);
+    const id = if (o.ids != null) try djinn.marks.trackId(io, file) else 0;
     var id_buf: [32]u8 = undefined;
-    const id_name = std.fmt.bufPrint(&id_buf, "{x:0>16}.beats", .{in.id}) catch unreachable;
-    if (o.ids) |dir| if (djinn.netbeats.current(io, dir, id_name)) return w.print("{s}\t{x:0>16}\n", .{ file, in.id });
+    const id_name = std.fmt.bufPrint(&id_buf, "{x:0>16}.beats", .{id}) catch unreachable;
+    if (o.ids) |dir| if (djinn.netbeats.current(io, dir, id_name)) return w.print("{s}\t{x:0>16}\n", .{ file, id });
+    const mono = try decodeMono22k(gpa, io, file);
+    defer gpa.free(mono);
     const t0 = Io.Timestamp.now(io, .awake);
-    const l = try beatthis.logits(o.model, gpa, in.mono, o.batch);
+    const l = try o.net.logits(gpa, mono, o.batch);
     defer l.deinit(gpa);
     const b = try beatthis.peaks(gpa, l);
     defer b.deinit(gpa);
     const ms = @as(f64, @floatFromInt(Io.Timestamp.now(io, .awake).toNanoseconds() - t0.toNanoseconds())) / 1e6;
     if (o.ids) |dir| {
         try djinn.netbeats.write(io, dir, id_name, b.beats, b.downbeats);
-        try w.print("{s}\t{x:0>16}\n", .{ file, in.id });
+        try w.print("{s}\t{x:0>16}\n", .{ file, id });
     } else {
         try w.print("{s}\t", .{file});
         for (b.beats, 0..) |x, k| try w.print("{s}{d:.2}", .{ if (k > 0) "," else "", x });
@@ -166,15 +216,13 @@ fn one(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, o: Opts, file: []const u8)
     }
 }
 
-/// Decodes `path` to mono (the channels' mean, as Beat This!) at 22050 Hz;
-/// and its id, as the decks have it.
+/// Decodes `path` to mono (the channels' mean, as Beat This!) at 22050 Hz.
 extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
-fn decodeMono22k(gpa: std.mem.Allocator, io: Io, path: []const u8) !struct { mono: []f32, id: u64 } {
+fn decodeMono22k(gpa: std.mem.Allocator, io: Io, path: []const u8) ![]f32 {
     var d = try djinn.decode.file(gpa, io, path);
     defer d.deinit(gpa);
-    const id = djinn.marks.trackId(d.samples, d.channels, d.sample_rate);
-    return .{ .mono = try audio.monoHq(gpa, d.samples, d.channels, d.sample_rate, beatthis.sample_rate), .id = id };
+    return audio.monoHq(gpa, d.samples, d.channels, d.sample_rate, beatthis.sample_rate);
 }
 
 fn eql(a: []const u8, b: []const u8) bool {

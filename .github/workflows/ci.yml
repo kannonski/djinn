@@ -53,3 +53,5 @@ jobs:
       - run: npm ci
         working-directory: web
       - run: zig build -Dtarget=${{ matrix.target }}
+      - name: Analysis tools, without MLX
+        run: zig build tools -Dtarget=${{ matrix.target }}

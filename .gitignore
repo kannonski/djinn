@@ -9,3 +9,6 @@
 # Web build
 /web/node_modules
 /web/dist
+
+# Python
+__pycache__/

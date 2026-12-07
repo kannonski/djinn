@@ -31,10 +31,10 @@ pub const BeatSource = struct {
 
 /// CPU-heavy: call off the audio thread. Analysis, the kick envelope,
 /// resampling and `beats` run concurrently on `io`.
-pub fn build(gpa: Allocator, io: Io, decoded: Decoded, name: []const u8, engine_sr: u32, beats_from: ?BeatSource) !*Track {
+/// `id`: marks.trackId of its file (0: none).
+pub fn build(gpa: Allocator, io: Io, decoded: Decoded, id: u64, name: []const u8, engine_sr: u32, beats_from: ?BeatSource) !*Track {
     var an_task = io.async(analysis.analyzeInterleaved, .{ gpa, io, decoded.samples, decoded.channels, decoded.sample_rate, .{} });
     var kick_task = io.async(sync.KickEnvelope.init, .{ gpa, io, decoded.samples, decoded.channels, decoded.sample_rate });
-    const id = marks.trackId(decoded.samples, decoded.channels, decoded.sample_rate);
     var net_task = if (beats_from) |src| io.async(fetchBeats, .{ src, gpa, io, decoded, id }) else null;
     var net_done = false;
     defer if (!net_done) if (net_task) |*f| if (f.cancel(io)) |n| n.deinit(gpa);

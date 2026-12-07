@@ -18,16 +18,16 @@ const Error = mlx.Error;
 
 pub const sample_rate = 44100;
 pub const fps = 100;
-const hop = 441;
-const frame = 2048;
+pub const hop = 441;
+pub const frame = 2048;
 /// madmom drops the Nyquist bin.
-const n_bins = frame / 2;
-const insts = 4;
+pub const n_bins = frame / 2;
+pub const insts = 4;
 const dim = 24;
 const heads = 2;
 const head_dim = dim / heads;
-const ks = 5;
-const depth = 11;
+pub const ks = 5;
+pub const depth = 11;
 const eps = 1e-5;
 
 pub const labels = [_][]const u8{ "start", "end", "intro", "outro", "break", "bridge", "inst", "solo", "verse", "chorus" };
@@ -279,7 +279,7 @@ const Index = struct {
 
 /// NATTEN's neighbourhoods: each position's `ks` keys, and their relative
 /// positions (+ ks - 1) as bias indices.
-fn window(len: usize, d: usize, keys: []i32, rel: []i32) void {
+pub fn window(len: usize, d: usize, keys: []i32, rel: []i32) void {
     const nh: isize = ks / 2;
     for (0..len) |i| {
         const g = i % d;
@@ -430,7 +430,7 @@ fn linear(ctx: *Ctx, x: Array, l: Lin) Error!Array {
 /// 44.1 kHz, each frequency on its nearest bin, duplicates dropped, triangles
 /// from one bin to the next but one, normalized to sum 1, overlaps kept at
 /// their maximum. (n_bins × bands), row-major.
-fn filterbank(gpa: Allocator) !struct { data: []f32, bands: usize } {
+pub fn filterbank(gpa: Allocator) !struct { data: []f32, bands: usize } {
     const bin_hz = @as(f64, sample_rate) / frame;
     var bins: std.ArrayList(usize) = .empty;
     defer bins.deinit(gpa);

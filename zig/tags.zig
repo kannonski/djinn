@@ -69,7 +69,17 @@ pub fn audioHash(io: Io, path: []const u8) !u64 {
     const f = try Io.Dir.cwd().openFile(io, path, .{});
     defer f.close(io);
     var r: Reader = .{ .io = io, .f = f, .len = try f.length(io) };
-    const a = try audio(&r);
+    return hashAudio(&r);
+}
+
+/// As audioHash, of a file in memory.
+pub fn audioHashOf(io: Io, bytes: []const u8) !u64 {
+    var r: Reader = .{ .io = io, .bytes = bytes, .len = bytes.len };
+    return hashAudio(&r);
+}
+
+fn hashAudio(r: *Reader) !u64 {
+    const a = try audio(r);
     const n = a.end - a.start;
     var h = std.hash.XxHash3.init(n);
     var buf: [16 << 10]u8 = undefined;
@@ -302,12 +312,17 @@ fn chunkAudio(r: *Reader, whole: Span, big: bool) !Span {
 
 const Reader = struct {
     io: Io,
-    f: Io.File,
+    /// Else `bytes`.
+    f: ?Io.File = null,
+    bytes: []const u8 = "",
     len: u64,
 
     fn at(r: *Reader, pos: u64, buf: []u8) !usize {
         if (pos >= r.len) return 0;
-        return r.f.readPositionalAll(r.io, buf[0..@intCast(@min(buf.len, r.len - pos))], pos);
+        const n: usize = @intCast(@min(buf.len, r.len - pos));
+        if (r.f) |f| return f.readPositionalAll(r.io, buf[0..n], pos);
+        @memcpy(buf[0..n], r.bytes[@intCast(pos)..][0..n]);
+        return n;
     }
 };
 
@@ -631,6 +646,7 @@ test "the audio hash stays through a retag, and tells other audio apart" {
         const p = try std.fs.path.join(gpa, &.{ dir, c.name });
         defer gpa.free(p);
         x.* = try audioHash(testing.io, p);
+        try testing.expectEqual(x.*, try audioHashOf(testing.io, data));
     }
     try testing.expectEqual(h[0], h[1]);
     try testing.expect(h[0] != h[2]);
