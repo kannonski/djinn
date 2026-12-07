@@ -16,6 +16,7 @@ const Io = std.Io;
 const usage =
     \\usage: djinn [options]
     \\       djinn --list-devices
+    \\       djinn --analyse DIR
     \\
     \\  --port N         control plane port (default 8080)
     \\  --device NAME    output device, case-insensitive substring (default: the
@@ -40,6 +41,9 @@ const usage =
     \\                   goes back
     \\  --keep-stems     ahead, also keep each track's stems in the stems folder
     \\                   (about 150 MB a track; the oldest go past 20 GB)
+    \\  --analyse DIR    no device, no page: find what the decks would find
+    \\                   ahead for the library in DIR, keep it in its .djinn
+    \\                   folder, and stop (a server's work)
     \\
     \\The library is the folder picked in Settings (kept in
     \\~/.config/djinn/libraries), ~/Music until one is. What djinn learns of its
@@ -105,6 +109,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     var beats_set = false;
     var rane = true;
     var keep_stems = false;
+    var analyse_dir: ?[]const u8 = null;
     const config_dir = try config.dir(arena, init.environ_map);
     const places_file = try places.file(arena, config_dir);
     const known = if (places_file) |f| places.load(arena, io, f) catch |err| blk: {
@@ -119,6 +124,8 @@ fn play(init: std.process.Init, bundled: bool) !bool {
             rane = false;
         } else if (eql(a, "--keep-stems")) {
             keep_stems = true;
+        } else if (eql(a, "--analyse")) {
+            analyse_dir = try value(args, &i);
         } else if (eql(a, "--list-devices")) {
             const r = output.list({}, printDevice);
             if (r != 0) {
@@ -151,6 +158,11 @@ fn play(init: std.process.Init, bundled: bool) !bool {
         } else {
             return usageError();
         }
+    }
+
+    if (analyse_dir) |d| {
+        try analyseOnly(init, gpa, bundled, d);
+        return false;
     }
 
     const saved_device = if (cfg.device != null) null else if (config_dir) |d| config.read(arena, io, d, "device") catch null else null;
@@ -264,6 +276,36 @@ fn play(init: std.process.Init, bundled: bool) !bool {
         std.log.info("control plane: {s}", .{server.address});
     try server.serve(try .parse("0.0.0.0", port));
     return server.restart.load(.acquire);
+}
+
+/// The library's analysis alone, as while no deck plays, until none is
+/// left: tags, bpm and key, styles and moods, beats and sections.
+fn analyseOnly(init: std.process.Init, gpa: std.mem.Allocator, bundled: bool, root: []const u8) !void {
+    const io = init.io;
+    const arena = init.arena.allocator();
+    const kept = try std.fs.path.join(arena, &.{ root, ".djinn" });
+    const l = try Library.open(gpa, io, root, kept);
+    defer l.deinit();
+    const t0 = Io.Timestamp.now(io, .awake);
+    // Each tool's engine, timed one tool at a time the first time: timed side
+    // by side, as the work runs them, they slow each other unevenly.
+    for ([_][]const u8{ "stems", "beats", "styles", "moods", "sections" }) |name| {
+        const argv = try std.mem.concat(arena, []const u8, &.{ try tool(init, bundled, name), &.{"--engine"} });
+        if (std.process.run(gpa, io, .{ .argv = argv, .stdout_limit = .limited(4096), .stderr_limit = .limited(1 << 16) })) |res| {
+            defer gpa.free(res.stdout);
+            defer gpa.free(res.stderr);
+            std.log.info("{s}: {s}", .{ name, std.mem.trim(u8, if (res.stdout.len > 0) res.stdout else res.stderr, " \r\n") });
+        } else |err| std.log.warn("no {s} engine: {s}: {t}", .{ name, argv[0], err });
+    }
+    l.start(.{
+        .styles = try tool(init, bundled, "styles"),
+        .moods = try tool(init, bundled, "moods"),
+        .beats = .{ .tool = try tool(init, bundled, "beats"), .dir = try std.fs.path.join(arena, &.{ kept, "beats" }) },
+        .sections = .{ .tool = try tool(init, bundled, "sections"), .dir = try std.fs.path.join(arena, &.{ kept, "sections" }) },
+        .marks = try std.fs.path.join(arena, &.{ kept, "marks" }),
+    });
+    try l.tasks.await(io);
+    std.log.info("{d} tracks in {s}: nothing left to analyse ({d:.0} s)", .{ l.total.load(.monotonic), root, @as(f64, @floatFromInt(t0.untilNow(io, .awake).toNanoseconds())) / 1e9 });
 }
 
 fn decksPlaying(ctx: *anyopaque) bool {

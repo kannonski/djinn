@@ -55,6 +55,7 @@ pub fn main(init: std.process.Init) !void {
     var ids_path: ?[]const u8 = null;
     var batch: usize = 1;
     var backend: engine.Backend = .auto;
+    var which = false;
     var threads: u32 = 0;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -72,6 +73,8 @@ pub fn main(init: std.process.Init) !void {
         } else if (eql(a, "--batch")) {
             batch = try std.fmt.parseInt(usize, try value(args, &i), 10);
             if (batch == 0 or batch > 64) return usageError();
+        } else if (eql(a, "--engine")) {
+            which = true;
         } else if (eql(a, "--backend")) {
             backend = std.meta.stringToEnum(engine.Backend, try value(args, &i)) orelse return usageError();
         } else if (eql(a, "--threads")) {
@@ -82,10 +85,14 @@ pub fn main(init: std.process.Init) !void {
             try files.append(arena, a);
         }
     }
-    if (files.items.len == 0 or (out_file != null and files.items.len != 1)) return usageError();
+    if (!which and (files.items.len == 0 or (out_file != null and files.items.len != 1))) return usageError();
     const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
     const timer: Timer = .{ .gpa = gpa, .io = io, .arena = arena, .home = home, .batch = batch, .threads = threads };
     const b = if (weights == null) engine.choose(gpa, io, arena, home, "beats", backend, &timer) else engine.resolve(io, arena, home, backend);
+    if (which) {
+        try w.print("engine {t}\n", .{b});
+        return w.flush();
+    }
     var rt: ?ort.Runtime = null;
     defer if (rt) |*r| r.close();
     if (engine.provider(b)) |p| rt = try engine.runtime(gpa, io, home, p);

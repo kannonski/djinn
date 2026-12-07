@@ -62,6 +62,7 @@ pub fn main(init: std.process.Init) !void {
     var embed = false;
     var label = false;
     var backend: engine.Backend = .auto;
+    var which = false;
     var threads: u32 = 0;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -78,6 +79,8 @@ pub fn main(init: std.process.Init) !void {
             embed = true;
         } else if (eql(a, "--label")) {
             label = true;
+        } else if (eql(a, "--engine")) {
+            which = true;
         } else if (eql(a, "--backend")) {
             backend = std.meta.stringToEnum(engine.Backend, try value(args, &i)) orelse return usageError();
         } else if (eql(a, "--threads")) {
@@ -88,11 +91,15 @@ pub fn main(init: std.process.Init) !void {
             try files.append(arena, a);
         }
     }
-    if (files.items.len == 0) return usageError();
+    if (!which and files.items.len == 0) return usageError();
     const dir = try weightsDir(init, arena, weights);
 
     const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
     const b = pick(gpa, io, arena, home, dir, backend, threads);
+    if (which) {
+        try w.print("engine {t}\n", .{b});
+        return w.flush();
+    }
     var rt: ?ort.Runtime = null;
     defer if (rt) |*r| r.close();
     if (engine.provider(b)) |p| rt = try engine.runtime(gpa, io, home, p);

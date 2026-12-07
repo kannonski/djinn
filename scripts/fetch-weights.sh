@@ -28,6 +28,8 @@ for f in harmonix-fold0-0vra4ys2 harmonix-fold1-3ozjhtsj harmonix-fold2-gmgo0nsy
 done
 
 failed=0
+progress=--progress-bar
+[ -t 2 ] || progress=-sS
 for entry in "${files[@]}"; do
   name="${entry%% *}" url="${entry#* }"
   if [ $check = 1 ]; then
@@ -38,7 +40,7 @@ for entry in "${files[@]}"; do
   else
     mkdir -p "$(dirname "$dir/$name")"
     echo "get  $name"
-    curl -fL --progress-bar -o "$dir/$name.part" "$url" && mv "$dir/$name.part" "$dir/$name"
+    curl -fL $progress -o "$dir/$name.part" "$url" && mv "$dir/$name.part" "$dir/$name"
   fi
 done
 exit $failed

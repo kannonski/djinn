@@ -21,6 +21,8 @@ pub const backends_usage =
     \\                   Windows), coreml or cpu (ONNX Runtime), auto: the
     \\                   fastest of them here, timed the first time (default)
     \\  --threads N      ONNX Runtime's CPU threads (default: one a core)
+    \\  --engine         no FILE: print the engine auto picks ("engine cpu"),
+    \\                   timing them here the first time
     \\
 ;
 
@@ -87,16 +89,21 @@ pub fn resolve(io: Io, arena: std.mem.Allocator, home: ?[]const u8, b: Backend) 
 fn stemsPick(io: Io, arena: std.mem.Allocator, home: ?[]const u8) ?Backend {
     const h = home orelse return null;
     const path = std.fmt.allocPrint(arena, "{s}/.cache/djinn/stems-engine", .{h}) catch return null;
-    const f = store.read(io, arena, path, .limited(256)) catch return null;
-    var it = std.mem.tokenizeAny(u8, f.bytes, " \r\n");
+    const f = store.read(io, arena, path, .limited(4096)) catch return null;
+    // The last line: the build that timed it last.
+    var last: ?[]const u8 = null;
+    var lines = std.mem.tokenizeAny(u8, f.bytes, "\r\n");
+    while (lines.next()) |l| last = l;
+    var it = std.mem.tokenizeScalar(u8, last orelse return null, ' ');
     _ = it.next() orelse return null;
     const b = std.meta.stringToEnum(Backend, it.next() orelse return null) orelse return null;
     return if (b == .auto) null else b;
 }
 
 /// Where tool `name` keeps its pick: ~/.cache/djinn/<name>-engine, a line
-/// "<id> <backend> <ms>", the id being the tool's file size and time, so that
-/// a new build times again.
+/// "<id> <backend> <ms>" for each program that times it (djinn-moods, and
+/// djinn-styles for its --moods), the id being the program's size and time,
+/// so that a new build times again.
 pub const Kept = struct { path: []const u8, id: []const u8 };
 
 pub fn keptAt(io: Io, arena: std.mem.Allocator, home: ?[]const u8, name: []const u8) ?Kept {
@@ -109,21 +116,45 @@ pub fn keptAt(io: Io, arena: std.mem.Allocator, home: ?[]const u8, name: []const
     };
 }
 
+fn ownLine(line: []const u8, id: []const u8) bool {
+    return std.mem.startsWith(u8, line, id) and line.len > id.len and line[id.len] == ' ';
+}
+
 pub fn readKept(io: Io, arena: std.mem.Allocator, at: Kept) ?Pick {
-    const f = store.read(io, arena, at.path, .limited(256)) catch return null;
-    var it = std.mem.tokenizeAny(u8, f.bytes, " \r\n");
-    if (!std.mem.eql(u8, it.next() orelse return null, at.id)) return null;
+    const f = store.read(io, arena, at.path, .limited(4096)) catch return null;
+    var lines = std.mem.tokenizeAny(u8, f.bytes, "\r\n");
+    const line = while (lines.next()) |l| {
+        if (ownLine(l, at.id)) break l;
+    } else return null;
+    var it = std.mem.tokenizeScalar(u8, line[at.id.len..], ' ');
     const b = std.meta.stringToEnum(Backend, it.next() orelse return null) orelse return null;
     const ms = std.fmt.parseFloat(f64, it.next() orelse return null) catch return null;
     if (b == .auto or !(ms > 0)) return null;
     return .{ .backend = b, .each = ms / 1000 };
 }
 
+/// `p` as this program's line, after the last three of the others'.
 pub fn keep(io: Io, arena: std.mem.Allocator, at: Kept, p: Pick) void {
-    const line = std.fmt.allocPrint(arena, "{s} {t} {d:.1}\n", .{ at.id, p.backend, p.each * 1000 }) catch return;
+    var others: [3][]const u8 = undefined;
+    var n: usize = 0;
+    if (store.read(io, arena, at.path, .limited(4096))) |f| {
+        var lines = std.mem.tokenizeAny(u8, f.bytes, "\r\n");
+        while (lines.next()) |l| {
+            if (ownLine(l, at.id)) continue;
+            if (n == others.len) {
+                std.mem.copyForwards([]const u8, others[0 .. n - 1], others[1..n]);
+                n -= 1;
+            }
+            others[n] = l;
+            n += 1;
+        }
+    } else |_| {}
+    var out: std.ArrayList(u8) = .empty;
+    for (others[0..n]) |l| out.print(arena, "{s}\n", .{l}) catch return;
+    out.print(arena, "{s} {t} {d:.1}\n", .{ at.id, p.backend, p.each * 1000 }) catch return;
     const cwd = Io.Dir.cwd();
     cwd.createDirPath(io, std.fs.path.dirname(at.path).?) catch {};
-    cwd.writeFile(io, .{ .sub_path = at.path, .data = line }) catch |err| std.debug.print("engine not kept: {t}\n", .{err});
+    cwd.writeFile(io, .{ .sub_path = at.path, .data = out.items }) catch |err| std.debug.print("engine not kept: {t}\n", .{err});
 }
 
 /// `n` samples of noise, what the timings run on.

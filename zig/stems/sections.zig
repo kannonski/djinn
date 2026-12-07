@@ -78,6 +78,7 @@ pub fn main(init: std.process.Init) !void {
     var speed: f32 = 1;
     var n_folds: usize = allin1.folds.len;
     var backend: engine.Backend = .auto;
+    var which = false;
     var threads: u32 = 0;
     var files: std.ArrayList([]const u8) = .empty;
     var i: usize = 1;
@@ -105,6 +106,8 @@ pub fn main(init: std.process.Init) !void {
         } else if (eql(a, "--folds")) {
             n_folds = try std.fmt.parseInt(usize, try value(args, &i), 10);
             if (n_folds < 1 or n_folds > allin1.folds.len) return usageError();
+        } else if (eql(a, "--engine")) {
+            which = true;
         } else if (eql(a, "--backend")) {
             backend = std.meta.stringToEnum(engine.Backend, try value(args, &i)) orelse return usageError();
         } else if (eql(a, "--threads")) {
@@ -119,14 +122,18 @@ pub fn main(init: std.process.Init) !void {
             audio = a;
         }
     }
-    if (split) {
+    if (which) {} else if (split) {
         if (out_dir == null or files.items.len == 0 or stems_path != null or (speed != 1 and keep_dir != null)) return usageError();
     } else if (out_dir != null or keep_dir != null or files.items.len != 1) return usageError();
-    const file = audio orelse return usageError();
 
     const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
     const timer: Timer = .{ .gpa = gpa, .io = io, .arena = arena, .home = home, .n_folds = n_folds, .threads = threads };
     const b = if (weights == null) engine.choose(gpa, io, arena, home, "sections", backend, &timer) else engine.resolve(io, arena, home, backend);
+    if (which) {
+        try w.print("engine {t}\n", .{b});
+        return w.flush();
+    }
+    const file = audio orelse return usageError();
     var rt: ?ort.Runtime = null;
     defer if (rt) |*r| r.close();
     if (engine.provider(b)) |p| rt = try engine.runtime(gpa, io, home, p);

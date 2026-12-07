@@ -132,6 +132,18 @@ Still missing:
 - on the CPU engine, a cap on the threads live work takes, and stems and
   beats at most while a deck plays: the models would compete with the sound.
 
+#### On a server
+
+`djinn --analyse DIR` opens no device and serves no page: it finds what the
+decks would find ahead for the library in `DIR` (tags, bpm and key, styles
+and moods, beats and sections), keeps it in `DIR/.djinn` and stops. It walks
+the folder each time it starts, so run it again (from cron, say) for new
+tracks. `scripts/image.sh IMAGE:TAG` builds and pushes it as a Linux x86-64
+image: djinn, the tools once a CPU level, ONNX Runtime and OpenBLAS, no
+weights; `/opt/djinn/fetch-weights.sh` gets them, and the ONNX Runtime
+graphs above, put in `~/.cache/djinn` by hand, make each tool pick its
+fastest engine.
+
 ### Windows details
 
 - `platform.map` reads a file whole instead of mapping it (`MapViewOfFile`

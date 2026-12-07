@@ -66,6 +66,7 @@ pub fn main(init: std.process.Init) !void {
     var mood_patches: ?usize = null;
     var label = false;
     var backend: engine.Backend = .auto;
+    var which = false;
     var threads: u32 = 0;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -84,6 +85,8 @@ pub fn main(init: std.process.Init) !void {
             mood_patches = try number(args, &i, 0, 100000);
         } else if (eql(a, "--label")) {
             label = true;
+        } else if (eql(a, "--engine")) {
+            which = true;
         } else if (eql(a, "--backend")) {
             backend = std.meta.stringToEnum(engine.Backend, try value(args, &i)) orelse return usageError();
         } else if (eql(a, "--threads")) {
@@ -96,10 +99,16 @@ pub fn main(init: std.process.Init) !void {
             try files.append(arena, a);
         }
     }
-    if (files.items.len == 0) return usageError();
+    if (!which and files.items.len == 0) return usageError();
     const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
     const timer: Timer = .{ .gpa = gpa, .io = io, .arena = arena, .home = home, .threads = threads };
     const picked = if (weights == null) engine.choose(gpa, io, arena, home, "styles", backend, &timer) else engine.resolve(io, arena, home, backend);
+    if (which) {
+        // For --moods this program times EffNet too, kept apart from djinn-moods'.
+        if (moods.weightsDir(init, arena, null)) |d| _ = moods.pick(gpa, io, arena, home, d, backend, threads) else |_| {}
+        try w.print("engine {t}\n", .{picked});
+        return w.flush();
+    }
     var rt: ?ort.Runtime = null;
     defer if (rt) |*r| r.close();
     if (engine.provider(picked)) |p| rt = try engine.runtime(gpa, io, home, p);
