@@ -84,39 +84,12 @@ pub fn main(init: std.process.Init) !void {
     }
     if (files.items.len == 0 or (out_file != null and files.items.len != 1)) return usageError();
     const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
-    const b = engine.resolve(io, arena, home, backend);
-    var net: Net = undefined;
+    const timer: Timer = .{ .gpa = gpa, .io = io, .arena = arena, .home = home, .batch = batch, .threads = threads };
+    const b = if (weights == null) engine.choose(gpa, io, arena, home, "beats", backend, &timer) else engine.resolve(io, arena, home, backend);
     var rt: ?ort.Runtime = null;
     defer if (rt) |*r| r.close();
-    if (engine.provider(b)) |p| {
-        const graph = weights orelse try engine.graph(io, arena, home, beatthis_ort.file);
-        rt = try engine.runtime(gpa, io, home, p);
-        net = .{ .ort = try beatthis_ort.Model.load(gpa, io, &rt.?, graph, p, threads) };
-    } else if (comptime !engine.has_mlx) {
-        std.debug.print("This djinn-beats is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
-        return error.NoMlx;
-    } else {
-        const path = weights orelse blk: {
-            if (store.embedded(checkpoint) != null) break :blk store.builtin ++ checkpoint;
-            const h = home orelse return usageError();
-            for ([_][]const u8{ ".cache/djinn", ".cache/torch/hub/checkpoints" }) |dir| {
-                const p = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ h, dir, checkpoint });
-                if (Io.Dir.cwd().access(io, p, .{})) |_| break :blk p else |_| {}
-            }
-            std.debug.print("No Beat This! checkpoint found. The authors' is 81 MB:\n  curl -fL --create-dirs -o ~/.cache/djinn/{s} {s}\n", .{ checkpoint, checkpoint_url });
-            return error.NoWeights;
-        };
-
-        // MLX's default TF32 products on M5 alone change the grid of 15 tracks in 32.
-        _ = setenv("MLX_ENABLE_TF32", "0", 1);
-        mlx.init();
-        // As fast (beats 9% slower), a third of the memory or less.
-        mlx.limitCache(4 << 30);
-        net = .{ .mlx = beatthis.Model.load(gpa, io, path) catch |err| {
-            std.debug.print("loading {s}: {t}: {s}\n", .{ path, err, mlx.lastError() });
-            return err;
-        } };
-    }
+    if (engine.provider(b)) |p| rt = try engine.runtime(gpa, io, home, p);
+    const net = try load(gpa, io, arena, home, weights, b, if (rt) |*r| r else null, threads);
     defer net.deinit();
 
     var ids: ?Io.Dir = if (ids_path) |p| try Io.Dir.cwd().createDirPathOpen(io, p, .{}) else null;
@@ -138,6 +111,72 @@ pub fn main(init: std.process.Init) !void {
         try w.flush();
     }
 }
+
+/// Beat This! on `b`, from `weights` or where it is kept; `rt` for ONNX Runtime's.
+fn load(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, home: ?[]const u8, weights: ?[]const u8, b: engine.Backend, rt: ?*ort.Runtime, threads: u32) !Net {
+    if (engine.provider(b)) |p| {
+        const graph = weights orelse try engine.graph(io, arena, home, beatthis_ort.file);
+        return .{ .ort = try beatthis_ort.Model.load(gpa, io, rt.?, graph, p, threads) };
+    }
+    if (comptime !engine.has_mlx) {
+        std.debug.print("This djinn-beats is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+        return error.NoMlx;
+    }
+    const path = weights orelse checkpointPath(io, arena, home) orelse {
+        std.debug.print("No Beat This! checkpoint found. The authors' is 81 MB:\n  curl -fL --create-dirs -o ~/.cache/djinn/{s} {s}\n", .{ checkpoint, checkpoint_url });
+        return error.NoWeights;
+    };
+    // MLX's default TF32 products on M5 alone change the grid of 15 tracks in 32.
+    _ = setenv("MLX_ENABLE_TF32", "0", 1);
+    mlx.init();
+    // As fast (beats 9% slower), a third of the memory or less.
+    mlx.limitCache(4 << 30);
+    return .{ .mlx = beatthis.Model.load(gpa, io, path) catch |err| {
+        std.debug.print("loading {s}: {t}: {s}\n", .{ path, err, mlx.lastError() });
+        return err;
+    } };
+}
+
+/// Built in, in ~/.cache/djinn, or in torch's cache.
+fn checkpointPath(io: Io, arena: std.mem.Allocator, home: ?[]const u8) ?[]const u8 {
+    if (store.embedded(checkpoint) != null) return store.builtin ++ checkpoint;
+    const h = home orelse return null;
+    for ([_][]const u8{ ".cache/djinn", ".cache/torch/hub/checkpoints" }) |dir| {
+        const p = std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ h, dir, checkpoint }) catch return null;
+        if (engine.exists(io, p)) return p;
+    }
+    return null;
+}
+
+/// For --backend auto: 30 s of noise on each engine (engine.choose).
+const Timer = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    arena: std.mem.Allocator,
+    home: ?[]const u8,
+    batch: usize,
+    threads: u32,
+
+    pub fn can(t: *const Timer, b: engine.Backend) bool {
+        if (engine.provider(b) != null) return engine.exists(t.io, std.fmt.allocPrint(t.arena, "{s}/.cache/djinn/{s}", .{ t.home orelse return false, beatthis_ort.file }) catch return false);
+        return checkpointPath(t.io, t.arena, t.home) != null;
+    }
+
+    pub fn time(t: *const Timer, b: engine.Backend) !f64 {
+        var rt: ?ort.Runtime = null;
+        defer if (rt) |*r| r.close();
+        if (engine.provider(b)) |p| rt = try engine.runtime(t.gpa, t.io, t.home, p);
+        defer if (comptime engine.has_mlx) if (b == .mlx) mlx.clearCache();
+        const net = try load(t.gpa, t.io, t.arena, t.home, null, b, if (rt) |*r| r else null, t.threads);
+        defer net.deinit();
+        const mono = try engine.noise(t.gpa, 30 * beatthis.sample_rate);
+        defer t.gpa.free(mono);
+        (try net.logits(t.gpa, mono, t.batch)).deinit(t.gpa);
+        const t0 = Io.Timestamp.now(t.io, .awake);
+        (try net.logits(t.gpa, mono, t.batch)).deinit(t.gpa);
+        return engine.since(t.io, t0);
+    }
+};
 
 /// Beat This! on the engine picked.
 const Net = union(enum) {

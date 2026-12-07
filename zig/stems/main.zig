@@ -300,9 +300,6 @@ const Engines = struct {
     looked: struct { rt: bool = false, net: bool = false } = .{},
     net: ?[]const u8 = null,
 
-    /// Timed in this order; the first wins a tie.
-    const order = [_]Backend{ .mlx, .cuda, .directml, .coreml, .cpu };
-    const kept_name = engine.kept_name;
 
     fn deinit(e: *Engines) void {
         if (e.rt) |*r| r.close();
@@ -369,7 +366,7 @@ const Engines = struct {
     /// fastest of all for auto.
     fn time(e: *Engines, only: Backend) !Pick {
         var best: ?Pick = null;
-        for (order) |b| {
+        for (engine.order) |b| {
             if (only != .auto and b != only) continue;
             const each = e.timeOne(b) catch |err| {
                 if (err != error.Unavailable) std.debug.print("{t}: failed ({t})\n", .{ b, err });
@@ -386,36 +383,14 @@ const Engines = struct {
         return pick;
     }
 
-    /// The file the pick is kept in, and what it is kept for: this
-    /// djinn-stems, by size and time.
-    fn keptAt(e: *Engines) ?struct { path: []const u8, id: []const u8 } {
-        const home = e.home orelse return null;
-        const exe = std.process.executablePathAlloc(e.io, e.arena) catch return null;
-        const st = Io.Dir.cwd().statFile(e.io, exe, .{}) catch return null;
-        return .{
-            .path = std.fmt.allocPrint(e.arena, "{s}/.cache/djinn/{s}", .{ home, kept_name }) catch return null,
-            .id = std.fmt.allocPrint(e.arena, "{d}.{d}", .{ st.size, st.mtime.toNanoseconds() }) catch return null,
-        };
-    }
-
-    /// "<id> <backend> <ms a segment>"
+    /// djinn-stems' pick, kept as every tool keeps its own (engine.zig).
     fn kept(e: *Engines) ?Pick {
-        const at = e.keptAt() orelse return null;
-        const f = store.read(e.io, e.arena, at.path, .limited(256)) catch return null;
-        var it = std.mem.tokenizeAny(u8, f.bytes, " \r\n");
-        if (!eql(it.next() orelse return null, at.id)) return null;
-        const b = std.meta.stringToEnum(Backend, it.next() orelse return null) orelse return null;
-        const ms = std.fmt.parseFloat(f64, it.next() orelse return null) catch return null;
-        if (b == .auto or !(ms > 0)) return null;
-        return .{ .backend = b, .each = ms / 1000 };
+        const p = engine.readKept(e.io, e.arena, engine.keptAt(e.io, e.arena, e.home, "stems") orelse return null) orelse return null;
+        return .{ .backend = p.backend, .each = p.each };
     }
 
     fn keep(e: *Engines, p: Pick) void {
-        const at = e.keptAt() orelse return;
-        const line = std.fmt.allocPrint(e.arena, "{s} {t} {d:.1}\n", .{ at.id, p.backend, p.each * 1000 }) catch return;
-        const cwd = Io.Dir.cwd();
-        cwd.createDirPath(e.io, std.fs.path.dirname(at.path).?) catch {};
-        cwd.writeFile(e.io, .{ .sub_path = at.path, .data = line }) catch |err| std.debug.print("engine not kept: {t}\n", .{err});
+        engine.keep(e.io, e.arena, engine.keptAt(e.io, e.arena, e.home, "stems") orelse return, .{ .backend = p.backend, .each = p.each });
     }
 };
 

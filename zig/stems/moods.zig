@@ -92,7 +92,7 @@ pub fn main(init: std.process.Init) !void {
     const dir = try weightsDir(init, arena, weights);
 
     const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
-    const b = engine.resolve(io, arena, home, backend);
+    const b = pick(gpa, io, arena, home, dir, backend, threads);
     var rt: ?ort.Runtime = null;
     defer if (rt) |*r| r.close();
     if (engine.provider(b)) |p| rt = try engine.runtime(gpa, io, home, p);
@@ -144,6 +144,43 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 }
+
+/// EffNet's engine for `b`: for auto, the one it ran fastest on here
+/// (engine.choose), djinn-moods' and djinn-styles --moods' alike.
+pub fn pick(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, home: ?[]const u8, dir: []const u8, b: engine.Backend, threads: u32) engine.Backend {
+    const timer: Timer = .{ .gpa = gpa, .io = io, .home = home, .dir = dir, .threads = threads };
+    return engine.choose(gpa, io, arena, home, "moods", b, &timer);
+}
+
+/// A minute of noise on each engine; both run Essentia's own graphs.
+const Timer = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    home: ?[]const u8,
+    dir: []const u8,
+    threads: u32,
+
+    pub fn can(_: *const Timer, _: engine.Backend) bool {
+        return true;
+    }
+
+    pub fn time(t: *const Timer, b: engine.Backend) !f64 {
+        var rt: ?ort.Runtime = null;
+        defer if (rt) |*r| r.close();
+        if (engine.provider(b)) |p| rt = try engine.runtime(t.gpa, t.io, t.home, p);
+        defer if (comptime engine.has_mlx) if (b == .mlx) mlx.clearCache();
+        const f = try Feel.load(t.gpa, t.io, t.dir, b, if (rt) |*r| r else null, t.threads);
+        defer f.deinit();
+        const mono = try engine.noise(t.gpa, 60 * effnet.sample_rate);
+        defer t.gpa.free(mono);
+        const mel = try effnet.melFrames(t.gpa, mono, 0);
+        defer t.gpa.free(mel);
+        _ = try f.classify(t.gpa, mel, 32, 0, null);
+        const t0 = Io.Timestamp.now(t.io, .awake);
+        _ = try f.classify(t.gpa, mel, 32, 0, null);
+        return engine.since(t.io, t0);
+    }
+};
 
 /// EffNet on the engine picked.
 pub const Feel = union(enum) {

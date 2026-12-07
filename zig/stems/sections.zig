@@ -125,55 +125,12 @@ pub fn main(init: std.process.Init) !void {
     const file = audio orelse return usageError();
 
     const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
-    const b = engine.resolve(io, arena, home, backend);
-    const on_ort = engine.provider(b) != null;
-    if (!on_ort and !engine.has_mlx) {
-        std.debug.print("This djinn-sections is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
-        return error.NoMlx;
-    }
-    const names = allin1.folds ++ allin1.club_folds;
-    var paths: [names.len][]const u8 = undefined;
-    for (&paths, names) |*p, checkpoint| {
-        // ONNX Runtime's graphs beside the checkpoints, as scripts/onnx/allin1.py writes them.
-        const name = if (on_ort) try std.fmt.allocPrint(arena, "{s}.onnx", .{checkpoint[0 .. checkpoint.len - ".pth".len]}) else checkpoint;
-        const sub = try std.fmt.allocPrint(arena, "allin1/{s}", .{name});
-        p.* = if (weights) |d|
-            try std.fs.path.join(arena, &.{ d, name })
-        else if (store.embedded(sub) != null)
-            try std.fmt.allocPrint(arena, "{s}{s}", .{ store.builtin, sub })
-        else blk: {
-            break :blk try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home orelse return usageError(), sub });
-        };
-        Io.Dir.cwd().access(io, p.*, .{}) catch if (!std.mem.startsWith(u8, p.*, store.builtin)) {
-            if (on_ort) {
-                std.debug.print("No {s} for ONNX Runtime: docs/porting.md says how to make it.\n", .{p.*});
-                return error.NoGraph;
-            }
-            std.debug.print("No allin1 weights at {s}. The authors' are 10 × 1.4 MB:\n" ++
-                "  for f in {s}; do curl -fL --create-dirs -o ~/.cache/djinn/allin1/$f https://huggingface.co/taejunkim/allinone/resolve/main/$f; done\n", .{ p.*, comptime blk: {
-                var t: []const u8 = names[0];
-                for (names[1..]) |x| t = t ++ " " ++ x;
-                break :blk t;
-            } });
-            return error.NoWeights;
-        };
-    }
-
+    const timer: Timer = .{ .gpa = gpa, .io = io, .arena = arena, .home = home, .n_folds = n_folds, .threads = threads };
+    const b = if (weights == null) engine.choose(gpa, io, arena, home, "sections", backend, &timer) else engine.resolve(io, arena, home, backend);
     var rt: ?ort.Runtime = null;
     defer if (rt) |*r| r.close();
-    var net: Net = undefined;
-    if (engine.provider(b)) |p| {
-        rt = try engine.runtime(gpa, io, home, p);
-        net = .{ .ort = .{ .model = try allin1_ort.Model.load(gpa, io, &rt.?, paths[0..n_folds], paths[allin1.folds.len..], p, threads), .provider = p, .threads = threads } };
-    } else if (comptime engine.has_mlx) {
-        mlx.init();
-        // As fast (beats 9% slower), a third of the memory or less.
-        mlx.limitCache(4 << 30);
-        net = .{ .mlx = allin1.Model.load(gpa, io, paths[0..n_folds], paths[allin1.folds.len..]) catch |err| {
-            std.debug.print("loading allin1: {t}: {s}\n", .{ err, mlx.lastError() });
-            return err;
-        } };
-    } else unreachable;
+    if (engine.provider(b)) |p| rt = try engine.runtime(gpa, io, home, p);
+    const net = try load(gpa, io, arena, home, weights, b, if (rt) |*r| r else null, n_folds, threads);
     defer net.deinit();
 
     if (split) {
@@ -182,12 +139,24 @@ pub fn main(init: std.process.Init) !void {
         defer sp.out.close(io);
         if (keep_dir) |d| sp.keep = try Io.Dir.cwd().createDirPathOpen(io, d, .{});
         defer if (sp.keep) |*d| d.close(io);
-        switch (net) {
-            .ort => |o| {
-                const graph = try engine.graph(io, arena, home, scnet_ort.file);
-                sp.splitter = .{ .ort = try scnet_ort.Model.load(gpa, io, &rt.?, graph, o.provider, o.threads) };
-            },
-            .mlx => if (comptime engine.has_mlx) {
+        // SCNet on djinn-stems' engine.
+        const sb = engine.resolve(io, arena, home, backend);
+        var split_rt: ?ort.Runtime = null;
+        defer if (split_rt) |*r| r.close();
+        if (engine.provider(sb)) |p| {
+            const r: *ort.Runtime = if (rt) |*x| x else blk: {
+                split_rt = try engine.runtime(gpa, io, home, p);
+                break :blk &split_rt.?;
+            };
+            if (!r.offers(p)) return error.NoProvider;
+            const graph = try engine.graph(io, arena, home, scnet_ort.file);
+            sp.splitter = .{ .ort = try scnet_ort.Model.load(gpa, io, r, graph, p, threads) };
+        } else {
+            if (comptime !engine.has_mlx) {
+                std.debug.print("This djinn-sections is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+                return error.NoMlx;
+            } else {
+                mlx.init();
                 sp.weights = try stemsWeights(init, arena);
                 const m = scnet.Model.load(gpa, io, sp.weights, .float16) catch |err| {
                     std.debug.print("loading SCNet: {t}: {s}\n", .{ err, mlx.lastError() });
@@ -195,7 +164,7 @@ pub fn main(init: std.process.Init) !void {
                 };
                 sp.splitter = .{ .mlx = .{ .model = m, .compiled = try scnet.Compiled.init(gpa, m) } };
                 try scnet.warmUp(m, gpa, &sp.splitter.mlx.compiled, 1);
-            } else unreachable,
+            }
         }
         defer sp.splitter.deinit();
         const piped = files.items.len == 1 and eql(files.items[0], "-");
@@ -248,6 +217,88 @@ const Found = struct {
         f.logits.deinit(gpa);
         gpa.free(f.secs);
         gpa.free(f.spec);
+    }
+};
+
+const fold_names = allin1.folds ++ allin1.club_folds;
+
+/// All-In-One on `b`, its first `n_folds` folds; `rt` for ONNX Runtime's.
+fn load(gpa: Allocator, io: Io, arena: Allocator, home: ?[]const u8, weights: ?[]const u8, b: engine.Backend, rt: ?*ort.Runtime, n_folds: usize, threads: u32) !Net {
+    if (engine.provider(b) == null and !engine.has_mlx) {
+        std.debug.print("This djinn-sections is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+        return error.NoMlx;
+    }
+    const paths = try foldPaths(io, arena, home, weights, engine.provider(b) != null, true);
+    if (engine.provider(b)) |p| return .{ .ort = .{ .model = try allin1_ort.Model.load(gpa, io, rt.?, paths[0..n_folds], paths[allin1.folds.len..], p, threads), .provider = p, .threads = threads } };
+    if (comptime engine.has_mlx) {
+        mlx.init();
+        // As fast (beats 9% slower), a third of the memory or less.
+        mlx.limitCache(4 << 30);
+        return .{ .mlx = allin1.Model.load(gpa, io, paths[0..n_folds], paths[allin1.folds.len..]) catch |err| {
+            std.debug.print("loading allin1: {t}: {s}\n", .{ err, mlx.lastError() });
+            return err;
+        } };
+    } else unreachable;
+}
+
+/// The folds' files: the authors' checkpoints, or for ONNX Runtime the
+/// graphs beside them (scripts/onnx/allin1.py); with `say`, how to get them.
+fn foldPaths(io: Io, arena: Allocator, home: ?[]const u8, weights: ?[]const u8, on_ort: bool, say: bool) ![fold_names.len][]const u8 {
+    var paths: [fold_names.len][]const u8 = undefined;
+    for (&paths, fold_names) |*p, checkpoint| {
+        const name = if (on_ort) try std.fmt.allocPrint(arena, "{s}.onnx", .{checkpoint[0 .. checkpoint.len - ".pth".len]}) else checkpoint;
+        const sub = try std.fmt.allocPrint(arena, "allin1/{s}", .{name});
+        p.* = if (weights) |d|
+            try std.fs.path.join(arena, &.{ d, name })
+        else if (store.embedded(sub) != null)
+            try std.fmt.allocPrint(arena, "{s}{s}", .{ store.builtin, sub })
+        else
+            try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home orelse return error.NoWeights, sub });
+        if (engine.exists(io, p.*)) continue;
+        if (!say) return error.NoWeights;
+        if (on_ort) {
+            std.debug.print("No {s} for ONNX Runtime: docs/porting.md says how to make it.\n", .{p.*});
+            return error.NoGraph;
+        }
+        std.debug.print("No allin1 weights at {s}. The authors' are 10 × 1.4 MB:\n" ++
+            "  for f in {s}; do curl -fL --create-dirs -o ~/.cache/djinn/allin1/$f https://huggingface.co/taejunkim/allinone/resolve/main/$f; done\n", .{ p.*, comptime blk: {
+            var t: []const u8 = fold_names[0];
+            for (fold_names[1..]) |x| t = t ++ " " ++ x;
+            break :blk t;
+        } });
+        return error.NoWeights;
+    }
+    return paths;
+}
+
+/// For --backend auto: half a minute of noise as stems on each engine, every
+/// fold (engine.choose).
+const Timer = struct {
+    gpa: Allocator,
+    io: Io,
+    arena: Allocator,
+    home: ?[]const u8,
+    n_folds: usize,
+    threads: u32,
+
+    pub fn can(t: *const Timer, b: engine.Backend) bool {
+        _ = foldPaths(t.io, t.arena, t.home, null, engine.provider(b) != null, false) catch return false;
+        return true;
+    }
+
+    pub fn time(t: *const Timer, b: engine.Backend) !f64 {
+        var rt: ?ort.Runtime = null;
+        defer if (rt) |*r| r.close();
+        if (engine.provider(b)) |p| rt = try engine.runtime(t.gpa, t.io, t.home, p);
+        defer if (comptime engine.has_mlx) if (b == .mlx) mlx.clearCache();
+        const net = try load(t.gpa, t.io, t.arena, t.home, null, b, if (rt) |*r| r else null, t.n_folds, t.threads);
+        defer net.deinit();
+        const part = try engine.noise(t.gpa, 30 * allin1.sample_rate);
+        defer t.gpa.free(part);
+        const t0 = Io.Timestamp.now(t.io, .awake);
+        const f = try analyse(net, t.gpa, .{ part, part, part, part }, false, true);
+        f.deinit(t.gpa);
+        return engine.since(t.io, t0);
     }
 };
 

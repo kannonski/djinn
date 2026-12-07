@@ -98,46 +98,26 @@ pub fn main(init: std.process.Init) !void {
     }
     if (files.items.len == 0) return usageError();
     const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE");
-    const picked = engine.resolve(io, arena, home, backend);
+    const timer: Timer = .{ .gpa = gpa, .io = io, .arena = arena, .home = home, .threads = threads };
+    const picked = if (weights == null) engine.choose(gpa, io, arena, home, "styles", backend, &timer) else engine.resolve(io, arena, home, backend);
     var rt: ?ort.Runtime = null;
     defer if (rt) |*r| r.close();
-    var model: Net = undefined;
-    if (engine.provider(picked)) |p| {
-        const dir = weights orelse try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home orelse "~", weights_dir });
-        const graph = if (weights) |d| try std.fs.path.join(arena, &.{ d, maest_ort.file }) else try engine.graph(io, arena, home, weights_dir ++ "/" ++ maest_ort.file);
-        rt = try engine.runtime(gpa, io, home, p);
-        model = .{ .ort = maest_ort.Model.load(gpa, io, &rt.?, dir, graph, p, threads) catch |err| {
-            std.debug.print("loading {s}: {t}\n", .{ graph, err });
-            return err;
-        } };
-    } else if (comptime !engine.has_mlx) {
-        std.debug.print("This djinn-styles is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
-        return error.NoMlx;
-    } else {
-        const dir = weights orelse blk: {
-            if (store.embedded(weights_dir ++ "/model.safetensors") != null) break :blk store.builtin ++ weights_dir;
-            const h = home orelse return usageError();
-            const p = try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ h, weights_dir });
-            if (Io.Dir.cwd().access(io, try std.fs.path.join(arena, &.{ p, "model.safetensors" }), .{})) |_| break :blk p else |_| {}
-            std.debug.print("No MAEST weights found. The authors' are 348 MB:\n", .{});
-            for ([_][]const u8{ "config.json", "model.safetensors" }) |f|
-                std.debug.print("  curl -fL --create-dirs -o ~/.cache/djinn/{s}/{s} {s}/{s}\n", .{ weights_dir, f, weights_url, f });
-            return error.NoWeights;
-        };
-        mlx.init();
-        // As fast (beats 9% slower), a third of the memory or less.
-        mlx.limitCache(4 << 30);
-        model = .{ .mlx = maest.Model.load(gpa, io, dir) catch |err| {
-            std.debug.print("loading {s}: {t}: {s}\n", .{ dir, err, mlx.lastError() });
-            return err;
-        } };
-    }
+    if (engine.provider(picked)) |p| rt = try engine.runtime(gpa, io, home, p);
+    const model = try load(gpa, io, arena, home, weights, picked, if (rt) |*r| r else null, threads);
     defer model.deinit();
     const per_pass = batch orelse @as(usize, if (model == .ort) 1 else 4);
-    // Without its models the styles still go out.
+    // Without its models the styles still go out. EffNet on its own pick.
+    var feel_rt: ?ort.Runtime = null;
+    defer if (feel_rt) |*r| r.close();
     const feel: ?moods.Feel = if (mood_patches == null) null else blk: {
         const d = moods.weightsDir(init, arena, null) catch break :blk null;
-        break :blk moods.Feel.load(gpa, io, d, picked, if (rt) |*r| r else null, threads) catch null;
+        const fb = moods.pick(gpa, io, arena, home, d, backend, threads);
+        var r: ?*ort.Runtime = null;
+        if (engine.provider(fb)) |p| r = if (rt) |*x| x else rb: {
+            feel_rt = engine.runtime(gpa, io, home, p) catch break :blk null;
+            break :rb &feel_rt.?;
+        };
+        break :blk moods.Feel.load(gpa, io, d, fb, r, threads) catch null;
     };
     defer if (feel) |m| m.deinit();
     const labels = model.labels();
@@ -209,6 +189,72 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 }
+
+/// MAEST on `b`, from `weights` or where it is kept; `rt` for ONNX Runtime's.
+fn load(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, home: ?[]const u8, weights: ?[]const u8, b: engine.Backend, rt: ?*ort.Runtime, threads: u32) !Net {
+    if (engine.provider(b)) |p| {
+        const dir = weights orelse try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home orelse "~", weights_dir });
+        const graph = if (weights) |d| try std.fs.path.join(arena, &.{ d, maest_ort.file }) else try engine.graph(io, arena, home, weights_dir ++ "/" ++ maest_ort.file);
+        return .{ .ort = maest_ort.Model.load(gpa, io, rt.?, dir, graph, p, threads) catch |err| {
+            std.debug.print("loading {s}: {t}\n", .{ graph, err });
+            return err;
+        } };
+    }
+    if (comptime !engine.has_mlx) {
+        std.debug.print("This djinn-styles is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+        return error.NoMlx;
+    }
+    const dir = weights orelse safetensorsDir(io, arena, home) orelse {
+        std.debug.print("No MAEST weights found. The authors' are 348 MB:\n", .{});
+        for ([_][]const u8{ "config.json", "model.safetensors" }) |f|
+            std.debug.print("  curl -fL --create-dirs -o ~/.cache/djinn/{s}/{s} {s}/{s}\n", .{ weights_dir, f, weights_url, f });
+        return error.NoWeights;
+    };
+    mlx.init();
+    // As fast (beats 9% slower), a third of the memory or less.
+    mlx.limitCache(4 << 30);
+    return .{ .mlx = maest.Model.load(gpa, io, dir) catch |err| {
+        std.debug.print("loading {s}: {t}: {s}\n", .{ dir, err, mlx.lastError() });
+        return err;
+    } };
+}
+
+/// MAEST's weights for MLX: built in, or in ~/.cache/djinn.
+fn safetensorsDir(io: Io, arena: std.mem.Allocator, home: ?[]const u8) ?[]const u8 {
+    if (store.embedded(weights_dir ++ "/model.safetensors") != null) return store.builtin ++ weights_dir;
+    const p = std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home orelse return null, weights_dir }) catch return null;
+    return if (engine.exists(io, std.fs.path.join(arena, &.{ p, "model.safetensors" }) catch return null)) p else null;
+}
+
+/// For --backend auto: two windows of noise on each engine (engine.choose).
+const Timer = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    arena: std.mem.Allocator,
+    home: ?[]const u8,
+    threads: u32,
+
+    pub fn can(t: *const Timer, b: engine.Backend) bool {
+        if (engine.provider(b) != null) return engine.exists(t.io, std.fmt.allocPrint(t.arena, "{s}/.cache/djinn/{s}/{s}", .{ t.home orelse return false, weights_dir, maest_ort.file }) catch return false);
+        return safetensorsDir(t.io, t.arena, t.home) != null;
+    }
+
+    pub fn time(t: *const Timer, b: engine.Backend) !f64 {
+        var rt: ?ort.Runtime = null;
+        defer if (rt) |*r| r.close();
+        if (engine.provider(b)) |p| rt = try engine.runtime(t.gpa, t.io, t.home, p);
+        defer if (comptime engine.has_mlx) if (b == .mlx) mlx.clearCache();
+        const net = try load(t.gpa, t.io, t.arena, t.home, null, b, if (rt) |*r| r else null, t.threads);
+        defer net.deinit();
+        const mono = try engine.noise(t.gpa, 60 * maest.sample_rate);
+        defer t.gpa.free(mono);
+        const per_pass: usize = if (net == .ort) 1 else 4;
+        (try net.classify(t.gpa, mono, per_pass, 2, null)).deinit(t.gpa);
+        const t0 = Io.Timestamp.now(t.io, .awake);
+        (try net.classify(t.gpa, mono, per_pass, 2, null)).deinit(t.gpa);
+        return engine.since(t.io, t0);
+    }
+};
 
 /// MAEST on the engine picked.
 const Net = union(enum) {

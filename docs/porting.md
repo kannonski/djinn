@@ -54,9 +54,12 @@ GPU, or the CPU on Linux) or on ONNX Runtime (`zig/stems/ort.zig`): CUDA,
 DirectML, Core ML or the CPU. `zig build tools` builds the five tools on any
 OS: on Linux with MLX for the CPU built in, unless `-Dmlx=PREFIX` links an
 mlx-c instead (one built for CUDA, say); on Windows with ONNX Runtime alone.
-Every tool takes `--backend` and `--threads`; `auto`, the default, is what
-`djinn-stems --engine` timed fastest here, else MLX when built in, else the
-CPU (`zig/stems/engine.zig`). The host reads that speed and the memory at
+Every tool takes `--backend` and `--threads`; `auto`, the default, is the
+engine its own model ran fastest on here: where more than one can run it,
+the tool times each once and keeps the pick in `~/.cache/djinn/<tool>-engine`
+(`zig/stems/engine.zig`). On an 8-core x86 box, beats and styles went to ONNX
+Runtime, moods and allin1 to MLX; `djinn-sections --split` splits on
+djinn-stems' pick. The host reads `djinn-stems --engine`'s speed and the memory at
 start (`zig/spec.zig`): at 3× playback and 16 GB everything runs while a deck
 plays, with 8 GB stems and beats only, below that the models run only while
 no deck plays. Analysis made ahead is used on any computer.
