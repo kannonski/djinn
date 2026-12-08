@@ -20,6 +20,9 @@
   const t = $derived(decks[d]);
   const libId = $derived(k?.loaded ? S()?.library?.decks[DECKS.indexOf(d)] : null);
   let upload = $state<string | null>(null);
+  // A server's track on its way, or why it did not come.
+  const coming = $derived(k?.fetch && !k.fetch.failed ? (k.fetch.total ? k.fetch.got / k.fetch.total : 0) : null);
+  const fetching = $derived(k?.fetch ? `☁ ${k.fetch.name} · ${k.fetch.failed || `${Math.round((coming ?? 0) * 100)}%`}` : null);
   const MODES: [PadMode, string][] = [['cues', 'CUES'], ['sections', 'SECTIONS'], ['stems', 'STEMS']];
   const mode = $derived(k?.loaded ? (k.pads === 'stems' && k.stems === 'unavailable' ? 'cues' : k.pads) : 'cues');
   const pct = (p: number) => `${p < 0 ? '−' : '+'}${Math.abs(p * 100).toFixed(1)}%`;
@@ -113,7 +116,7 @@
 
 {#snippet title()}
   <span class="deck-tag">{d.toUpperCase()}</span>
-  <div class="tname" class:empty={!k?.loaded && !upload}>{upload ?? (k?.loaded ? k.name : 'load a track')}</div>
+  <div class="tname" class:empty={!k?.loaded && !upload && !fetching} class:coming={coming != null} class:fail={!!k?.fetch?.failed} style:--p={coming}>{upload ?? fetching ?? (k?.loaded ? k.name : 'load a track')}</div>
   {#if libId != null && !upload}<button class="ibtn" aria-label="About this track" onclick={() => openInfo(libId)}>i</button>{/if}
 {/snippet}
 {#snippet numbers()}

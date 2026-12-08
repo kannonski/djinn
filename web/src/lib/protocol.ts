@@ -69,6 +69,8 @@ export interface DeckState {
   bar_one: (number | null)[];
   meter: number;
   jump_to: number | null;
+  /** A server's track on its way: bytes so far of how many, or why it did not come. */
+  fetch: { name: string; got: number; total: number; failed: string } | null;
 }
 
 export type PlanKind = 'cut' | 'blend' | 'echo' | 'stems' | 'custom';
@@ -231,9 +233,10 @@ export interface PeekJson {
   sections: Section[];
 }
 
-/** [id, number, name, bpm, camelot, key, styles] */
-/** id, number, name, bpm, camelot, key, styles, mood, tone */
-export type LibRow = [number, number | null, string, number | null, string, string, string, string, string];
+/** id, number, name, bpm, camelot, key, styles, mood, tone, where it plays from (`Reach`) */
+export type LibRow = [number, number | null, string, number | null, string, string, string, string, string, Reach];
+/** 0 its folder, 1 its server (☁), 2 nowhere now: its server is offline and it is not in the cache. */
+export type Reach = 0 | 1 | 2;
 /** A crate from words (GET /api/words): what was read, and its picks' energies. */
 export interface WordsPart {
   styles: string[];

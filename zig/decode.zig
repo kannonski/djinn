@@ -96,6 +96,22 @@ pub const Stream = struct {
         return .{ .src = .{ .ma = d }, .channels = @intCast(channels), .sample_rate = rate, .frames = frames };
     }
 
+    /// As `open`, of a whole file in memory, which must outlive it; null
+    /// for MP4, whose length only Core Audio tells, from a file.
+    pub fn openMemory(bytes: []const u8) ?Stream {
+        if (bytes.len >= 8 and std.mem.eql(u8, bytes[4..8], "ftyp")) return null;
+        var d: *Dec = undefined;
+        var channels: u32 = 0;
+        var rate: u32 = 0;
+        if (djinn_dec_open(null, bytes.ptr, bytes.len, &d, &channels, &rate) != 0) return null;
+        const frames = djinn_dec_length(d);
+        if (channels == 0 or channels > 64 or rate == 0 or frames == 0) {
+            djinn_dec_close(d);
+            return null;
+        }
+        return .{ .src = .{ .ma = d }, .channels = @intCast(channels), .sample_rate = rate, .frames = frames };
+    }
+
     fn piped(gpa: Allocator, io: Io, path: [:0]const u8) Error!?Stream {
         if (builtin.os.tag != .macos) return null;
         var frames: u64 = 0;

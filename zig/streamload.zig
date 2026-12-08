@@ -35,11 +35,15 @@ const chunk = 1 << 16;
 
 var serials: std.atomic.Value(u64) = .init(0);
 
-/// Loads `path` onto deck `d` for load `gen` as it decodes; false when it
+/// What a load reads: a file, or a file in memory (a server's track not to
+/// be kept); `lib` is its path in the library.
+pub const Src = struct { lib: []const u8, file: ?[]const u8 = null, bytes: ?[]const u8 = null };
+
+/// Loads `from` onto deck `d` for load `gen` as it decodes; false when it
 /// cannot be streamed, to be decoded whole.
-pub fn load(s: *Server, d: u1, gen: u64, path: []const u8) !bool {
+pub fn load(s: *Server, d: u1, gen: u64, from: Src) !bool {
     const t0 = Io.Timestamp.now(s.io, .awake);
-    var src = (try djinn.decode.Stream.open(s.gpa, s.io, path)) orelse return false;
+    var src = (if (from.bytes) |b| djinn.decode.Stream.openMemory(b) else try djinn.decode.Stream.open(s.gpa, s.io, from.file.?)) orelse return false;
     defer src.close();
     var l: Loader = .{
         .s = s,
@@ -51,7 +55,7 @@ pub fn load(s: *Server, d: u1, gen: u64, path: []const u8) !bool {
         .t0 = t0,
     };
     defer l.deinit();
-    try l.run(std.fs.path.basename(path), path);
+    try l.run(std.fs.path.basename(from.lib), from);
     return true;
 }
 
@@ -98,10 +102,10 @@ const Loader = struct {
         for (&l.scratch) |*x| x.deinit(gpa);
     }
 
-    fn run(l: *Loader, name: []const u8, path: []const u8) !void {
+    fn run(l: *Loader, name: []const u8, from: Src) !void {
         const s = l.s;
         const gpa = s.gpa;
-        l.file_id = djinn.marks.trackId(s.io, path) catch 0;
+        l.file_id = (if (from.bytes) |b| djinn.marks.trackIdOf(s.io, b) else djinn.marks.trackId(s.io, from.file.?)) catch 0;
         try l.decoded.ensureTotalCapacity(gpa, (l.src.frames + 1024) * l.ch);
         var end = try l.decode(first);
         while (true) {
@@ -125,15 +129,15 @@ const Loader = struct {
             break;
         }
         l.placed = true;
-        s.landed(l.d, path);
+        s.landed(l.d, from.lib);
         // The library's tempo and key of the same audio: shown until the
         // analysis is in, which then skips the key network.
-        const known = if (s.library) |lib| lib.analysisOf(path) else null;
+        const known = if (s.library) |lib| lib.analysisOf(from.lib) else null;
         const key = if (known) |k| if (k.camelot) |c| djinn.analysis.keyOfCamelot(c) else null else null;
         if (known) |k| s.hint(l.d, l.t.?, k.bpm, key);
         log.info("deck {c}: {s} in {d:.1} ms", .{ @as(u8, 'a') + l.d, name, ms(l.t0, s.io) });
         if (!end and l.src.src != .ffmpeg and l.src.frames >= parallel_min) {
-            if (try l.parallel(name, path)) end = true;
+            if (try l.parallel(name, from)) end = true;
         }
 
         while (l.done < l.frames or l.hashed < l.decoded.items.len) {
@@ -301,11 +305,12 @@ const Loader = struct {
     /// parts, each checked against the part before where they meet, hashed,
     /// and resampled into the track. False when the file cannot be read
     /// whole.
-    fn parallel(l: *Loader, name: []const u8, path: []const u8) !bool {
+    fn parallel(l: *Loader, name: []const u8, from: Src) !bool {
         const io = l.s.io;
         const gpa = l.s.gpa;
-        const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited) catch return false;
-        defer gpa.free(bytes);
+        const read = if (from.bytes == null) Io.Dir.cwd().readFileAlloc(io, from.file.?, gpa, .unlimited) catch return false else null;
+        defer if (read) |b| gpa.free(b);
+        const bytes = from.bytes orelse read.?;
         const cpus = std.Thread.getCpuCount() catch 4;
         var p = djinn.decode.Parts.open(l.src, bytes, l.src.frames, cpus) orelse return false;
         defer p.close();

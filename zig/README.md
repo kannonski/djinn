@@ -468,6 +468,13 @@ Made for hundreds of thousands of tracks (`zig/library.zig`):
   folder's track has is not shown: the folder's plays. Reading the same
   lines again changes nothing, so a server whose journal changed is read
   again from the start.
+- A stream track loads whole (GET /v1/audio, `Sources.fetch`), the deck
+  showing how far it is; a fetch with nothing for 15 s, or another load on
+  the deck, ends it. Where the server allows downloads, it is then kept in
+  `~/.cache/djinn/audio` by its audio's hash (`zig/audiocache.zig`), the
+  least recently played going past 20 GB; else it decodes from memory, and
+  a later load fetches it again. A server that does not answer greys out
+  its tracks but those in the cache, and the page cannot load them.
 - The first start of a library takes what `~/.cache/djinn` (where djinn
   kept every library's before) knows of its tracks, with their embeddings,
   lists, marks and beats, and leaves it as it was. On the 314 tracks of

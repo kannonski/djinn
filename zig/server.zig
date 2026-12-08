@@ -61,7 +61,9 @@ const config = @import("config.zig");
 const lan = @import("lan.zig");
 const lib_none = @import("library.zig").none;
 const Lists = @import("lists.zig").Lists;
-const Sources = @import("follow.zig").Sources;
+const follow = @import("follow.zig");
+const Sources = follow.Sources;
+const AudioCache = @import("audiocache.zig").Cache;
 const serato = @import("serato.zig");
 const web_files = @import("web").files;
 /// transitions/*.json, as one list.
@@ -131,6 +133,11 @@ pub const Server = struct {
     deck_locks: [2]Io.Mutex = @splat(.init),
     lists: ?*Lists = null,
     sources: ?*Sources = null,
+    /// Servers' tracks played here, kept a while where their server allows.
+    audio_cache: ?*AudioCache = null,
+    /// A server's track on its way to each deck, under `fetch_lock`.
+    fetches: [2]Fetching = @splat(.{}),
+    fetch_lock: Io.Mutex = .init,
     sections: ?sectioncache.Cache = null,
     /// Each deck's track's sections, as far as known, and how often they
     /// changed, for the page to ask again. Under `engine.lock`.
@@ -669,23 +676,97 @@ pub const Server = struct {
 
     fn loadPath(s: *Server, d: u1, gen: u64, path: []u8) void {
         defer s.gpa.free(path);
-        const streamed = streamload.load(s, d, gen, path) catch |err| switch (err) {
+        if (Library.isStream(path)) return s.loadStream(d, gen, path);
+        s.loadFrom(d, gen, .{ .lib = path, .file = path });
+    }
+
+    fn loadFrom(s: *Server, d: u1, gen: u64, from: streamload.Src) void {
+        const streamed = streamload.load(s, d, gen, from) catch |err| switch (err) {
             error.Replaced => return,
-            else => return log.err("{s}: {t}", .{ path, err }),
+            else => return log.err("{s}: {t}", .{ from.lib, err }),
         };
         if (streamed) return;
         const t0 = Io.Timestamp.now(s.io, .awake);
-        var decoded = djinn.decode.file(s.gpa, s.io, path) catch |err| return log.err("{s}: {t}", .{ path, err });
+        const name = std.fs.path.basename(from.lib);
+        var decoded = (if (from.bytes) |b| djinn.decode.memory(s.gpa, s.io, b, name) else djinn.decode.file(s.gpa, s.io, from.file.?)) catch |err| return log.err("{s}: {t}", .{ from.lib, err });
         defer decoded.deinit(s.gpa);
         const old = djinn.marks.decodedId(decoded.samples, decoded.channels, decoded.sample_rate);
-        const id = djinn.marks.trackId(s.io, path) catch old;
+        const id = (if (from.bytes) |b| djinn.marks.trackIdOf(s.io, b) else djinn.marks.trackId(s.io, from.file.?)) catch old;
         s.adoptKept(old, id);
-        _ = s.load(d, gen, decoded, id, std.fs.path.basename(path), t0) catch |err| switch (err) {
+        _ = s.load(d, gen, decoded, id, name, t0) catch |err| switch (err) {
             error.Replaced => return,
-            else => return log.err("{s}: {t}", .{ path, err }),
+            else => return log.err("{s}: {t}", .{ from.lib, err }),
         };
-        s.landed(d, path);
+        s.landed(d, from.lib);
         s.wholeIn(d, gen);
+    }
+
+    /// A server's track onto deck `d`: from the cache, else whole from its
+    /// server, the deck showing how far it is; kept in the cache after if
+    /// the server allows, else only in memory.
+    fn loadStream(s: *Server, d: u1, gen: u64, path: []const u8) void {
+        const name = std.fs.path.basename(path);
+        const lib = s.library orelse return;
+        const i = lib.find(path) orelse return s.fetchFailed(d, gen, name, "not in the library");
+        const hash = lib.hashOf(i);
+        if (s.audio_cache) |c| if (c.file(s.gpa, hash)) |p| {
+            defer s.gpa.free(p);
+            return s.loadFrom(d, gen, .{ .lib = path, .file = p });
+        };
+        if (lib.reach(i) == .off) return s.fetchFailed(d, gen, name, "server offline");
+        const sources = s.sources orelse return s.fetchFailed(d, gen, name, "not followed");
+        var p: follow.Progress = .{ .asked = &s.asked[d], .gen = gen };
+        {
+            s.fetch_lock.lockUncancelable(s.io);
+            defer s.fetch_lock.unlock(s.io);
+            const f = &s.fetches[d];
+            f.gen = gen;
+            f.name_len = @min(name.len, f.name_buf.len);
+            @memcpy(f.name_buf[0..f.name_len], name[0..f.name_len]);
+            f.progress = &p;
+            f.failed = "";
+        }
+        const t0 = Io.Timestamp.now(s.io, .awake);
+        const audio = sources.fetch(path, i, &p);
+        {
+            s.fetch_lock.lockUncancelable(s.io);
+            defer s.fetch_lock.unlock(s.io);
+            s.fetches[d].progress = null;
+        }
+        const a = audio catch |err| switch (err) {
+            error.Replaced, error.Canceled => return,
+            else => {
+                log.warn("{s}: {t}", .{ path, err });
+                return s.fetchFailed(d, gen, name, switch (err) {
+                    error.Refused => "wrong password",
+                    error.NotOnServer => "not on the server any more",
+                    error.Stalled => "no answer",
+                    error.TooBig => "too big",
+                    error.OutOfMemory => "out of memory",
+                    error.BadStatus, error.NoLength => "server error",
+                    error.Truncated, error.EndOfStream, error.ConnectionResetByPeer, error.BrokenPipe => "cut off",
+                    else => "server offline",
+                });
+            },
+        };
+        defer s.gpa.free(a.bytes);
+        log.info("deck {c}: {s} came, {d:.1} MB in {d:.0} ms", .{ @as(u8, 'a') + d, name, @as(f64, @floatFromInt(a.bytes.len)) / 1e6, @as(f64, @floatFromInt(t0.untilNow(s.io, .awake).toNanoseconds())) / 1e6 });
+        if (a.keep) if (s.audio_cache) |c| if (hash != 0) c.keep(hash, name, a.bytes);
+        s.loadFrom(d, gen, .{ .lib = path, .bytes = a.bytes });
+    }
+
+    /// Deck `d` says load `gen` of `name` did not come, and why, a while.
+    fn fetchFailed(s: *Server, d: u1, gen: u64, name: []const u8, why: []const u8) void {
+        log.warn("deck {c}: {s}: {s}", .{ @as(u8, 'a') + d, name, why });
+        s.fetch_lock.lockUncancelable(s.io);
+        defer s.fetch_lock.unlock(s.io);
+        const f = &s.fetches[d];
+        f.gen = gen;
+        f.name_len = @min(name.len, f.name_buf.len);
+        @memcpy(f.name_buf[0..f.name_len], name[0..f.name_len]);
+        f.progress = null;
+        f.failed = why;
+        f.failed_at = Io.Timestamp.now(s.io, .awake);
     }
 
     /// Deck `d` got the file at `path` (null: uploaded).
@@ -1076,7 +1157,35 @@ pub const Server = struct {
         meter: u8,
         /// The grid beat a jump waits for the next bar to go on from.
         jump_to: ?f32,
+        fetch: ?FetchMsg,
     };
+
+    /// A server's track coming: its bytes so far of how many, or why it
+    /// did not come.
+    const FetchMsg = struct { name: []const u8, got: u64, total: u64, failed: []const u8 };
+
+    const Fetching = struct {
+        /// The load it is for; 0: none.
+        gen: u64 = 0,
+        name_buf: [128]u8 = undefined,
+        name_len: usize = 0,
+        progress: ?*const follow.Progress = null,
+        failed: []const u8 = "",
+        failed_at: Io.Timestamp = .zero,
+    };
+
+    /// Seconds a fetch that failed says so on its deck.
+    const failed_shown_s = 8;
+
+    /// Deck `d`'s fetch, if the page is to show it. Call with `fetch_lock`.
+    fn fetchMsg(s: *Server, d: u1) ?FetchMsg {
+        const f = &s.fetches[d];
+        if (f.gen == 0 or f.gen != s.asked[d].load(.monotonic)) return null;
+        const name = f.name_buf[0..f.name_len];
+        if (f.progress) |p| return .{ .name = name, .got = p.got.load(.monotonic), .total = p.total.load(.monotonic), .failed = "" };
+        if (f.failed.len == 0 or f.failed_at.untilNow(s.io, .awake).toNanoseconds() > failed_shown_s * std.time.ns_per_s) return null;
+        return .{ .name = name, .got = 0, .total = 0, .failed = f.failed };
+    }
 
     const FxMsg = std.enums.EnumFieldStruct(djinn.fx.Kind, djinn.fx.Ctl, null);
 
@@ -1137,6 +1246,11 @@ pub const Server = struct {
                 .bar_one = undefined,
                 .meter = if (t) |x| x.analysis.meter else 4,
                 .jump_to = if (std.math.isNan(k.jump_to.load(.monotonic))) null else k.jump_to.load(.monotonic),
+                .fetch = blk: {
+                    s.fetch_lock.lockUncancelable(s.io);
+                    defer s.fetch_lock.unlock(s.io);
+                    break :blk s.fetchMsg(d);
+                },
             };
             for (&m.hotcues_secs, 0..) |*h, j| h.* = markSecs(t, if (t) |x| &x.marks.hot[j] else null);
             for (&m.bar_one, 0..) |*h, j| h.* = if (t) |x| x.barOneBeat(j) else null;
@@ -1433,6 +1547,7 @@ pub const Server = struct {
         if (queryParam(query, "deck")) |name| {
             const d = deckOf(name) orelse return badDeck(req);
             if (s.engine.decks[d].playing.load(.monotonic)) return text(req, .conflict, "deck is playing: stop it to load");
+            if (lib.reach(i) == .off) return text(req, .conflict, "its server is offline");
             log.info("deck {c} ← {s}", .{ @as(u8, 'a') + d, lib.name(i) });
             s.loadFile(d, lib.path(i));
         }
@@ -1607,8 +1722,14 @@ pub const Server = struct {
         var ids: std.ArrayList(u32) = .empty;
         const name = try lists.named(id, a, &ids) orelse return text(req, .not_found, "no such list");
         if (ids.items.len == 0) return text(req, .bad_request, "an empty list");
-        const paths = try a.alloc([]const u8, ids.items.len);
-        for (paths, ids.items) |*p, t| p.* = try a.dupe(u8, lib.path(t));
+        // Serato plays files: a server's tracks stay out.
+        var files: std.ArrayList([]const u8) = .empty;
+        for (ids.items) |t| {
+            const p = lib.path(t);
+            if (!Library.isStream(p)) try files.append(a, try a.dupe(u8, p));
+        }
+        if (files.items.len == 0) return text(req, .bad_request, "only servers' tracks: Serato cannot play them");
+        const paths = files.items;
         const crate = try serato.safeName(a, name);
         var drives = serato.write(s.gpa, s.io, s.home orelse "", "/Volumes/", crate, paths) catch |err| return text(req, .conflict, switch (err) {
             error.CrateExists => "Serato has a crate by that name already",

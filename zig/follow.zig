@@ -19,6 +19,14 @@ const log = std.log.scoped(.follow);
 /// take before it is given up as lost (a laptop asleep, another Wi-Fi).
 const wait_s = 25;
 const lost_s = 90;
+/// Seconds a track's audio may come without a byte before it is given up.
+const stall_s = 15;
+/// Milliseconds between two looks at a track's audio coming.
+const look_ms = 20;
+/// Bytes of audio read between two words of how far it is.
+const piece = 256 << 10;
+/// The largest track fetched: a WAV of an hour and a half.
+const max_audio = 1 << 30;
 
 pub const State = enum(u8) { connecting, online, offline, refused };
 
@@ -40,8 +48,10 @@ pub const Follower = struct {
     tracks: std.atomic.Value(u32) = .init(0),
     copy: ?Io.File = null,
     journal_id: u64 = 0,
-    /// This home's id of each of its tracks, by its id.
+    /// This home's id of each of its tracks, by its id; read by loads
+    /// under `map_lock`.
     map: std.ArrayList(u32) = .empty,
+    map_lock: Io.Mutex = .init,
 
     fn open(f: *Follower) !void {
         const io = f.io;
@@ -70,7 +80,9 @@ pub const Follower = struct {
 
     fn restart(f: *Follower) !void {
         try f.copy.?.setLength(f.io, 0);
+        f.map_lock.lockUncancelable(f.io);
         f.map.clearRetainingCapacity();
+        f.map_lock.unlock(f.io);
         f.journal_id = 0;
         f.read.store(0, .release);
     }
@@ -126,7 +138,7 @@ pub const Follower = struct {
         const was = f.state.swap(s, .acq_rel);
         if (was == s) return;
         if (s == .online) log.info("{s}: online", .{f.name}) else log.info("{s}: {t}: {s}", .{ f.name, s, why });
-        _ = f.lib.gen.fetchAdd(1, .release);
+        f.lib.setSourceDown(f.name, s == .offline or s == .refused);
     }
 
     /// Reads on from where this home is in the server's journal: what it
@@ -202,14 +214,95 @@ pub const Follower = struct {
             _ => {},
         };
         if (lines.len == 0) return;
-        try f.lib.follow(f.name, lines, &f.map, .{ .embeddings = &embeddings, .labels = &labels });
+        {
+            f.map_lock.lockUncancelable(io);
+            defer f.map_lock.unlock(io);
+            try f.lib.follow(f.name, lines, &f.map, .{ .embeddings = &embeddings, .labels = &labels });
+        }
         const at = f.read.load(.acquire);
         try f.copy.?.writePositionalAll(io, lines, at);
         if (at == 0) f.journal_id = if (journal_id != 0) journal_id else pack.journalId(lines);
         f.read.store(at + lines.len, .release);
         f.tracks.store(@intCast(f.map.items.len), .monotonic);
     }
+
+    /// The server's id of this home's track `home`.
+    fn serverId(f: *Follower, home: u32) ?u32 {
+        f.map_lock.lockUncancelable(f.io);
+        defer f.map_lock.unlock(f.io);
+        for (f.map.items, 0..) |h, i| if (h == home) return @intCast(i);
+        return null;
+    }
+
+    fn get(f: *Follower, id: u32, p: *Progress, out: *anyerror!Audio, done: *std.atomic.Value(bool)) Io.Cancelable!void {
+        defer done.store(true, .release);
+        if (f.getAudio(id, p)) |a| out.* = a else |err| {
+            if (err == error.Canceled) return error.Canceled;
+            out.* = err;
+        }
+    }
+
+    /// GET /v1/audio of its track `id`, whole.
+    fn getAudio(f: *Follower, id: u32, p: *Progress) !Audio {
+        var client: http.Client = .{ .allocator = f.gpa, .io = f.io };
+        defer client.deinit();
+        var url_buf: [1024]u8 = undefined;
+        const url = try std.fmt.bufPrint(&url_buf, "{s}/v1/audio?id={d}", .{ f.url, id });
+        var auth_buf: [512]u8 = undefined;
+        var req = try client.request(.GET, try std.Uri.parse(url), .{
+            .headers = .{ .authorization = .{ .override = try std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{f.token}) } },
+            .redirect_behavior = .unhandled,
+        });
+        defer req.deinit();
+        try req.sendBodiless();
+        var res = try req.receiveHead(&.{});
+        switch (res.head.status) {
+            .ok => {},
+            .unauthorized => return error.Refused,
+            .not_found => return error.NotOnServer,
+            else => return error.BadStatus,
+        }
+        var keep = false;
+        var hs = res.head.iterateHeaders();
+        while (hs.next()) |h| if (std.ascii.eqlIgnoreCase(h.name, "x-djinn-download")) {
+            keep = std.mem.eql(u8, h.value, "1");
+        };
+        const total = res.head.content_length orelse return error.NoLength;
+        if (total > max_audio) return error.TooBig;
+        p.total.store(total, .monotonic);
+        const bytes = try f.gpa.alloc(u8, @intCast(total));
+        errdefer f.gpa.free(bytes);
+        var transfer: [64]u8 = undefined;
+        const r = res.reader(&transfer);
+        var got: usize = 0;
+        while (got < bytes.len) {
+            const n = r.readSliceShort(bytes[got..@min(bytes.len, got + piece)]) catch |err| switch (err) {
+                error.ReadFailed => return res.bodyErr().?,
+            };
+            if (n == 0) return error.Truncated;
+            got += n;
+            p.got.store(got, .monotonic);
+        }
+        return .{ .bytes = bytes, .keep = keep };
+    }
 };
+
+/// How a track's audio comes from its server, for its deck to show: wanted
+/// while `asked` is `gen` (no other load asked of the deck since).
+pub const Progress = struct {
+    got: std.atomic.Value(u64) = .init(0),
+    total: std.atomic.Value(u64) = .init(0),
+    asked: *const std.atomic.Value(u64),
+    gen: u64,
+
+    fn wanted(p: *const Progress) bool {
+        return p.asked.load(.monotonic) == p.gen;
+    }
+};
+
+/// A server's track's file, whole (the caller's to free), and whether the
+/// server lets it be kept.
+pub const Audio = struct { bytes: []u8, keep: bool };
 
 /// A file the server's lines speak of, by its name there (the audio's
 /// hash): kept unless this home has one already.
@@ -339,6 +432,43 @@ pub const Sources = struct {
     fn find(s: *Sources, name: []const u8) ?*Follower {
         for (s.list.items) |f| if (std.mem.eql(u8, f.name, name)) return f;
         return null;
+    }
+
+    /// This home's track `id`, at `path` (Library.isStream), from its server,
+    /// whole: error.Replaced as soon as another load is asked of the deck,
+    /// error.Stalled after `stall_s` without a byte.
+    pub fn fetch(s: *Sources, path: []const u8, id: u32, p: *Progress) !Audio {
+        const io = s.io;
+        const f = blk: {
+            s.lock.lockUncancelable(io);
+            defer s.lock.unlock(io);
+            break :blk s.find(Library.sourceOf(path)) orelse return error.NotFollowed;
+        };
+        const sid = f.serverId(id) orelse return error.NotOnServer;
+        var out: anyerror!Audio = error.Canceled;
+        var done: std.atomic.Value(bool) = .init(false);
+        var g: Io.Group = .init;
+        try g.concurrent(io, Follower.get, .{ f, sid, p, &out, &done });
+        var last: u64 = 0;
+        var quiet: u32 = 0;
+        const why: anyerror = while (!done.load(.acquire)) {
+            io.sleep(.fromMilliseconds(look_ms), .awake) catch break error.Canceled;
+            if (!p.wanted()) break error.Replaced;
+            const got = p.got.load(.monotonic);
+            if (got != last) {
+                last = got;
+                quiet = 0;
+            } else {
+                quiet += 1;
+                if (quiet >= stall_s * 1000 / look_ms) break error.Stalled;
+            }
+        } else {
+            g.cancel(io);
+            return out;
+        };
+        g.cancel(io);
+        if (out) |a| s.gpa.free(a.bytes) else |_| {}
+        return why;
     }
 
     /// Shows server `name`'s tracks, or not.

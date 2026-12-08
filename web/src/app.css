@@ -248,6 +248,8 @@ button.ibtn:hover { color: var(--ink); border-color: #ffffff70; }
 .tname { font-weight: 650; font-size: .92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; color: var(--ink); }
 .deck-head .ibtn { margin-left: -.25rem; }
 .tname.empty { color: var(--dim); font-weight: 450; }
+.tname.coming { color: var(--dim); background: linear-gradient(var(--acc), var(--acc)) no-repeat left bottom / calc(var(--p, 0) * 100%) 2px; padding-bottom: 2px; }
+.tname.fail { color: var(--doubt); }
 
 .readout { display: flex; gap: .45rem; align-items: center; margin-left: auto; }
 .big { display: flex; gap: 1rem; align-items: center; padding-right: .5rem; margin-right: .1rem; border-right: 1px solid var(--line); white-space: nowrap; }
@@ -497,6 +499,7 @@ button.play.on svg { fill: var(--on-acc); stroke: var(--on-acc); }
 }
 .lib tbody tr { -webkit-touch-callout: none; }
 .lib tr.pin { cursor: pointer; }
+.lib tbody tr.off td { opacity: .4; }
 .lib tr.pin td { height: var(--rh, 33px); box-sizing: border-box; background: color-mix(in srgb, var(--cue) 7%, var(--panel)); border-top-color: transparent; }
 .lib tr.pin:hover td { background: color-mix(in srgb, var(--cue) 12%, var(--panel)); }
 .lib tr.pin .n { color: var(--cue); font-weight: 800; font-size: .66rem; letter-spacing: .08em; white-space: nowrap; }

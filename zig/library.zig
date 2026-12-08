@@ -76,6 +76,11 @@ pub const Library = struct {
     streams: usize = 0,
     stream_hashes: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     shown_sources: std.ArrayList([]const u8) = .empty,
+    /// Servers that do not answer (`setSourceDown`), and whether this
+    /// computer keeps the audio of a hash (audiocache.zig): a down server's
+    /// tracks play only from there.
+    down_sources: std.ArrayList([]u8) = .empty,
+    cached: ?Cached = null,
 
     journal: ?Io.File = null,
     journal_len: u64 = 0,
@@ -288,6 +293,10 @@ pub const Library = struct {
     };
 
     pub const Busy = struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool };
+    pub const Cached = struct { ctx: *anyopaque, f: *const fn (*anyopaque, u64) bool };
+    /// Where a track plays from: its folder, its server, or nowhere now (its
+    /// server down and it is not in the cache).
+    pub const Reach = enum(u8) { local, stream, off };
     pub const Sort = enum { i, name, bpm, key, style };
     /// Tracks a view keeps to, in their order, which "#" sorts by; `key`
     /// (not 0) changes whenever they do.
@@ -574,6 +583,8 @@ pub const Library = struct {
         l.traits.mood.deinit(gpa);
         l.stream_hashes.deinit(gpa);
         l.shown_sources.deinit(gpa);
+        for (l.down_sources.items) |x| gpa.free(x);
+        l.down_sources.deinit(gpa);
         l.paths.deinit(gpa);
         l.ids.deinit(gpa);
         l.moved.deinit(gpa);
@@ -1321,6 +1332,47 @@ pub const Library = struct {
             for (names) |n| try l.shown_sources.append(l.gpa, try l.arena.allocator().dupe(u8, n));
         }
         l.reshadow();
+    }
+
+    /// Server `server` answers, or not.
+    pub fn setSourceDown(l: *Library, server: []const u8, down: bool) void {
+        {
+            l.lock.lockUncancelable(l.io);
+            defer l.lock.unlock(l.io);
+            const at = for (l.down_sources.items, 0..) |x, i| {
+                if (std.mem.eql(u8, x, server)) break i;
+            } else null;
+            if (at) |i| {
+                if (down) return;
+                l.gpa.free(l.down_sources.swapRemove(i));
+            } else {
+                if (!down) return;
+                const n = l.gpa.dupe(u8, server) catch return;
+                l.down_sources.append(l.gpa, n) catch return l.gpa.free(n);
+            }
+        }
+        _ = l.gen.fetchAdd(1, .release);
+    }
+
+    /// Where track `id` plays from now.
+    pub fn reach(l: *Library, id: u32) Reach {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        return if (id < l.paths.items.len) l.reachOf(id) else .off;
+    }
+
+    /// As `reach`, with `lock` held.
+    fn reachOf(l: *const Library, id: u32) Reach {
+        const p = l.paths.items[id];
+        if (!isStream(p)) return .local;
+        const n = sourceOf(p);
+        for (l.down_sources.items) |x| {
+            if (!std.mem.eql(u8, x, n)) continue;
+            const c = l.cached orelse return .off;
+            const f = @atomicLoad(u16, &l.tracks.items(.flags)[id], .acquire);
+            return if (f & Flag.hashed != 0 and c.f(c.ctx, l.tracks.items(.hash)[id])) .stream else .off;
+        }
+        return .stream;
     }
 
     fn sourceShown(l: *const Library, p: []const u8) bool {
@@ -2861,7 +2913,8 @@ pub const Library = struct {
     }
 
     /// Rows `from` to `from + n` of the view `q` (see `queryIn`), as JSON:
-    /// {"count", "from", "rows": [[id, number, name, bpm, camelot, key, styles], …],
+    /// {"count", "from", "rows": [[id, number, name, bpm, camelot, key, styles,
+    /// mood, tone, reach (`Reach`)], …],
     /// "decks": [the row of each of `decks`, or null]}; number in the scope
     /// if any, else in the library; bpm null until analysed, 0 if it could
     /// not be. Those not known yet are analysed and classified first.
@@ -2909,6 +2962,7 @@ pub const Library = struct {
         const m = if (id < l.traits.mood.items.len) l.traits.mood.items[id] else Mood{};
         try js.write(moodName(m));
         try js.write(toneName(m));
+        try js.write(@intFromEnum(l.reachOf(id)));
         try js.endArray();
     }
 
@@ -4913,7 +4967,7 @@ test "views: words, keys and styles filter, columns sort, the knobs walk them" {
     var w: Io.Writer = .fixed(&buf);
     try l.window(&w, "", .bpm, false, null, 1, 5, &.{none});
     var want_buf: [512]u8 = undefined;
-    const want = try std.fmt.bufPrint(&want_buf, "{{\"count\":3,\"from\":1,\"rows\":[[{d},1,\"Alpha - Deep One\",126.0,\"8A\",\"A minor\",\"\",\"\",\"\"],[{d},3,\"Gamma - Deep Two\",null,\"\",\"\",\"Electronic---Techno:0.500;Electronic---Deep House:0.100\",\"\",\"\"]],\"decks\":[null]}}", .{ id(l, "Alpha - Deep One"), id(l, "Gamma - Deep Two") });
+    const want = try std.fmt.bufPrint(&want_buf, "{{\"count\":3,\"from\":1,\"rows\":[[{d},1,\"Alpha - Deep One\",126.0,\"8A\",\"A minor\",\"\",\"\",\"\",0],[{d},3,\"Gamma - Deep Two\",null,\"\",\"\",\"Electronic---Techno:0.500;Electronic---Deep House:0.100\",\"\",\"\",0]],\"decks\":[null]}}", .{ id(l, "Alpha - Deep One"), id(l, "Gamma - Deep Two") });
     try testing.expectEqualStrings(want, w.buffered());
 
     // A list: its order and numbers; words and columns apply within it.
@@ -5201,7 +5255,7 @@ test "a library adopts what the old cache knew of its tracks, embeddings and lis
     try testing.expectEqualSlices(u32, &.{0}, ls.items.items[0].tracks.items);
 }
 
-test "a server's tracks join the home: told by our ids, shown unless a folder has their audio, the same lines twice change nothing" {
+test "a server's tracks join the home: told by our ids, shown unless a folder has their audio, the same lines twice change nothing; its server down, only those in the cache play" {
     var t = try TestLib.init(&.{"music/a.mp3"});
     defer t.deinit();
     const gpa = testing.allocator;
@@ -5213,7 +5267,7 @@ test "a server's tracks join the home: told by our ids, shown unless a folder ha
     const labels: std.AutoHashMapUnmanaged(u32, []const u8) = .empty;
     const sent: Library.Sent = .{ .embeddings = &embeddings, .labels = &labels };
     const theirs = "T\tx/one.mp3\nT\t/elsewhere/two.mp3\nT\tx/three.flac\n" ++
-        "H\t0\t00000000000000aa\nA\t1\t99.00\t1A\nA\t2\t124.00\t8A\nS\t2\t1\tElectronic---Techno:0.7\nC\t2\t+\nP\t2\ty/three.flac\n";
+        "H\t0\t00000000000000aa\nH\t2\t00000000000000bb\nA\t1\t99.00\t1A\nA\t2\t124.00\t8A\nS\t2\t1\tElectronic---Techno:0.7\nC\t2\t+\nP\t2\ty/three.flac\n";
     {
         const l = try t.open();
         defer l.deinit();
@@ -5240,6 +5294,21 @@ test "a server's tracks join the home: told by our ids, shown unless a folder ha
         try l.follow("srv", theirs, &map, sent);
         try testing.expectEqualSlices(u32, &.{ 1, none, 2 }, map.items);
         try testing.expectEqual(@as(usize, 3), l.len());
+        try testing.expectEqual(Library.Reach.local, l.reach(0));
+        try testing.expectEqual(Library.Reach.stream, l.reach(2));
+        l.setSourceDown("srv", true);
+        try testing.expectEqual(Library.Reach.off, l.reach(2));
+        var kept: u64 = 0xbb;
+        l.cached = .{ .ctx = &kept, .f = struct {
+            fn f(ctx: *anyopaque, h: u64) bool {
+                return h == @as(*u64, @ptrCast(@alignCast(ctx))).*;
+            }
+        }.f };
+        try testing.expectEqual(Library.Reach.stream, l.reach(2));
+        kept = 0;
+        try testing.expectEqual(Library.Reach.off, l.reach(2));
+        l.setSourceDown("srv", false);
+        try testing.expectEqual(Library.Reach.stream, l.reach(2));
         // Hidden: only the folder's.
         try l.showSources(&.{});
         try testing.expectEqual(@as(u32, 1), l.total.load(.monotonic));

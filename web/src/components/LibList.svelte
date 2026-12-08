@@ -32,7 +32,7 @@
   const pinFrom = $derived(
     PK.from && (ui.picks === 'rows' || (ui.picks === 'sections' && !rowsShown(PK.from))) ? PK.from : null,
   );
-  const pins = $derived(pinFrom ? likes[pinFrom].picks.slice(0, 2).map(([id, name, bpm, camelot, , st]): LibRow => [id, null, name, bpm, camelot, '', st, '', '']) : []);
+  const pins = $derived(pinFrom ? likes[pinFrom].picks.slice(0, 2).map(([id, name, bpm, camelot, , st]): LibRow => [id, null, name, bpm, camelot, '', st, '', '', 0]) : []);
   const refStyles = $derived(new Set(styles(ref ? LIB.deckRows[ref.j]?.[6] : '').map((s) => s.name)));
   const progress = $derived.by(() => {
     const L = S()?.library;
@@ -244,7 +244,7 @@
           {#each Array.from({ length: range.hi - range.lo }, (_, i) => range.lo + i) as i (i)}
             {@const r = w.rows[i - w.from]}
             {#if r}
-              <tr data-i={r[0]} class:cur={r[0] === LIB.cursor} onclick={(e) => tap(e, r[0])} onpointerdown={(e) => !(e.target as Element).closest('button, .st') && dragArm(e, r[0], r[2])}>
+              <tr data-i={r[0]} class:cur={r[0] === LIB.cursor} class:off={r[9] === 2} title={r[9] === 2 ? 'Its server is offline' : undefined} onclick={(e) => tap(e, r[0])} onpointerdown={(e) => !(e.target as Element).closest('button, .st') && dragArm(e, r[0], r[2])}>
                 <td class="n">{r[1] ?? ''}</td>
                 <td class="t">{#each decksOn(r[0]) as d}<span class="tag {d}">{d.toUpperCase()}</span>{/each}{r[2]}</td>
                 {@render meta(r)}

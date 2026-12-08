@@ -10,6 +10,7 @@ const Watcher = @import("controllers.zig").Watcher;
 const Library = @import("library.zig").Library;
 const Lists = @import("lists.zig").Lists;
 const Sources = @import("follow.zig").Sources;
+const AudioCache = @import("audiocache.zig").Cache;
 const places = @import("places.zig");
 const config = @import("config.zig");
 const Share = @import("share.zig").Share;
@@ -109,12 +110,15 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     }
     var stems_path: ?[]const u8 = null;
     var beats_path: ?[]const u8 = null;
+    var audio_path: ?[]const u8 = null;
     if (init.environ_map.get("XDG_CACHE_HOME")) |x| {
         stems_path = try std.fs.path.join(arena, &.{ x, "djinn/stems" });
         beats_path = try std.fs.path.join(arena, &.{ x, "djinn/beats" });
+        audio_path = try std.fs.path.join(arena, &.{ x, "djinn/audio" });
     } else if (home) |h| {
         stems_path = try std.fs.path.join(arena, &.{ h, ".cache/djinn/stems" });
         beats_path = try std.fs.path.join(arena, &.{ h, ".cache/djinn/beats" });
+        audio_path = try std.fs.path.join(arena, &.{ h, ".cache/djinn/audio" });
     }
     var marks_set = false;
     var beats_set = false;
@@ -248,6 +252,8 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     defer if (lists) |ls| ls.deinit();
     var sources: ?*Sources = null;
     defer if (sources) |x| x.deinit();
+    var audio_cache: ?*AudioCache = null;
+    defer if (audio_cache) |c| c.deinit();
     var controller: Watcher = .{ .gpa = gpa, .io = io, .engine = &engine, .server = &server, .config_dir = config_dir, .interrupted = &interrupted };
     if (library_path) |p| if (kept) |cache| {
         library = Library.open(gpa, io, p, cache) catch |err| blk: {
@@ -286,6 +292,16 @@ fn play(init: std.process.Init, bundled: bool) !bool {
                 .cached_stems = stems_path,
                 .marks = marks_path,
             });
+            if (audio_path) |p_| {
+                audio_cache = AudioCache.open(gpa, io, p_) catch |err| blk: {
+                    std.log.warn("{s}: {t}", .{ p_, err });
+                    break :blk null;
+                };
+                if (audio_cache) |c| {
+                    server.audio_cache = c;
+                    l.cached = .{ .ctx = c, .f = cachedAudio };
+                }
+            }
             sources = Sources.open(gpa, io, l, cache) catch |err| blk: {
                 std.log.warn("no servers followed: {t}", .{err});
                 break :blk null;
@@ -376,6 +392,11 @@ fn decksEmpty(ctx: *anyopaque) bool {
     return e.loaded[0] == null and e.loaded[1] == null;
 }
 
+fn cachedAudio(ctx: *anyopaque, hash: u64) bool {
+    const c: *AudioCache = @ptrCast(@alignCast(ctx));
+    return c.has(hash);
+}
+
 fn printDevice(_: void, d: output.Device) void {
     std.debug.print("{s} {s}\n", .{ if (d.default) "*" else " ", d.name });
 }
@@ -454,6 +475,7 @@ test {
     _ = @import("config.zig");
     _ = @import("lists.zig");
     _ = @import("follow.zig");
+    _ = @import("audiocache.zig");
     _ = @import("sectioncache.zig");
     _ = @import("spec.zig");
     _ = @import("serato.zig");
