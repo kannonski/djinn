@@ -144,6 +144,17 @@ weights; `/opt/djinn/fetch-weights.sh` gets them, and the ONNX Runtime
 graphs above, put in `~/.cache/djinn` by hand, make each tool pick its
 fastest engine.
 
+`djinn --serve DIR` keeps it analysed instead of stopping, and serves it to
+the djinns that add it as a source (docs/domain.md, Library): `GET /v1` (its
+name, whether tracks may be downloaded), `GET /v1/sync` (its journal from an
+offset, with the embeddings, beats and sections its lines speak of, as
+`zig/pack.zig` parts; it waits for news up to `wait` seconds), `GET
+/v1/audio?id=N` (with ranges) and `POST /v1/rescan`. All but `/healthz` want
+`Authorization: Bearer $DJINN_TOKEN` when it is set. On Linux it watches the
+folder (inotify), and walks it a few seconds after audio files land or
+leave; elsewhere, and in case a watch was lost, every `--rescan` minutes.
+What a walk adds is followed at once, even while older tracks are analysed.
+
 ### Windows details
 
 - `platform.map` reads a file whole instead of mapping it (`MapViewOfFile`

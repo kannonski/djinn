@@ -66,6 +66,11 @@ pub const Library = struct {
     sectioned: std.atomic.Value(u32) = .init(0),
     missing: std.atomic.Value(u32) = .init(0),
     scanning: std.atomic.Value(bool) = .init(true),
+    /// Held by a walk: one at a time.
+    walk_lock: Io.Mutex = .init,
+    /// How many files the walks found new, moved or changed: work for a
+    /// later `start`.
+    found: std.atomic.Value(u32) = .init(0),
 
     journal: ?Io.File = null,
     journal_len: u64 = 0,
@@ -322,14 +327,14 @@ pub const Library = struct {
     const min_score: u8 = 50;
 
     pub const embedding_size = 2304;
-    const record = 2 * embedding_size;
+    pub const record = 2 * embedding_size;
     const embedding_b64 = std.base64.standard.Encoder.calcSize(record);
 
     /// Essentia's Discogs label model's embedding (EffNet, contrastive on
     /// record labels): with the sound, the picks' best second cue (README,
     /// Journey).
     pub const label_size = 1280;
-    const label_record = 2 * label_size;
+    pub const label_record = 2 * label_size;
     const label_b64 = std.base64.standard.Encoder.calcSize(label_record);
 
     fn StatsOf(comptime n: usize) type {
@@ -531,7 +536,8 @@ pub const Library = struct {
     }
 
     /// Walks the folder, then analyses and (with `tools`) classifies what is
-    /// not known yet, in the background.
+    /// not known yet, in the background. Again once that is done, for what
+    /// walks found since.
     pub fn start(l: *Library, tools: Tools) void {
         l.tasks.concurrent(l.io, background, .{ l, tools }) catch |err| log.warn("no background work: {t}", .{err});
     }
@@ -755,7 +761,7 @@ pub const Library = struct {
         l.mark(id, Flag.beaten, &l.beaten);
     }
 
-    fn hashOf(l: *Library, id: u32) u64 {
+    pub fn hashOf(l: *Library, id: u32) u64 {
         l.lock.lockSharedUncancelable(l.io);
         defer l.lock.unlockShared(l.io);
         return if (id < l.paths.items.len and l.flagsOf(id) & Flag.hashed != 0) l.tracks.items(.hash)[id] else 0;
@@ -1188,6 +1194,13 @@ pub const Library = struct {
         l.journal_len += bytes.len;
     }
 
+    /// Where the journal's whole lines end: what a follower may read of it.
+    pub fn journalEnd(l: *Library) u64 {
+        l.journal_lock.lockUncancelable(l.io);
+        defer l.journal_lock.unlock(l.io);
+        return l.journal_len;
+    }
+
     fn appendFmt(l: *Library, comptime fmt: []const u8, args: anytype) void {
         var buf: [1024]u8 = undefined;
         l.append(std.fmt.bufPrint(&buf, fmt, args) catch return);
@@ -1271,6 +1284,7 @@ pub const Library = struct {
     // ── the walk, and the work it leaves ────────────────
 
     fn background(l: *Library, tools: Tools) Io.Cancelable!void {
+        l.rewind();
         l.scan() catch |err| {
             if (err == error.Canceled) return error.Canceled;
             log.warn("{s}: {t}", .{ l.root, err });
@@ -1298,10 +1312,22 @@ pub const Library = struct {
         if (tools.sections) |p| if (tools.kept_stems) |k| l.tasks.concurrent(l.io, stemsWorker, .{ l, p, k, tools.cached_stems }) catch |err| log.warn("no stems kept: {t}", .{err});
     }
 
+    /// Every track claimable again, from the first: the workers left past
+    /// the end, and over what failed.
+    fn rewind(l: *Library) void {
+        l.next_analysis.store(0, .monotonic);
+        l.next_styles.store(0, .monotonic);
+        l.next_moods.store(0, .monotonic);
+        l.next_prep.store(0, .monotonic);
+        l.unclaim(Flag.claimed_analysis | Flag.claimed_styles | Flag.claimed_moods | Flag.claimed_prep);
+    }
+
     /// Adds what is new under the root, and flags what is not there any more.
     pub fn scan(l: *Library) !void {
         const io = l.io;
         const gpa = l.gpa;
+        try l.walk_lock.lock(io);
+        defer l.walk_lock.unlock(io);
         const t0 = Io.Timestamp.now(io, .awake);
         const known = l.len();
         var seen: std.DynamicBitSetUnmanaged = try .initEmpty(gpa, known);
@@ -1377,6 +1403,7 @@ pub const Library = struct {
             };
             l.recount();
         }
+        _ = l.found.fetchAdd(@intCast(added + moved + retagged), .release);
         const ms = @divTrunc(t0.untilNow(io, .awake).toNanoseconds(), std.time.ns_per_ms);
         log.info("{d} tracks in {s} ({d} new, {d} moved, {d} missing, {d} to read the tags of again), walked in {d} ms", .{ l.total.load(.monotonic), l.root, added, moved, l.missing.load(.monotonic), retagged, ms });
     }
@@ -1457,7 +1484,7 @@ pub const Library = struct {
         return n;
     }
 
-    fn isAudio(basename: []const u8) bool {
+    pub fn isAudio(basename: []const u8) bool {
         const ext = std.fs.path.extension(basename);
         for (exts) |x| if (std.ascii.eqlIgnoreCase(ext, x)) return true;
         return false;

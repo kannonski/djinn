@@ -11,12 +11,15 @@ const Library = @import("library.zig").Library;
 const Lists = @import("lists.zig").Lists;
 const places = @import("places.zig");
 const config = @import("config.zig");
+const Share = @import("share.zig").Share;
+const ShareOptions = @import("share.zig").Options;
 const Io = std.Io;
 
 const usage =
     \\usage: djinn [options]
     \\       djinn --list-devices
     \\       djinn --analyse DIR
+    \\       djinn --serve DIR [--port N] [--name NAME] [--no-download] [--rescan MIN]
     \\
     \\  --port N         control plane port (default 8080)
     \\  --device NAME    output device, case-insensitive substring (default: the
@@ -44,6 +47,13 @@ const usage =
     \\  --analyse DIR    no device, no page: find what the decks would find
     \\                   ahead for the library in DIR, keep it in its .djinn
     \\                   folder, and stop (a server's work)
+    \\  --serve DIR      no device, no page: keep the library in DIR analysed,
+    \\                   walking it again when files land in it (Linux) or
+    \\                   every --rescan minutes (default 60),
+    \\                   and serve it on --port to the djinns that add it as a
+    \\                   source, under --name (default: this computer's);
+    \\                   --no-download: they hold its tracks in memory only.
+    \\                   DJINN_TOKEN in the environment: the password they need
     \\
     \\The library is the folder picked in Settings (kept in
     \\~/.config/djinn/libraries), ~/Music until one is. What djinn learns of its
@@ -110,6 +120,9 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     var rane = true;
     var keep_stems = false;
     var analyse_dir: ?[]const u8 = null;
+    var serve_dir: ?[]const u8 = null;
+    var name_buf: [256]u8 = undefined;
+    var share: ShareOptions = .{ .name = djinn.platform.hostName(&name_buf), .token = init.environ_map.get("DJINN_TOKEN") };
     const config_dir = try config.dir(arena, init.environ_map);
     const places_file = try places.file(arena, config_dir);
     const known = if (places_file) |f| places.load(arena, io, f) catch |err| blk: {
@@ -126,6 +139,14 @@ fn play(init: std.process.Init, bundled: bool) !bool {
             keep_stems = true;
         } else if (eql(a, "--analyse")) {
             analyse_dir = try value(args, &i);
+        } else if (eql(a, "--serve")) {
+            serve_dir = try value(args, &i);
+        } else if (eql(a, "--name")) {
+            share.name = try value(args, &i);
+        } else if (eql(a, "--no-download")) {
+            share.download = false;
+        } else if (eql(a, "--rescan")) {
+            share.rescan = try std.fmt.parseInt(u32, try value(args, &i), 10);
         } else if (eql(a, "--list-devices")) {
             const r = output.list({}, printDevice);
             if (r != 0) {
@@ -162,6 +183,10 @@ fn play(init: std.process.Init, bundled: bool) !bool {
 
     if (analyse_dir) |d| {
         try analyseOnly(init, gpa, bundled, d);
+        return false;
+    }
+    if (serve_dir) |d| {
+        try serveOnly(init, gpa, bundled, d, port, share);
         return false;
     }
 
@@ -282,30 +307,52 @@ fn play(init: std.process.Init, bundled: bool) !bool {
 /// left: tags, bpm and key, styles and moods, beats and sections.
 fn analyseOnly(init: std.process.Init, gpa: std.mem.Allocator, bundled: bool, root: []const u8) !void {
     const io = init.io;
-    const arena = init.arena.allocator();
-    const kept = try std.fs.path.join(arena, &.{ root, ".djinn" });
+    const kept = try std.fs.path.join(init.arena.allocator(), &.{ root, ".djinn" });
     const l = try Library.open(gpa, io, root, kept);
     defer l.deinit();
     const t0 = Io.Timestamp.now(io, .awake);
-    // Each tool's engine, timed one tool at a time the first time: timed side
-    // by side, as the work runs them, they slow each other unevenly.
+    try timeEngines(init, gpa, bundled);
+    l.start(try serverTools(init, bundled, kept));
+    try l.tasks.await(io);
+    std.log.info("{d} tracks in {s}: nothing left to analyse ({d:.0} s)", .{ l.total.load(.monotonic), root, @as(f64, @floatFromInt(t0.untilNow(io, .awake).toNanoseconds())) / 1e9 });
+}
+
+/// The library in `root` kept analysed and served to the djinns following it.
+fn serveOnly(init: std.process.Init, gpa: std.mem.Allocator, bundled: bool, root: []const u8, port: u16, opts: ShareOptions) !void {
+    const io = init.io;
+    const kept = try std.fs.path.join(init.arena.allocator(), &.{ root, ".djinn" });
+    const l = try Library.open(gpa, io, root, kept);
+    defer l.deinit();
+    if (l.journal == null) return error.LibraryKeptElsewhere;
+    try timeEngines(init, gpa, bundled);
+    var share: Share = .init(gpa, io, l, try serverTools(init, bundled, kept), kept, opts);
+    try share.run(try .parse("0.0.0.0", port));
+}
+
+/// Each tool's engine, timed one tool at a time the first time: timed side by
+/// side, as the work runs them, they slow each other unevenly.
+fn timeEngines(init: std.process.Init, gpa: std.mem.Allocator, bundled: bool) !void {
+    const arena = init.arena.allocator();
     for ([_][]const u8{ "stems", "beats", "styles", "moods", "sections" }) |name| {
         const argv = try std.mem.concat(arena, []const u8, &.{ try tool(init, bundled, name), &.{"--engine"} });
-        if (std.process.run(gpa, io, .{ .argv = argv, .stdout_limit = .limited(4096), .stderr_limit = .limited(1 << 16) })) |res| {
+        if (std.process.run(gpa, init.io, .{ .argv = argv, .stdout_limit = .limited(4096), .stderr_limit = .limited(1 << 16) })) |res| {
             defer gpa.free(res.stdout);
             defer gpa.free(res.stderr);
             std.log.info("{s}: {s}", .{ name, std.mem.trim(u8, if (res.stdout.len > 0) res.stdout else res.stderr, " \r\n") });
         } else |err| std.log.warn("no {s} engine: {s}: {t}", .{ name, argv[0], err });
     }
-    l.start(.{
+}
+
+/// A server's work: what the decks would find ahead, without stems kept.
+fn serverTools(init: std.process.Init, bundled: bool, kept: []const u8) !Library.Tools {
+    const arena = init.arena.allocator();
+    return .{
         .styles = try tool(init, bundled, "styles"),
         .moods = try tool(init, bundled, "moods"),
         .beats = .{ .tool = try tool(init, bundled, "beats"), .dir = try std.fs.path.join(arena, &.{ kept, "beats" }) },
         .sections = .{ .tool = try tool(init, bundled, "sections"), .dir = try std.fs.path.join(arena, &.{ kept, "sections" }) },
         .marks = try std.fs.path.join(arena, &.{ kept, "marks" }),
-    });
-    try l.tasks.await(io);
-    std.log.info("{d} tracks in {s}: nothing left to analyse ({d:.0} s)", .{ l.total.load(.monotonic), root, @as(f64, @floatFromInt(t0.untilNow(io, .awake).toNanoseconds())) / 1e9 });
+    };
 }
 
 fn decksPlaying(ctx: *anyopaque) bool {
@@ -393,6 +440,8 @@ fn usageError() error{Usage} {
 test {
     _ = @import("server.zig");
     _ = @import("library.zig");
+    _ = @import("share.zig");
+    _ = @import("pack.zig");
     _ = @import("places.zig");
     _ = @import("config.zig");
     _ = @import("lists.zig");
