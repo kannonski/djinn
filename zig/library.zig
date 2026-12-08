@@ -71,6 +71,11 @@ pub const Library = struct {
     /// How many files the walks found new, moved or changed: work for a
     /// later `start`.
     found: std.atomic.Value(u32) = .init(0),
+    /// Servers' tracks (`isStream`): how many, theirs by their audio's hash,
+    /// and the servers whose tracks are shown (`showSources`).
+    streams: usize = 0,
+    stream_hashes: std.AutoHashMapUnmanaged(u64, u32) = .empty,
+    shown_sources: std.ArrayList([]const u8) = .empty,
 
     journal: ?Io.File = null,
     journal_len: u64 = 0,
@@ -567,6 +572,8 @@ pub const Library = struct {
         l.jc.below.deinit(gpa);
         l.traits.level.deinit(gpa);
         l.traits.mood.deinit(gpa);
+        l.stream_hashes.deinit(gpa);
+        l.shown_sources.deinit(gpa);
         l.paths.deinit(gpa);
         l.ids.deinit(gpa);
         l.moved.deinit(gpa);
@@ -687,7 +694,7 @@ pub const Library = struct {
         l.ids.putAssumeCapacity(own, id);
         l.paths.items[id] = own;
         const f = l.flagsPtr(id);
-        f.* = (f.* & ~Flag.hidden) | @as(u16, if (l.under(own)) 0 else Flag.outside);
+        f.* = (f.* & ~Flag.hidden) | @as(u16, if (l.under(own) or isStream(own)) 0 else Flag.outside);
     }
 
     /// Folds every path again; the caller holds `lock` (or is alone).
@@ -707,7 +714,8 @@ pub const Library = struct {
         const gpa = l.gpa;
         const id: u32 = @intCast(l.paths.items.len);
         const own = try l.arena.allocator().dupe(u8, p);
-        const in = l.under(own);
+        const stream = isStream(own);
+        const in = l.under(own) or stream;
         try l.paths.ensureUnusedCapacity(gpa, 1);
         try l.tracks.ensureUnusedCapacity(gpa, 1);
         try l.fold_at.ensureUnusedCapacity(gpa, 1);
@@ -720,6 +728,7 @@ pub const Library = struct {
         l.paths.appendAssumeCapacity(own);
         l.tracks.appendAssumeCapacity(.{ .flags = if (in and !dup) 0 else Flag.outside });
         l.fold_at.appendAssumeCapacity(@intCast(l.folded.items.len));
+        if (stream) l.streams += 1;
         return id;
     }
 
@@ -802,6 +811,7 @@ pub const Library = struct {
                 l.lock.lockSharedUncancelable(io);
                 defer l.lock.unlockShared(io);
                 if (id >= l.paths.items.len) break :blk .{ @as(u64, 1), @as(u64, 1) };
+                if (isStream(l.paths.items[id])) break :blk .{ @as(u64, 0), @as(u64, 0) };
                 const t = l.tracks.slice();
                 const f = l.flagsOf(id);
                 if (f & Flag.beaten == 0 or t.items(.audio)[id] == 0) break :blk .{ @as(u64, 0), @as(u64, 0) };
@@ -924,6 +934,10 @@ pub const Library = struct {
         if (id >= l.paths.items.len) return;
         l.tracks.items(.hash)[id] = h;
         l.mark(id, Flag.hashed, null);
+        // A folder's track with a server's audio: the server's is not shown.
+        if (l.streams > 0 and !isStream(l.paths.items[id])) if (l.stream_hashes.get(h)) |s| {
+            if (@atomicRmw(u16, l.flagsPtr(s), .Or, Flag.outside, .acq_rel) & Flag.outside == 0) _ = l.shape.fetchAdd(1, .release);
+        };
     }
 
     fn hashOne(l: *Library, id: u32) void {
@@ -962,7 +976,7 @@ pub const Library = struct {
         const t0 = Io.Timestamp.now(l.io, .awake);
         var id: u32 = 0;
         while (id < l.len()) : (id += 1) {
-            if (l.flagsOf(id) & Flag.hidden != 0 or l.kbpsOf(id) != 0) continue;
+            if (l.flagsOf(id) & Flag.hidden != 0 or l.kbpsOf(id) != 0 or isStream(l.path(id))) continue;
             try l.readKbps(id);
             n += 1;
         }
@@ -1086,103 +1100,107 @@ pub const Library = struct {
         var moves = false;
         defer if (moves) l.refold() catch {};
         var lines = std.mem.splitScalar(u8, data, '\n');
-        while (lines.next()) |line| {
-            if (line.len < 2 or line[1] != '\t') continue;
-            const rest = line[2..];
-            switch (line[0]) {
-                'T' => _ = try l.add(l.absolute(&path_buf, rest)),
-                'P' => {
-                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
-                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
-                    try l.move(id, l.absolute(&path_buf, rest[tab + 1 ..]));
-                    moves = true;
-                },
-                'H' => {
-                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
-                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
-                    l.setHash(id, std.fmt.parseInt(u64, rest[tab + 1 ..], 16) catch continue);
-                },
-                'K' => {
-                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
-                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
-                    l.setKbps(id, std.fmt.parseInt(u16, rest[tab + 1 ..], 10) catch continue);
-                },
-                'W' => {
-                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
-                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
-                    l.setTagTime(id, std.fmt.parseInt(i64, rest[tab + 1 ..], 10) catch continue);
-                },
-                'A' => {
-                    var f = std.mem.splitScalar(u8, rest, '\t');
-                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
-                    const bpm = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
-                    l.setAnalysis(id, bpm, camelotCode(f.next() orelse continue));
-                },
-                'S' => {
-                    var f = std.mem.splitScalar(u8, rest, '\t');
-                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
-                    const e = f.next() orelse continue;
-                    l.setStyles(id, f.rest(), std.mem.eql(u8, e, "1"));
-                },
-                'G' => {
-                    var f = std.mem.splitScalar(u8, rest, '\t');
-                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
-                    const year = std.fmt.parseInt(u16, f.next() orelse continue, 10) catch continue;
-                    var buf: [1100]u8 = undefined;
-                    var w: Io.Writer = .fixed(&buf);
-                    var k: usize = 0;
-                    while (f.next()) |x| : (k += 1) {
-                        if (k > 0) w.writeByte(tag_sep) catch break;
-                        w.writeAll(x) catch break;
-                    }
-                    l.setTags(id, year, w.buffered());
-                },
-                'M' => {
-                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len;
-                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
-                    l.setFeels(id, parseFeels(if (tab < rest.len) rest[tab + 1 ..] else ""));
-                },
-                'N' => l.setLabelled(std.fmt.parseInt(u32, rest, 10) catch continue),
-                'B' => {
-                    var f = std.mem.splitScalar(u8, rest, '\t');
-                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
-                    const bpm = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
-                    // Kept before the hash was: found again, for it.
-                    const hex = f.next() orelse continue;
-                    // Found before soxr and float32 products (no "2"): found again.
-                    if (!std.mem.eql(u8, f.next() orelse "", "2")) continue;
-                    l.setBeaten(id, bpm, std.fmt.parseInt(u64, hex, 16) catch 0);
-                },
-                'U' => {
-                    const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse continue;
-                    const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
-                    l.setAudio(id, std.fmt.parseInt(u64, rest[tab + 1 ..], 16) catch continue);
-                },
-                'R' => {
-                    var f = std.mem.splitScalar(u8, rest, '\t');
-                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
-                    const a = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
-                    const b = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
-                    // Kept before the bars were: 0, found again.
-                    const beat = if (f.next()) |x| std.fmt.parseInt(u8, x, 10) catch 0 else 0;
-                    l.setEnds(id, .{ a, b }, beat);
-                },
-                'C' => {
-                    var f = std.mem.splitScalar(u8, rest, '\t');
-                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
-                    l.setSectioned(id, std.mem.eql(u8, f.next() orelse "", "+"));
-                },
-                'E' => {
-                    var f = std.mem.splitScalar(u8, rest, '\t');
-                    const id = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
-                    var v: [4]f32 = undefined;
-                    const ok = for (&v) |*x| {
-                        x.* = std.fmt.parseFloat(f32, f.next() orelse break false) catch break false;
-                    } else true;
-                    if (ok) l.setEnergy(id, .{ .flux = v[0], .kick = v[1], .low = v[2], .high = v[3] });
-                },
-                else => {},
-            }
+        while (lines.next()) |line| try l.replayLine(line, &path_buf, &moves);
+    }
+
+    /// One line of the journal; T and P when the caller holds `lock` (or is
+    /// alone), and refolds after a move.
+    fn replayLine(l: *Library, line: []const u8, path_buf: *[std.fs.max_path_bytes]u8, moves: *bool) !void {
+        if (line.len < 2 or line[1] != '\t') return;
+        const rest = line[2..];
+        switch (line[0]) {
+            'T' => _ = try l.add(l.absolute(path_buf, rest)),
+            'P' => {
+                const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse return;
+                const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch return;
+                try l.move(id, l.absolute(path_buf, rest[tab + 1 ..]));
+                moves.* = true;
+            },
+            'H' => {
+                const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse return;
+                const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch return;
+                l.setHash(id, std.fmt.parseInt(u64, rest[tab + 1 ..], 16) catch return);
+            },
+            'K' => {
+                const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse return;
+                const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch return;
+                l.setKbps(id, std.fmt.parseInt(u16, rest[tab + 1 ..], 10) catch return);
+            },
+            'W' => {
+                const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse return;
+                const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch return;
+                l.setTagTime(id, std.fmt.parseInt(i64, rest[tab + 1 ..], 10) catch return);
+            },
+            'A' => {
+                var f = std.mem.splitScalar(u8, rest, '\t');
+                const id = std.fmt.parseInt(u32, f.next() orelse return, 10) catch return;
+                const bpm = std.fmt.parseFloat(f32, f.next() orelse return) catch return;
+                l.setAnalysis(id, bpm, camelotCode(f.next() orelse return));
+            },
+            'S' => {
+                var f = std.mem.splitScalar(u8, rest, '\t');
+                const id = std.fmt.parseInt(u32, f.next() orelse return, 10) catch return;
+                const e = f.next() orelse return;
+                l.setStyles(id, f.rest(), std.mem.eql(u8, e, "1"));
+            },
+            'G' => {
+                var f = std.mem.splitScalar(u8, rest, '\t');
+                const id = std.fmt.parseInt(u32, f.next() orelse return, 10) catch return;
+                const year = std.fmt.parseInt(u16, f.next() orelse return, 10) catch return;
+                var buf: [1100]u8 = undefined;
+                var w: Io.Writer = .fixed(&buf);
+                var k: usize = 0;
+                while (f.next()) |x| : (k += 1) {
+                    if (k > 0) w.writeByte(tag_sep) catch break;
+                    w.writeAll(x) catch break;
+                }
+                l.setTags(id, year, w.buffered());
+            },
+            'M' => {
+                const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len;
+                const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch return;
+                l.setFeels(id, parseFeels(if (tab < rest.len) rest[tab + 1 ..] else ""));
+            },
+            'N' => l.setLabelled(std.fmt.parseInt(u32, rest, 10) catch return),
+            'B' => {
+                var f = std.mem.splitScalar(u8, rest, '\t');
+                const id = std.fmt.parseInt(u32, f.next() orelse return, 10) catch return;
+                const bpm = std.fmt.parseFloat(f32, f.next() orelse return) catch return;
+                // Kept before the hash was: found again, for it.
+                const hex = f.next() orelse return;
+                // Found before soxr and float32 products (no "2"): found again.
+                if (!std.mem.eql(u8, f.next() orelse "", "2")) return;
+                l.setBeaten(id, bpm, std.fmt.parseInt(u64, hex, 16) catch 0);
+            },
+            'U' => {
+                const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse return;
+                const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch return;
+                l.setAudio(id, std.fmt.parseInt(u64, rest[tab + 1 ..], 16) catch return);
+            },
+            'R' => {
+                var f = std.mem.splitScalar(u8, rest, '\t');
+                const id = std.fmt.parseInt(u32, f.next() orelse return, 10) catch return;
+                const a = std.fmt.parseFloat(f32, f.next() orelse return) catch return;
+                const b = std.fmt.parseFloat(f32, f.next() orelse return) catch return;
+                // Kept before the bars were: 0, found again.
+                const beat = if (f.next()) |x| std.fmt.parseInt(u8, x, 10) catch 0 else 0;
+                l.setEnds(id, .{ a, b }, beat);
+            },
+            'C' => {
+                var f = std.mem.splitScalar(u8, rest, '\t');
+                const id = std.fmt.parseInt(u32, f.next() orelse return, 10) catch return;
+                l.setSectioned(id, std.mem.eql(u8, f.next() orelse "", "+"));
+            },
+            'E' => {
+                var f = std.mem.splitScalar(u8, rest, '\t');
+                const id = std.fmt.parseInt(u32, f.next() orelse return, 10) catch return;
+                var v: [4]f32 = undefined;
+                const ok = for (&v) |*x| {
+                    x.* = std.fmt.parseFloat(f32, f.next() orelse break false) catch break false;
+                } else true;
+                if (ok) l.setEnergy(id, .{ .flux = v[0], .kick = v[1], .low = v[2], .high = v[3] });
+            },
+            else => {},
         }
     }
 
@@ -1279,6 +1297,225 @@ pub const Library = struct {
         l.setStyles(id, styles, embedded);
         var buf: [512]u8 = undefined;
         l.append(std.fmt.bufPrint(&buf, "S\t{d}\t{d}\t{s}\n", .{ id, @intFromBool(embedded), styles }) catch return);
+    }
+
+    // ── servers' tracks (follow.zig) ─────────────────────
+
+    /// A server's track: //<the server's name>/<its path there>.
+    pub fn isStream(p: []const u8) bool {
+        return p.len > 2 and p[0] == '/' and p[1] == '/';
+    }
+
+    /// The server a stream track's path names.
+    pub fn sourceOf(p: []const u8) []const u8 {
+        const end = std.mem.indexOfScalarPos(u8, p, 2, '/') orelse p.len;
+        return p[2..end];
+    }
+
+    /// The servers whose tracks are shown: those followed and not hidden.
+    pub fn showSources(l: *Library, names: []const []const u8) !void {
+        {
+            l.lock.lockUncancelable(l.io);
+            defer l.lock.unlock(l.io);
+            l.shown_sources.clearRetainingCapacity();
+            for (names) |n| try l.shown_sources.append(l.gpa, try l.arena.allocator().dupe(u8, n));
+        }
+        l.reshadow();
+    }
+
+    fn sourceShown(l: *const Library, p: []const u8) bool {
+        const n = sourceOf(p);
+        for (l.shown_sources.items) |x| if (std.mem.eql(u8, x, n)) return true;
+        return false;
+    }
+
+    /// Shows each server's track but those of servers not shown, and those a
+    /// folder has too (the same audio): they play from the folder.
+    pub fn reshadow(l: *Library) void {
+        if (l.streams == 0) return;
+        const gpa = l.gpa;
+        l.lock.lockUncancelable(l.io);
+        defer l.lock.unlock(l.io);
+        var local: std.AutoHashMapUnmanaged(u64, void) = .empty;
+        defer local.deinit(gpa);
+        const t = l.tracks.slice();
+        for (l.paths.items, t.items(.flags), t.items(.hash)) |p, f, h| {
+            if (isStream(p) or f & (Flag.hidden | Flag.hashed) != Flag.hashed) continue;
+            local.put(gpa, h, {}) catch return;
+        }
+        l.stream_hashes.clearRetainingCapacity();
+        for (l.paths.items, t.items(.flags), t.items(.hash), 0..) |p, *f, h, i| {
+            if (!isStream(p)) continue;
+            const hashed = @atomicLoad(u16, f, .acquire) & Flag.hashed != 0;
+            if (hashed) l.stream_hashes.put(gpa, h, @intCast(i)) catch {};
+            // A path twice: the first one only.
+            const shown = l.ids.get(p) == @as(u32, @intCast(i)) and l.sourceShown(p) and !(hashed and local.contains(h));
+            _ = if (shown) @atomicRmw(u16, f, .And, ~Flag.outside, .acq_rel) else @atomicRmw(u16, f, .Or, Flag.outside, .acq_rel);
+        }
+        l.recount();
+    }
+
+    /// The tracks of one source, for a view: the folder's (`server` null),
+    /// or a server's.
+    pub fn sourceScope(l: *Library, server: ?[]const u8, ids: *std.ArrayList(u32)) !Scope {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        for (l.paths.items, 0..) |p, i| {
+            const mine = if (server) |n| isStream(p) and std.mem.eql(u8, sourceOf(p), n) else !isStream(p);
+            if (mine) try ids.append(l.gpa, @intCast(i));
+        }
+        const h = std.hash.Wyhash.hash(1, server orelse "");
+        return .{ .key = 1 << 62 | h >> 2, .ids = ids.items };
+    }
+
+    /// The tracks shown of each server in `names`, into `counts`; the
+    /// folder's.
+    pub fn countBySource(l: *Library, names: []const []const u8, counts: []u32) u32 {
+        @memset(counts, 0);
+        var local: u32 = 0;
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        for (l.paths.items, l.tracks.items(.flags)) |p, f| {
+            if (@atomicLoad(u16, &f, .monotonic) & Flag.hidden != 0) continue;
+            if (!isStream(p)) {
+                local += 1;
+                continue;
+            }
+            const n = sourceOf(p);
+            for (names, counts) |x, *c| if (std.mem.eql(u8, x, n)) {
+                c.* += 1;
+                break;
+            };
+        }
+        return local;
+    }
+
+    /// This home's ids of server `server`'s tracks, by theirs (none: not
+    /// here) from the T lines of its `journal` as this home read it; how
+    /// many of those are not here.
+    pub fn streamIds(l: *Library, server: []const u8, journal: []const u8, map: *std.ArrayList(u32)) !usize {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        var lost: usize = 0;
+        var it = std.mem.splitScalar(u8, journal, '\n');
+        while (it.next()) |line| {
+            if (line.len < 2 or line[0] != 'T' or line[1] != '\t') continue;
+            const rest = line[2..];
+            if (std.fs.path.isAbsolute(rest)) {
+                try map.append(l.gpa, none);
+                continue;
+            }
+            const id = l.lookup(std.fmt.bufPrint(&buf, "//{s}/{s}", .{ server, rest }) catch "");
+            if (id == null) lost += 1;
+            try map.append(l.gpa, id orelse none);
+        }
+        return lost;
+    }
+
+    /// What a server sent beside its lines: embeddings, by its ids.
+    pub const Sent = struct {
+        embeddings: *const std.AutoHashMapUnmanaged(u32, []const u8),
+        labels: *const std.AutoHashMapUnmanaged(u32, []const u8),
+    };
+
+    /// Server `server`'s journal lines, from where this home last read it,
+    /// made this home's: its tracks added as //server/path, each line told
+    /// with this home's ids (`map`: theirs to ours, grown by its tracks),
+    /// applied and kept. The embeddings it `sent` go to our ids before the
+    /// lines that tell of them; the files named by the audio (beats,
+    /// sections) are in place already. Read again from the same place, the
+    /// same lines change nothing.
+    pub fn follow(l: *Library, server: []const u8, lines: []const u8, map: *std.ArrayList(u32), sent: Sent) !void {
+        const gpa = l.gpa;
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(gpa);
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        var moves = false;
+        var it = std.mem.splitScalar(u8, lines, '\n');
+        while (it.next()) |line| {
+            if (line.len < 2 or line[1] != '\t') continue;
+            const rest = line[2..];
+            if (line[0] == 'T') {
+                // Theirs from outside their folder are not shown there.
+                const p = if (std.fs.path.isAbsolute(rest)) null else std.fmt.bufPrint(&buf, "//{s}/{s}", .{ server, rest }) catch null;
+                try map.append(gpa, if (p) |x| l.lookup(x) orelse try l.getOrAdd(x) else none);
+                continue;
+            }
+            const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len;
+            const sid = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
+            if (sid >= map.items.len or map.items[sid] == none) continue;
+            const id = map.items[sid];
+            const after = rest[tab..];
+            const from = out.items.len;
+            switch (line[0]) {
+                'P' => {
+                    if (after.len < 2) continue;
+                    const p = std.fmt.bufPrint(&buf, "//{s}/{s}", .{ server, after[1..] }) catch continue;
+                    l.lock.lockUncancelable(l.io);
+                    defer l.lock.unlock(l.io);
+                    try l.move(id, p);
+                    moves = true;
+                    try out.print(gpa, "P\t{d}\t{s}\n", .{ id, p });
+                    continue;
+                },
+                'S' => {
+                    const embedded = std.mem.startsWith(u8, after, "\t1\t");
+                    if (embedded and !l.keepEmbedding(id, sent.embeddings.get(sid) orelse "")) {
+                        try out.print(gpa, "S\t{d}\t0{s}\n", .{ id, after[2..] });
+                    } else try out.print(gpa, "S\t{d}{s}\n", .{ id, after });
+                },
+                'N' => {
+                    if (!l.keepLabelBytes(id, sent.labels.get(sid) orelse "")) continue;
+                    try out.print(gpa, "N\t{d}\n", .{id});
+                },
+                // Its stems stay on the server.
+                'C' => try out.print(gpa, "C\t{d}{s}\n", .{ id, if (std.mem.eql(u8, after, "\t+")) "" else after }),
+                else => try out.print(gpa, "{c}\t{d}{s}\n", .{ line[0], id, after }),
+            }
+            try l.replayLine(out.items[from .. out.items.len - 1], &buf, &moves);
+        }
+        if (moves) {
+            l.lock.lockUncancelable(l.io);
+            defer l.lock.unlock(l.io);
+            try l.refold();
+        }
+        l.append(out.items);
+        l.reshadow();
+    }
+
+    /// A server's embedding of track `id`, `record` bytes; false if none.
+    fn keepEmbedding(l: *Library, id: u32, bytes: []const u8) bool {
+        const f = l.emb_file orelse return false;
+        if (bytes.len != record) return false;
+        var e: [record]u8 align(8) = undefined;
+        @memcpy(&e, bytes);
+        f.writePositionalAll(l.io, &e, @as(u64, id) * record) catch |err| {
+            log.warn("embeddings: {t}", .{err});
+            return false;
+        };
+        l.emb_lock.lockUncancelable(l.io);
+        defer l.emb_lock.unlock(l.io);
+        if (l.stats) |s| {
+            const v: []const f16 = std.mem.bytesAsSlice(f16, &e);
+            addStats(s, v);
+            l.keepSound(id, v);
+        }
+        return true;
+    }
+
+    /// A server's label embedding of track `id`; false if none.
+    fn keepLabelBytes(l: *Library, id: u32, bytes: []const u8) bool {
+        const f = l.lab_file orelse return false;
+        if (bytes.len != label_record) return false;
+        var e: [label_record]u8 align(8) = undefined;
+        @memcpy(&e, bytes);
+        f.writePositionalAll(l.io, &e, @as(u64, id) * label_record) catch |err| {
+            log.warn("labels: {t}", .{err});
+            return false;
+        };
+        l.emb_lock.lockUncancelable(l.io);
+        defer l.emb_lock.unlock(l.io);
+        if (l.lab_stats) |s| addStats(s, @as([]const f16, @alignCast(std.mem.bytesAsSlice(f16, &e))));
+        return true;
     }
 
     // ── the walk, and the work it leaves ────────────────
@@ -1390,7 +1627,7 @@ pub const Library = struct {
             defer l.lock.unlock(io);
             const flags = l.tracks.items(.flags);
             for (0..known) |i| {
-                if (flags[i] & Flag.outside != 0) continue;
+                if (flags[i] & Flag.outside != 0 or isStream(l.paths.items[i])) continue;
                 if (seen.isSet(i)) {
                     flags[i] &= ~Flag.missing;
                 } else if (whole) flags[i] |= Flag.missing;
@@ -1404,6 +1641,8 @@ pub const Library = struct {
             l.recount();
         }
         _ = l.found.fetchAdd(@intCast(added + moved + retagged), .release);
+        // A folder's track gone: the server's with its audio is shown again.
+        l.reshadow();
         const ms = @divTrunc(t0.untilNow(io, .awake).toNanoseconds(), std.time.ns_per_ms);
         log.info("{d} tracks in {s} ({d} new, {d} moved, {d} missing, {d} to read the tags of again), walked in {d} ms", .{ l.total.load(.monotonic), l.root, added, moved, l.missing.load(.monotonic), retagged, ms });
     }
@@ -1422,7 +1661,7 @@ pub const Library = struct {
             const t = l.tracks.slice();
             for (0..known) |i| {
                 const f = @atomicLoad(u16, &t.items(.flags)[i], .acquire);
-                if (seen.isSet(i) or f & (Flag.outside | Flag.hashed) != Flag.hashed) continue;
+                if (seen.isSet(i) or f & (Flag.outside | Flag.hashed) != Flag.hashed or isStream(l.paths.items[i])) continue;
                 try gone.put(gpa, t.items(.hash)[i], @intCast(i));
             }
         }
@@ -1529,6 +1768,8 @@ pub const Library = struct {
     }
 
     fn take(l: *Library, id: u32, need: u16, done: u16, taken: u16) bool {
+        // A server analyses its own.
+        if (isStream(l.paths.items[id])) return false;
         const f = l.flagsOf(id);
         if (f & (Flag.hidden | taken) != 0 or f & done == done or f & need != need) return false;
         return @atomicRmw(u16, l.flagsPtr(id), .Or, taken, .acq_rel) & taken == 0;
@@ -2017,7 +2258,7 @@ pub const Library = struct {
         l.stems_lock.lockUncancelable(l.io);
         defer l.stems_lock.unlock(l.io);
         for (l.stems_want.items) |id| {
-            if (id >= l.paths.items.len or failed.contains(id) or l.flagsOf(id) & Flag.hidden != 0) continue;
+            if (id >= l.paths.items.len or failed.contains(id) or l.flagsOf(id) & Flag.hidden != 0 or isStream(l.paths.items[id])) continue;
             const a = l.tracks.items(.audio)[id];
             const h = if (a != 0) a else l.stems_audio.get(id) orelse return id;
             if (!l.stems_have.contains(h)) return id;
@@ -4958,4 +5199,59 @@ test "a library adopts what the old cache knew of its tracks, embeddings and lis
     const ls = try @import("lists.zig").Lists.open(gpa, io, l, kept);
     defer ls.deinit();
     try testing.expectEqualSlices(u32, &.{0}, ls.items.items[0].tracks.items);
+}
+
+test "a server's tracks join the home: told by our ids, shown unless a folder has their audio, the same lines twice change nothing" {
+    var t = try TestLib.init(&.{"music/a.mp3"});
+    defer t.deinit();
+    const gpa = testing.allocator;
+    var e: [Library.record]u8 = undefined;
+    for (std.mem.bytesAsSlice(f16, &e), 0..) |*x, k| x.* = @floatFromInt(k % 5);
+    var embeddings: std.AutoHashMapUnmanaged(u32, []const u8) = .empty;
+    defer embeddings.deinit(gpa);
+    try embeddings.put(gpa, 2, &e);
+    const labels: std.AutoHashMapUnmanaged(u32, []const u8) = .empty;
+    const sent: Library.Sent = .{ .embeddings = &embeddings, .labels = &labels };
+    const theirs = "T\tx/one.mp3\nT\t/elsewhere/two.mp3\nT\tx/three.flac\n" ++
+        "H\t0\t00000000000000aa\nA\t1\t99.00\t1A\nA\t2\t124.00\t8A\nS\t2\t1\tElectronic---Techno:0.7\nC\t2\t+\nP\t2\ty/three.flac\n";
+    {
+        const l = try t.open();
+        defer l.deinit();
+        try l.scan();
+        l.setHash(0, 0xaa);
+        l.appendFmt("H\t{d}\t{x:0>16}\n", .{ 0, 0xaa });
+        try l.showSources(&.{"srv"});
+        var map: std.ArrayList(u32) = .empty;
+        defer map.deinit(gpa);
+        try l.follow("srv", theirs, &map, sent);
+        try testing.expectEqualSlices(u32, &.{ 1, none, 2 }, map.items);
+        try testing.expectEqualStrings("//srv/y/three.flac", l.path(2));
+        try testing.expectEqual(@as(f32, 124), l.tracks.items(.bpm)[2]);
+        try testing.expectEqualStrings("8A", camelotName(l.tracks.items(.key)[2]));
+        // Its stems stay on the server.
+        try testing.expect(l.flagsOf(2) & Library.Flag.sectioned != 0 and l.flagsOf(2) & Library.Flag.stemmed == 0);
+        // The folder's a.mp3 has one.mp3's audio: one shows, from the folder.
+        try testing.expectEqual(@as(u32, 2), l.total.load(.monotonic));
+        try testing.expect(l.flagsOf(1) & Library.Flag.outside != 0);
+        // Not ours to analyse.
+        try testing.expect(!l.take(2, 0, Library.Flag.analysed | Library.Flag.tagged, Library.Flag.claimed_analysis));
+        // Read again from the start: the same tracks.
+        map.clearRetainingCapacity();
+        try l.follow("srv", theirs, &map, sent);
+        try testing.expectEqualSlices(u32, &.{ 1, none, 2 }, map.items);
+        try testing.expectEqual(@as(usize, 3), l.len());
+        // Hidden: only the folder's.
+        try l.showSources(&.{});
+        try testing.expectEqual(@as(u32, 1), l.total.load(.monotonic));
+    }
+    const l = try t.open();
+    defer l.deinit();
+    var map: std.ArrayList(u32) = .empty;
+    defer map.deinit(gpa);
+    try testing.expectEqual(@as(usize, 0), try l.streamIds("srv", theirs, &map));
+    try testing.expectEqualSlices(u32, &.{ 1, none, 2 }, map.items);
+    try testing.expectEqualStrings("//srv/y/three.flac", l.path(2));
+    try testing.expect(l.flagsOf(2) & Library.Flag.embedded != 0);
+    try l.mapEmbeddings();
+    try testing.expectEqualSlices(u8, &e, std.mem.sliceAsBytes(l.embedding(2)));
 }

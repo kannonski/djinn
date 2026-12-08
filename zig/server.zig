@@ -9,7 +9,7 @@
 //!   GET  /api/status    one state message
 //!   GET  /api/devices   output devices and the open one
 //!   POST /api/device    {"device": name} → switch output
-//!   GET  /api/library?q=&sort=&desc=&from=&n=[&list=ID][&walk=0]  rows of the library
+//!   GET  /api/library?q=&sort=&desc=&from=&n=[&list=ID|&src=NAME][&walk=0]  rows of the library (src: one server's, empty: the folder's)
 //!                       (or of a list) filtered and sorted, which the browse knobs then
 //!                       walk unless walk=0 (Library.window)
 //!   POST /api/library?i=ID[&deck=a|b]  → cursor to track ID, loaded onto the deck
@@ -33,6 +33,11 @@
 //!                       "here", "on"}, …]} the library folders known, the open one first
 //!   POST /api/places    {"path"} or {"choose": true}: that folder becomes the
 //!                       library; djinn starts again on it ({"restart"})
+//!   GET  /api/sources   {"folder": {"name", "tracks"}, "servers": [{"name", "url",
+//!                       "shown", "state", "read", "end", "tracks", "download"}, …]}
+//!                       the library's folder and the servers it follows (follow.zig)
+//!   POST /api/sources   {"address", "password"}: that server followed, {"name"}
+//!   POST /api/sources/show {"name", "shown"}: its tracks shown or not
 //!   GET  /api/lists     gigs, crates and histories (Lists.json)
 //!   POST /api/lists     {"op": new|rename|delete|add|remove|stems|serato, "list", "kind", "name", "track"}
 //!   GET  /api/words?t=  the crate those words make (words.zig, Library.plan);
@@ -56,6 +61,7 @@ const config = @import("config.zig");
 const lan = @import("lan.zig");
 const lib_none = @import("library.zig").none;
 const Lists = @import("lists.zig").Lists;
+const Sources = @import("follow.zig").Sources;
 const serato = @import("serato.zig");
 const web_files = @import("web").files;
 /// transitions/*.json, as one list.
@@ -124,6 +130,7 @@ pub const Server = struct {
     tracks_shown: [2]std.atomic.Value(u32) = @splat(.init(0)),
     deck_locks: [2]Io.Mutex = @splat(.init),
     lists: ?*Lists = null,
+    sources: ?*Sources = null,
     sections: ?sectioncache.Cache = null,
     /// Each deck's track's sections, as far as known, and how often they
     /// changed, for the page to ask again. Under `engine.lock`.
@@ -295,6 +302,9 @@ pub const Server = struct {
         if (get and eql(path, "/api/places")) return s.placesGet(req);
         if (post and eql(path, "/api/places")) return s.placesPick(req);
         if (get and eql(path, "/api/lists")) return s.listsGet(req);
+        if (get and eql(path, "/api/sources")) return s.sourcesGet(req);
+        if (post and eql(path, "/api/sources")) return s.sourcesAdd(req);
+        if (post and eql(path, "/api/sources/show")) return s.sourcesShow(req);
         if (get and eql(path, "/api/transitions")) return s.transitionsGet(req);
         if (get and eql(path, "/api/transitions/shared")) return respondJson(req, shared_transitions);
         if (post and eql(path, "/api/transitions")) return s.transitionsPut(req);
@@ -1301,6 +1311,12 @@ pub const Server = struct {
             const id = std.fmt.parseInt(u32, x, 10) catch return text(req, .bad_request, "list?");
             const key = try lists.members(id, s.gpa, &members) orelse return text(req, .not_found, "no such list");
             break :blk .{ .key = key, .ids = members.items };
+        } else if (queryParam(query, "src")) |x| blk: {
+            var name_buf: [256]u8 = undefined;
+            if (x.len > name_buf.len) return text(req, .bad_request, "src?");
+            @memcpy(name_buf[0..x.len], x);
+            const name = std.Uri.percentDecodeInPlace(name_buf[0..x.len]);
+            break :blk try lib.sourceScope(if (name.len == 0) null else name, &members);
         } else null;
         var out: Io.Writer.Allocating = .init(s.gpa);
         defer out.deinit();
@@ -1315,6 +1331,51 @@ pub const Server = struct {
         defer out.deinit();
         try lists.json(&out.writer);
         try respondJson(req, out.written());
+    }
+
+    fn sourcesGet(s: *Server, req: *Request) !void {
+        const sources = s.sources orelse return respondJson(req, "{\"folder\":null,\"servers\":[]}");
+        var out: Io.Writer.Allocating = .init(s.gpa);
+        defer out.deinit();
+        try sources.json(&out.writer);
+        try respondJson(req, out.written());
+    }
+
+    fn sourcesAdd(s: *Server, req: *Request) !void {
+        const sources = s.sources orelse return text(req, .not_found, "no library");
+        var buf: [1024]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        var body_buf: [2048]u8 = undefined;
+        var body: Io.Writer = .fixed(&body_buf);
+        _ = r.streamRemaining(&body) catch return text(req, .payload_too_large, "body too large");
+        var fba_buf: [4096]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
+        const c = std.json.parseFromSliceLeaky(struct { address: []const u8, password: []const u8 = "" }, fba.allocator(), body.buffered(), .{ .ignore_unknown_fields = true }) catch return text(req, .bad_request, "address?");
+        const name = sources.add(c.address, c.password) catch |err| return text(req, .bad_request, switch (err) {
+            error.Refused => "wrong password",
+            error.AlreadyFollowed => "already followed",
+            error.NotADjinnServer => "not a djinn server",
+            error.UnknownHostName, error.ConnectionRefused, error.NetworkUnreachable, error.HostUnreachable => "no answer",
+            else => @errorName(err),
+        });
+        var out: Io.Writer.Allocating = .init(s.gpa);
+        defer out.deinit();
+        try out.writer.print("{{\"name\":{f}}}", .{std.json.fmt(name, .{})});
+        try respondJson(req, out.written());
+    }
+
+    fn sourcesShow(s: *Server, req: *Request) !void {
+        const sources = s.sources orelse return text(req, .not_found, "no library");
+        var buf: [1024]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        var body_buf: [1024]u8 = undefined;
+        var body: Io.Writer = .fixed(&body_buf);
+        _ = r.streamRemaining(&body) catch return text(req, .payload_too_large, "body too large");
+        var fba_buf: [2048]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
+        const c = std.json.parseFromSliceLeaky(struct { name: []const u8, shown: bool }, fba.allocator(), body.buffered(), .{ .ignore_unknown_fields = true }) catch return text(req, .bad_request, "name, shown?");
+        sources.show(c.name, c.shown) catch |err| return text(req, .not_found, @errorName(err));
+        try respondJson(req, "{}");
     }
 
     fn listsChange(s: *Server, req: *Request) !void {

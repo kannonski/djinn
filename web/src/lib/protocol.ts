@@ -286,3 +286,21 @@ export interface ListsJson {
   keeps: boolean;
   lists: List[];
 }
+
+/** A server the library follows (GET /api/sources). */
+export interface Server {
+  name: string;
+  url: string;
+  shown: boolean;
+  state: 'connecting' | 'online' | 'offline' | 'refused';
+  /** Its journal: how much this home has read, and how much there is. */
+  read: number;
+  end: number;
+  /** Its tracks shown. */
+  tracks: number;
+  download: boolean;
+}
+export interface SourcesJson {
+  folder: { name: string; drive: boolean; tracks: number } | null;
+  servers: Server[];
+}

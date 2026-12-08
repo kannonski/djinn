@@ -9,6 +9,7 @@ const Server = @import("server.zig").Server;
 const Watcher = @import("controllers.zig").Watcher;
 const Library = @import("library.zig").Library;
 const Lists = @import("lists.zig").Lists;
+const Sources = @import("follow.zig").Sources;
 const places = @import("places.zig");
 const config = @import("config.zig");
 const Share = @import("share.zig").Share;
@@ -245,6 +246,8 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     defer if (library) |l| l.deinit();
     var lists: ?*Lists = null;
     defer if (lists) |ls| ls.deinit();
+    var sources: ?*Sources = null;
+    defer if (sources) |x| x.deinit();
     var controller: Watcher = .{ .gpa = gpa, .io = io, .engine = &engine, .server = &server, .config_dir = config_dir, .interrupted = &interrupted };
     if (library_path) |p| if (kept) |cache| {
         library = Library.open(gpa, io, p, cache) catch |err| blk: {
@@ -283,6 +286,11 @@ fn play(init: std.process.Init, bundled: bool) !bool {
                 .cached_stems = stems_path,
                 .marks = marks_path,
             });
+            sources = Sources.open(gpa, io, l, cache) catch |err| blk: {
+                std.log.warn("no servers followed: {t}", .{err});
+                break :blk null;
+            };
+            server.sources = sources;
         }
     };
     if (rane) {
@@ -445,6 +453,7 @@ test {
     _ = @import("places.zig");
     _ = @import("config.zig");
     _ = @import("lists.zig");
+    _ = @import("follow.zig");
     _ = @import("sectioncache.zig");
     _ = @import("spec.zig");
     _ = @import("serato.zig");

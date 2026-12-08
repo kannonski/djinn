@@ -1,0 +1,413 @@
+//! A library's servers (docs/domain.md, Library): each one's journal,
+//! followed from where this home last read it (`djinn --serve`, GET
+//! /v1/sync), becomes this home's (Library.follow): its tracks are stream
+//! tracks, its analysis this home's, the files its lines speak of kept with
+//! the home's own. Nothing goes back: a server is only read.
+//!
+//! In the home's .djinn: sources.tsv (name, address, password, shown: one
+//! server a line) and sources/<name>.journal, the server's journal as read
+//! so far, whose length says where to read on from.
+
+const std = @import("std");
+const Library = @import("library.zig").Library;
+const pack = @import("pack.zig");
+const Io = std.Io;
+const http = std.http;
+const log = std.log.scoped(.follow);
+
+/// Seconds the server may hold a request for news, and how long one may
+/// take before it is given up as lost (a laptop asleep, another Wi-Fi).
+const wait_s = 25;
+const lost_s = 90;
+
+pub const State = enum(u8) { connecting, online, offline, refused };
+
+pub const Follower = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    lib: *Library,
+    kept: []const u8,
+    /// Its name here (the start of its tracks' paths), address, password.
+    name: []const u8,
+    url: []const u8,
+    token: []const u8,
+    shown: bool,
+    state: std.atomic.Value(State) = .init(.connecting),
+    /// Its journal: how much this home has read, and how much there is.
+    read: std.atomic.Value(u64) = .init(0),
+    end: std.atomic.Value(u64) = .init(0),
+    download: std.atomic.Value(bool) = .init(false),
+    tracks: std.atomic.Value(u32) = .init(0),
+    copy: ?Io.File = null,
+    journal_id: u64 = 0,
+    /// This home's id of each of its tracks, by its id.
+    map: std.ArrayList(u32) = .empty,
+
+    fn open(f: *Follower) !void {
+        const io = f.io;
+        const gpa = f.gpa;
+        var dir = try Io.Dir.cwd().createDirPathOpen(io, f.kept, .{});
+        defer dir.close(io);
+        try dir.createDirPath(io, "sources");
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const p = try std.fmt.bufPrint(&buf, "sources/{s}.journal", .{f.name});
+        f.copy = try dir.createFile(io, p, .{ .read = true, .truncate = false });
+        const data = try dir.readFileAlloc(io, p, gpa, .unlimited);
+        defer gpa.free(data);
+        const whole = pack.wholeLines(data);
+        f.journal_id = pack.journalId(data[0..whole]);
+        const lost = try f.lib.streamIds(f.name, data[0..whole], &f.map);
+        // Read before this home's journal was lost: read again, from the start.
+        if (lost > 0) {
+            log.info("{s}: {d} of its tracks unknown here: read again", .{ f.name, lost });
+            try f.restart();
+        } else {
+            f.read.store(whole, .release);
+            f.tracks.store(@intCast(f.map.items.len), .monotonic);
+            if (whole < data.len) try f.copy.?.setLength(io, whole);
+        }
+    }
+
+    fn restart(f: *Follower) !void {
+        try f.copy.?.setLength(f.io, 0);
+        f.map.clearRetainingCapacity();
+        f.journal_id = 0;
+        f.read.store(0, .release);
+    }
+
+    fn deinit(f: *Follower) void {
+        if (f.copy) |c| c.close(f.io);
+        f.map.deinit(f.gpa);
+    }
+
+    /// Follows until canceled; offline, it tries again, less and less often.
+    fn run(f: *Follower) Io.Cancelable!void {
+        var client: http.Client = .{ .allocator = f.gpa, .io = f.io };
+        defer client.deinit();
+        var pause: u64 = 2;
+        while (true) {
+            const ok = try f.watched(&client);
+            if (ok) {
+                pause = 2;
+                continue;
+            }
+            try f.io.sleep(.fromSeconds(@intCast(pause)), .awake);
+            pause = @min(pause * 2, 60);
+        }
+    }
+
+    /// One request, given up after `lost_s`; false if it failed.
+    fn watched(f: *Follower, client: *http.Client) Io.Cancelable!bool {
+        var g: Io.Group = .init;
+        var done: std.atomic.Value(bool) = .init(false);
+        var ok = false;
+        g.concurrent(f.io, step, .{ f, client, &ok, &done }) catch return false;
+        var waited: u32 = 0;
+        while (!done.load(.acquire) and waited < lost_s) : (waited += 1) f.io.sleep(.fromSeconds(1), .awake) catch |err| {
+            g.cancel(f.io);
+            return err;
+        };
+        g.cancel(f.io);
+        if (!done.load(.acquire)) f.setState(.offline, "no answer");
+        return ok;
+    }
+
+    fn step(f: *Follower, client: *http.Client, ok: *bool, done: *std.atomic.Value(bool)) Io.Cancelable!void {
+        defer done.store(true, .release);
+        f.sync(client) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            error.Refused => return f.setState(.refused, "wrong password"),
+            else => return f.setState(.offline, @errorName(err)),
+        };
+        ok.* = true;
+    }
+
+    fn setState(f: *Follower, s: State, why: []const u8) void {
+        const was = f.state.swap(s, .acq_rel);
+        if (was == s) return;
+        if (s == .online) log.info("{s}: online", .{f.name}) else log.info("{s}: {t}: {s}", .{ f.name, s, why });
+        _ = f.lib.gen.fetchAdd(1, .release);
+    }
+
+    /// Reads on from where this home is in the server's journal: what it
+    /// has, or waits for news.
+    fn sync(f: *Follower, client: *http.Client) !void {
+        const gpa = f.gpa;
+        const from = f.read.load(.acquire);
+        var url_buf: [1024]u8 = undefined;
+        // The first answer at once: whether it is there.
+        const wait: u32 = if (f.state.load(.acquire) == .online) wait_s else 0;
+        const url = if (from == 0)
+            try std.fmt.bufPrint(&url_buf, "{s}/v1/sync?from=0&wait={d}", .{ f.url, wait })
+        else
+            try std.fmt.bufPrint(&url_buf, "{s}/v1/sync?from={d}&journal={x:0>16}&wait={d}", .{ f.url, from, f.journal_id, wait });
+        var auth_buf: [512]u8 = undefined;
+        var req = try client.request(.GET, try std.Uri.parse(url), .{
+            .headers = .{ .authorization = .{ .override = try std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{f.token}) } },
+            .redirect_behavior = .unhandled,
+        });
+        defer req.deinit();
+        try req.sendBodiless();
+        var res = try req.receiveHead(&.{});
+        switch (res.head.status) {
+            .ok => {},
+            .unauthorized => return error.Refused,
+            // Another journal, or one that went back: read it all again.
+            .conflict => {
+                log.info("{s}: its journal changed: read again", .{f.name});
+                try f.restart();
+                return;
+            },
+            else => return error.BadStatus,
+        }
+        var journal_id: u64 = 0;
+        var end: u64 = 0;
+        var hs = res.head.iterateHeaders();
+        while (hs.next()) |h| {
+            if (std.ascii.eqlIgnoreCase(h.name, "x-djinn-journal")) journal_id = std.fmt.parseInt(u64, h.value, 16) catch 0;
+            if (std.ascii.eqlIgnoreCase(h.name, "x-djinn-end")) end = std.fmt.parseInt(u64, h.value, 10) catch 0;
+            if (std.ascii.eqlIgnoreCase(h.name, "x-djinn-download")) f.download.store(std.mem.eql(u8, h.value, "1"), .release);
+        }
+        var body: std.Io.Writer.Allocating = .init(gpa);
+        defer body.deinit();
+        var transfer: [64]u8 = undefined;
+        _ = res.reader(&transfer).streamRemaining(&body.writer) catch |err| switch (err) {
+            error.ReadFailed => return res.bodyErr().?,
+            else => |e| return e,
+        };
+        try f.take(body.written(), journal_id);
+        f.end.store(end, .release);
+        f.setState(.online, "");
+    }
+
+    /// A pack from the server, made this home's: the files first, then the
+    /// lines that tell of them, then the copy of its journal that says so.
+    fn take(f: *Follower, bytes: []const u8, journal_id: u64) !void {
+        const gpa = f.gpa;
+        const io = f.io;
+        var embeddings: std.AutoHashMapUnmanaged(u32, []const u8) = .empty;
+        defer embeddings.deinit(gpa);
+        var labels: std.AutoHashMapUnmanaged(u32, []const u8) = .empty;
+        defer labels.deinit(gpa);
+        var lines: []const u8 = "";
+        var dir = try Io.Dir.cwd().createDirPathOpen(io, f.kept, .{});
+        defer dir.close(io);
+        var r: pack.Reader = .{ .bytes = bytes };
+        while (try r.next()) |part| switch (part.kind) {
+            .journal => lines = part.data[0..pack.wholeLines(part.data)],
+            .embedding => try embeddings.put(gpa, std.fmt.parseInt(u32, part.name, 10) catch continue, part.data),
+            .label => try labels.put(gpa, std.fmt.parseInt(u32, part.name, 10) catch continue, part.data),
+            .beats => keepFile(io, dir, "beats", part.name, ".beats", part.data),
+            .sections => keepFile(io, dir, "sections", part.name, ".sections", part.data),
+            _ => {},
+        };
+        if (lines.len == 0) return;
+        try f.lib.follow(f.name, lines, &f.map, .{ .embeddings = &embeddings, .labels = &labels });
+        const at = f.read.load(.acquire);
+        try f.copy.?.writePositionalAll(io, lines, at);
+        if (at == 0) f.journal_id = if (journal_id != 0) journal_id else pack.journalId(lines);
+        f.read.store(at + lines.len, .release);
+        f.tracks.store(@intCast(f.map.items.len), .monotonic);
+    }
+};
+
+/// A file the server's lines speak of, by its name there (the audio's
+/// hash): kept unless this home has one already.
+fn keepFile(io: Io, dir: Io.Dir, sub: []const u8, name: []const u8, ext: []const u8, data: []const u8) void {
+    if (name.len != 16 + ext.len or !std.mem.endsWith(u8, name, ext)) return;
+    _ = std.fmt.parseInt(u64, name[0..16], 16) catch return;
+    var buf: [128]u8 = undefined;
+    const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ sub, name }) catch return;
+    if (dir.access(io, p, .{})) return else |_| {}
+    dir.createDirPath(io, sub) catch {};
+    const tmp = std.fmt.bufPrint(buf[p.len..], "{s}.part", .{p}) catch return;
+    dir.writeFile(io, .{ .sub_path = tmp, .data = data }) catch |err| return log.warn("{s}: {t}", .{ p, err });
+    dir.rename(tmp, dir, p, io) catch |err| log.warn("{s}: {t}", .{ p, err });
+}
+
+/// The servers a library follows, from its sources.tsv.
+pub const Sources = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    lib: *Library,
+    kept: []const u8,
+    lock: Io.Mutex = .init,
+    list: std.ArrayList(*Follower) = .empty,
+    arena: std.heap.ArenaAllocator,
+    tasks: Io.Group = .init,
+
+    pub fn open(gpa: std.mem.Allocator, io: Io, lib: *Library, kept: []const u8) !*Sources {
+        const s = try gpa.create(Sources);
+        s.* = .{ .gpa = gpa, .io = io, .lib = lib, .kept = kept, .arena = .init(gpa) };
+        // Another djinn keeps this library: it follows them.
+        if (!lib.keeps()) return s;
+        var dir = Io.Dir.cwd().openDir(io, kept, .{}) catch return s.started();
+        defer dir.close(io);
+        const data = dir.readFileAlloc(io, "sources.tsv", gpa, .limited(1 << 20)) catch return s.started();
+        defer gpa.free(data);
+        var lines = std.mem.tokenizeScalar(u8, data, '\n');
+        while (lines.next()) |line| {
+            var it = std.mem.splitScalar(u8, line, '\t');
+            const name = it.next() orelse continue;
+            const url = it.next() orelse continue;
+            const token = it.next() orelse continue;
+            const shown = !std.mem.eql(u8, it.next() orelse "1", "0");
+            s.addFollower(name, url, token, shown) catch |err| log.warn("{s}: {t}", .{ name, err });
+        }
+        return s.started();
+    }
+
+    fn started(s: *Sources) !*Sources {
+        try s.showShown();
+        for (s.list.items) |f| s.tasks.concurrent(s.io, Follower.run, .{f}) catch |err| log.warn("{s}: not followed: {t}", .{ f.name, err });
+        return s;
+    }
+
+    pub fn deinit(s: *Sources) void {
+        s.tasks.cancel(s.io);
+        for (s.list.items) |f| {
+            f.deinit();
+            s.gpa.destroy(f);
+        }
+        s.list.deinit(s.gpa);
+        s.arena.deinit();
+        s.gpa.destroy(s);
+    }
+
+    fn addFollower(s: *Sources, name: []const u8, url: []const u8, token: []const u8, shown: bool) !void {
+        const a = s.arena.allocator();
+        const f = try s.gpa.create(Follower);
+        errdefer s.gpa.destroy(f);
+        f.* = .{ .gpa = s.gpa, .io = s.io, .lib = s.lib, .kept = s.kept, .name = try a.dupe(u8, name), .url = try a.dupe(u8, url), .token = try a.dupe(u8, token), .shown = shown };
+        errdefer f.deinit();
+        try f.open();
+        try s.list.append(s.gpa, f);
+    }
+
+    fn showShown(s: *Sources) !void {
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(s.gpa);
+        for (s.list.items) |f| if (f.shown) try names.append(s.gpa, f.name);
+        try s.lib.showSources(names.items);
+    }
+
+    fn save(s: *Sources) !void {
+        var out: std.Io.Writer.Allocating = .init(s.gpa);
+        defer out.deinit();
+        for (s.list.items) |f| try out.writer.print("{s}\t{s}\t{s}\t{d}\n", .{ f.name, f.url, f.token, @intFromBool(f.shown) });
+        var dir = try Io.Dir.cwd().createDirPathOpen(s.io, s.kept, .{});
+        defer dir.close(s.io);
+        try dir.writeFile(s.io, .{ .sub_path = "sources.tsv.tmp", .data = out.written() });
+        try dir.rename("sources.tsv.tmp", dir, "sources.tsv", s.io);
+    }
+
+    /// Adds the server at `address` (https:// unless said), once it answers
+    /// to `token`: its name, or why not.
+    pub fn add(s: *Sources, address: []const u8, token: []const u8) ![]const u8 {
+        const a = s.arena.allocator();
+        const trimmed = std.mem.trimEnd(u8, std.mem.trim(u8, address, " \t"), "/");
+        const url = if (std.mem.indexOf(u8, trimmed, "://") == null) try std.fmt.allocPrint(a, "https://{s}", .{trimmed}) else try a.dupe(u8, trimmed);
+        const about = try ask(s.gpa, s.io, url, token);
+        defer s.gpa.free(about.name);
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
+        for (s.list.items) |f| if (std.mem.eql(u8, f.url, url)) return error.AlreadyFollowed;
+        const name = try s.freeName(about.name);
+        try s.addFollower(name, url, token, true);
+        const f = s.list.items[s.list.items.len - 1];
+        f.download.store(about.download, .release);
+        try s.save();
+        try s.showShown();
+        try s.tasks.concurrent(s.io, Follower.run, .{f});
+        log.info("{s}: followed at {s}", .{ name, url });
+        return f.name;
+    }
+
+    /// The server's name, made a folder's (no slash) and not one taken.
+    fn freeName(s: *Sources, want: []const u8) ![]const u8 {
+        const a = s.arena.allocator();
+        const base = try a.dupe(u8, if (want.len == 0) "server" else want);
+        for (base) |*c| if (c.* == '/' or c.* == '\\' or c.* == '\t' or c.* == '\n' or c.* < ' ') {
+            c.* = '-';
+        };
+        var name = base;
+        var k: usize = 2;
+        while (s.find(name) != null) : (k += 1) name = try std.fmt.allocPrint(a, "{s}-{d}", .{ base, k });
+        return name;
+    }
+
+    fn find(s: *Sources, name: []const u8) ?*Follower {
+        for (s.list.items) |f| if (std.mem.eql(u8, f.name, name)) return f;
+        return null;
+    }
+
+    /// Shows server `name`'s tracks, or not.
+    pub fn show(s: *Sources, name: []const u8, shown: bool) !void {
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
+        const f = s.find(name) orelse return error.NotFound;
+        f.shown = shown;
+        try s.save();
+        try s.showShown();
+    }
+
+    /// {"folder": {"name", "drive", "tracks"}, "servers": [{"name", "url", "shown",
+    /// "state", "read", "end", "tracks", "download"}, …]}: the tracks shown
+    /// of each, and how far this home has read each server's journal.
+    pub fn json(s: *Sources, w: *std.Io.Writer) !void {
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(s.gpa);
+        for (s.list.items) |f| try names.append(s.gpa, f.name);
+        const counts = try s.gpa.alloc(u32, names.items.len);
+        defer s.gpa.free(counts);
+        const local = s.lib.countBySource(names.items, counts);
+        try w.print("{{\"folder\":{{\"name\":{f},\"drive\":{},\"tracks\":{d}}},\"servers\":[", .{ std.json.fmt(folderName(s.lib.root), .{}), std.mem.startsWith(u8, s.lib.root, "/Volumes/"), local });
+        for (s.list.items, counts, 0..) |f, n, i| {
+            if (i > 0) try w.writeByte(',');
+            try w.print("{{\"name\":{f},\"url\":{f},\"shown\":{},\"state\":\"{t}\",\"read\":{d},\"end\":{d},\"tracks\":{d},\"download\":{}}}", .{
+                std.json.fmt(f.name, .{}), std.json.fmt(f.url, .{}), f.shown, f.state.load(.acquire),
+                f.read.load(.acquire),     f.end.load(.acquire),     n,       f.download.load(.acquire),
+            });
+        }
+        try w.writeAll("]}");
+    }
+};
+
+/// A drive's name for a folder on one (/Volumes/T7/Music: T7), else its own.
+fn folderName(root: []const u8) []const u8 {
+    if (std.mem.startsWith(u8, root, "/Volumes/")) {
+        const rest = root["/Volumes/".len..];
+        return rest[0 .. std.mem.indexOfScalar(u8, rest, '/') orelse rest.len];
+    }
+    return std.fs.path.basename(root);
+}
+
+pub const About = struct { name: []u8, download: bool };
+
+/// GET /v1 of the server at `url`: its name and whether it lets tracks be
+/// downloaded.
+pub fn ask(gpa: std.mem.Allocator, io: Io, url: []const u8, token: []const u8) !About {
+    var client: http.Client = .{ .allocator = gpa, .io = io };
+    defer client.deinit();
+    var url_buf: [1024]u8 = undefined;
+    var auth_buf: [512]u8 = undefined;
+    var body: std.Io.Writer.Allocating = .init(gpa);
+    defer body.deinit();
+    const res = try client.fetch(.{
+        .location = .{ .url = try std.fmt.bufPrint(&url_buf, "{s}/v1", .{url}) },
+        .headers = .{ .authorization = .{ .override = try std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{token}) } },
+        .response_writer = &body.writer,
+    });
+    switch (res.status) {
+        .ok => {},
+        .unauthorized => return error.Refused,
+        .not_found => return error.NotADjinnServer,
+        else => return error.BadStatus,
+    }
+    const About_ = struct { name: []const u8, download: bool = false };
+    const parsed = std.json.parseFromSlice(About_, gpa, body.written(), .{ .ignore_unknown_fields = true }) catch return error.NotADjinnServer;
+    defer parsed.deinit();
+    return .{ .name = try gpa.dupe(u8, parsed.value.name), .download = parsed.value.download };
+}

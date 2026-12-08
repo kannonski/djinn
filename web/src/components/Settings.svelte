@@ -7,6 +7,9 @@
   import { qr } from '../lib/qr';
   import { dim, drawer } from '../lib/motion';
   import TransitionEditor from './TransitionEditor.svelte';
+  import ServerForm from './ServerForm.svelte';
+  import { SRC, showServer, sourcesFetch } from '../lib/library.svelte';
+  import type { Server } from '../lib/protocol';
   import type { IconName } from '../lib/icons';
   import Icon from './Icon.svelte';
 
@@ -19,6 +22,9 @@
   let places = $state<Place[]>([]);
   /** The folder djinn is starting again on. */
   let switching = $state<string | null>(null);
+  let adding = $state(false);
+  const srvState = (x: Server) =>
+    x.state === 'refused' ? 'wrong password' : x.state === 'offline' ? 'offline' : x.state === 'connecting' ? 'connecting…' : x.read < x.end ? `reading ${Math.floor((100 * x.read) / x.end)}%` : !x.shown ? 'hidden' : `${x.tracks.toLocaleString()} tracks`;
 
   const ICON: Record<Sec, IconName> = {
     audio: 'volume-2',
@@ -58,7 +64,7 @@
     setTimeout(loadDevs, 600);
   }
   $effect(() => {
-    if (ui.settings) loadPlaces();
+    if (ui.settings) loadPlaces(), sourcesFetch();
   });
   // Again when the output moves: the Rane taking it or letting it go.
   const device = $derived(S()?.device);
@@ -233,7 +239,7 @@
               <Icon name={x.path.startsWith('/Volumes/') ? 'hard-drive' : 'folder'} />
               <span class="sname"><b>{x.name}</b><small>{x.where}</small></span>
               <span class="sval">
-                {#if switching === x.path}starting…{:else if !x.here}not connected{:else if x.on && L}{L.total.toLocaleString()} tracks{#if L.missing} · {L.missing} missing{/if}{:else if x.tracks != null}{x.tracks.toLocaleString()} tracks{/if}
+                {#if switching === x.path}starting…{:else if !x.here}not connected{:else if x.on && L}{(SRC.folder?.tracks ?? L.total).toLocaleString()} tracks{#if L.missing} · {L.missing} missing{/if}{:else if x.tracks != null}{x.tracks.toLocaleString()} tracks{/if}
               </span>
             </button>
           {/each}
@@ -241,6 +247,22 @@
             <Icon name="folder-plus" />
             <span class="sname"><b>{switching === '' ? 'starting…' : 'Other folder…'}</b></span>
           </button>
+        </div>
+        <h3>Servers</h3>
+        <div class="scards">
+          {#each SRC.servers as x (x.name)}
+            <div class="scard static srv" class:off={!x.shown}>
+              <Icon name={x.state === 'offline' || x.state === 'refused' ? 'cloud-off' : 'cloud'} />
+              <span class="sname"><b>{x.name}</b><small>{x.url.replace(/^https:\/\//, '')}</small></span>
+              <span class="sval" class:warn={x.state === 'refused' || x.state === 'offline'}>{srvState(x)}</span>
+              <button class="seye" title={x.shown ? 'Hide its tracks' : 'Show its tracks'} onclick={() => showServer(x.name, !x.shown)}><Icon name={x.shown ? 'eye' : 'eye-off'} /></button>
+            </div>
+          {/each}
+          {#if adding}
+            <div class="scard static"><ServerForm onDone={() => (adding = false)} /></div>
+          {:else}
+            <button class="scard add" onclick={() => (adding = true)}><Icon name="plus" /><span class="sname"><b>Server…</b></span></button>
+          {/if}
         </div>
         <h3>Analysis{#if L?.scanning}<span class="spill">scanning</span>{/if}</h3>
         {#if C}

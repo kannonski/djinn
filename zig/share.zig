@@ -212,8 +212,10 @@ pub const Share = struct {
     /// GET /v1/sync?from=N&journal=ID[&wait=S]: the journal from byte N of
     /// journal ID (its first request: from=0, no ID) to the end, or the first
     /// `max_chunk` of it in whole lines, with the files its lines speak of.
-    /// x-djinn-end is where to ask from next, x-djinn-more whether there is
-    /// more already; with nothing new, it waits up to S seconds for some.
+    /// x-djinn-end is where the journal ends now (the follower asks on from
+    /// where these lines end), x-djinn-more whether there is more already,
+    /// x-djinn-download whether tracks may be kept; with nothing new, it
+    /// waits up to S seconds for some.
     /// 409: that place means nothing here (another journal): start again.
     fn sync(s: *Share, req: *Request, query: []const u8) !void {
         const f = s.lib.journal orelse return text(req, .service_unavailable, "the library is kept by another djinn");
@@ -245,8 +247,9 @@ pub const Share = struct {
             .{ .name = "content-type", .value = "application/octet-stream" },
             .{ .name = "cache-control", .value = "no-store" },
             .{ .name = "x-djinn-journal", .value = hex(&id_buf, id) },
-            .{ .name = "x-djinn-end", .value = std.fmt.bufPrint(&end_buf, "{d}", .{next}) catch unreachable },
+            .{ .name = "x-djinn-end", .value = std.fmt.bufPrint(&end_buf, "{d}", .{end}) catch unreachable },
             .{ .name = "x-djinn-more", .value = if (next < end) "1" else "0" },
+            .{ .name = "x-djinn-download", .value = if (s.opts.download) "1" else "0" },
         } } });
         const w = &body.writer;
         try pack.write(w, .journal, "", lines);

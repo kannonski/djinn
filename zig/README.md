@@ -455,6 +455,19 @@ Made for hundreds of thousands of tracks (`zig/library.zig`):
   track's is that track moved, renamed or retagged: it keeps its analysis
   and its place in gigs and crates. A second djinn on the same library only
   reads it.
+- A library may also follow servers (`djinn --serve`, docs/domain.md,
+  Library; `zig/follow.zig`): added in Settings → Library or with the + on
+  Library in the tree, kept in `.djinn/sources.tsv` (name, address,
+  password, shown). Each server's journal is read on from where the home
+  left it (`.djinn/sources/<name>.journal`, its copy so far) and made the
+  home's: its tracks join as stream tracks, `//<server>/<path there>`, each
+  line told with the home's ids; its embeddings go to `library.f16` at
+  those ids, its beats and sections, named by the audio, to `beats/` and
+  `sections/` unless the home has them. Nothing goes back. The home's own
+  workers leave stream tracks alone, and a stream track whose audio a
+  folder's track has is not shown: the folder's plays. Reading the same
+  lines again changes nothing, so a server whose journal changed is read
+  again from the start.
 - The first start of a library takes what `~/.cache/djinn` (where djinn
   kept every library's before) knows of its tracks, with their embeddings,
   lists, marks and beats, and leaves it as it was. On the 314 tracks of

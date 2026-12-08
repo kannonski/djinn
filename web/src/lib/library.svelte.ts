@@ -1,7 +1,7 @@
 // The library: the engine filters and sorts; the list holds only the rows
 // it shows, fetched as it scrolls, so a library of any size stays light.
 // And the tree beside it: the library, its history, gigs and crates.
-import type { DeckId, LibRow, LibWindow, List, ListsJson, WordsJson } from './protocol';
+import type { DeckId, LibRow, LibWindow, List, ListsJson, SourcesJson, WordsJson } from './protocol';
 import { DECKS } from './protocol';
 import { S, live, onState } from './live.svelte';
 import { setDig, toast } from './ui.svelte';
@@ -10,6 +10,8 @@ import { store, stored } from './util';
 export const LIB = $state({
   /** The list shown (a gig, crate or history), null for the whole library. */
   list: null as number | null,
+  /** One source's tracks: '' the folder's, else a server's name; null all. */
+  src: null as string | null,
   /** A crate made from the search box's words, shown till kept or left. */
   plan: null as (Omit<WordsJson, 'picks'> & { gen: number; energy: number[] }) | null,
   q: '',
@@ -32,7 +34,7 @@ export const LIB = $state({
 });
 
 let busy = false, again = false, gen = -1, fetchedAt = 0, cursorSeen: number | null | undefined = undefined;
-const key = () => JSON.stringify([LIB.list, LIB.plan?.gen, LIB.q, LIB.sort, LIB.desc]);
+const key = () => JSON.stringify([LIB.list, LIB.src, LIB.plan?.gen, LIB.q, LIB.sort, LIB.desc]);
 
 /** The rows the list shows: [first, how many]. */
 export const shown = (): [number, number] => [Math.max(0, Math.floor(LIB.scrollTop / LIB.H)), Math.ceil(LIB.viewH / LIB.H) + 1];
@@ -44,7 +46,7 @@ export function libFetch() {
   busy = true;
   again = false;
   fetchedAt = performance.now();
-  const scope = LIB.plan ? '&plan=1' : LIB.list != null ? '&list=' + LIB.list : '';
+  const scope = LIB.plan ? '&plan=1' : LIB.list != null ? '&list=' + LIB.list : LIB.src != null ? '&src=' + encodeURIComponent(LIB.src) : '';
   fetch(`/api/library?q=${LIB.plan ? '' : encodeURIComponent(LIB.q)}&sort=${LIB.sort}&desc=${+LIB.desc}&from=${from}&n=${n + 80}${scope}${LIB.journey ? '&walk=0' : ''}`)
     .then((r) => r.json() as Promise<LibWindow>)
     .then((j) => {
@@ -160,10 +162,45 @@ export function toggleFolder(kind: string) {
   store('djinn.shut', JSON.stringify(TREE.shut));
 }
 export function showList(id: number | null) {
-  if (LIB.list === id && !LIB.plan) return;
+  if (LIB.list === id && LIB.src == null && !LIB.plan) return;
   LIB.plan = null;
   LIB.list = id;
+  LIB.src = null;
   libQuery();
+}
+/** Only the folder's tracks (''), or a server's. */
+export function showSource(src: string) {
+  if (LIB.src === src && !LIB.plan) return;
+  LIB.plan = null;
+  LIB.list = null;
+  LIB.src = src;
+  libQuery();
+}
+
+// ═══ sources ═══════════════════════════════════════
+export const SRC = $state<SourcesJson>({ folder: null, servers: [] });
+let srcTotal = -1, srcAt = 0;
+export async function sourcesFetch() {
+  srcAt = performance.now();
+  const r = await fetch('/api/sources').catch(() => null);
+  if (!r?.ok) return;
+  const j = (await r.json()) as SourcesJson;
+  SRC.folder = j.folder;
+  SRC.servers = j.servers;
+  if (LIB.src && !j.servers.some((x) => x.name === LIB.src)) showList(null);
+}
+/** Follows the server at `address`: null, or why not. */
+export async function addServer(address: string, password: string) {
+  const r = await fetch('/api/sources', { method: 'POST', body: JSON.stringify({ address, password }) }).catch(() => null);
+  if (!r) return 'no answer';
+  if (!r.ok) return await r.text();
+  sourcesFetch();
+  return null;
+}
+export async function showServer(name: string, shown: boolean) {
+  const r = await fetch('/api/sources/show', { method: 'POST', body: JSON.stringify({ name, shown }) }).catch(() => null);
+  if (r && !r.ok) toast(await r.text());
+  sourcesFetch();
 }
 /** × on a list: once to ask, again within 3 s to delete. */
 export function deleteTap(id: number) {
@@ -189,6 +226,11 @@ onState((s) => {
   if (L.lists !== treeGen) {
     treeGen = L.lists;
     treeFetch();
+  }
+  // The counts as tracks come, and whether the servers answer.
+  if (L.total !== srcTotal || performance.now() - srcAt > 10000) {
+    srcTotal = L.total;
+    sourcesFetch();
   }
   if (!LIB.win || (L.gen !== gen && performance.now() - fetchedAt > 500)) {
     gen = L.gen;

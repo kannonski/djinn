@@ -1,11 +1,12 @@
 <script lang="ts">
   import { S } from '../lib/live.svelte';
-  import { LIB, TREE, deleteTap, listChange, listName, showList, toggleFolder } from '../lib/library.svelte';
+  import { LIB, SRC, TREE, deleteTap, listChange, listName, showList, showServer, showSource, toggleFolder } from '../lib/library.svelte';
   import { toast } from '../lib/ui.svelte';
   import { pop } from '../lib/motion';
   import { JY, jyShow } from '../lib/journey.svelte';
-  import type { List, ListKind } from '../lib/protocol';
+  import type { List, ListKind, Server } from '../lib/protocol';
   import Icon from './Icon.svelte';
+  import ServerForm from './ServerForm.svelte';
 
   const of = (k: ListKind) => TREE.lists.filter((x) => x.kind === k);
   const folders = $derived([
@@ -16,6 +17,9 @@
   let draft = $state('');
   // Right-click on a gig or crate.
   let menu = $state<{ x: List; left: number; top: number } | null>(null);
+  // Right-click on a server.
+  let srvMenu = $state<{ x: Server; left: number; top: number } | null>(null);
+  let adding = $state(false);
   async function toSerato(x: List) {
     menu = null;
     const r = await listChange({ op: 'serato', list: x.id });
@@ -41,6 +45,12 @@
     if (JY.on) jyShow(false);
     showList(id);
   };
+  const chooseSrc = (src: string) => {
+    if (JY.on) jyShow(false);
+    showSource(src);
+  };
+  const srvTitle = (x: Server) =>
+    `${x.url.replace(/^https:\/\//, '')} · ${x.state === 'refused' ? 'wrong password' : x.state === 'online' && x.read < x.end ? `reading ${Math.floor((100 * x.read) / x.end)}%` : x.state}${x.shown ? '' : ' · hidden'}`;
 </script>
 
 {#snippet input(kind: string, value: string)}
@@ -109,10 +119,23 @@
 {/snippet}
 
 <svelte:window
-  onpointerdown={(e) => menu && !(e.target as Element).closest('.cmenu') && (menu = null)}
-  onkeydown={(e) => e.key === 'Escape' && (menu = null)}
-  onblur={() => (menu = null)}
+  onpointerdown={(e) => (menu || srvMenu) && !(e.target as Element).closest('.cmenu') && ((menu = null), (srvMenu = null))}
+  onkeydown={(e) => e.key === 'Escape' && ((menu = null), (srvMenu = null))}
+  onblur={() => ((menu = null), (srvMenu = null))}
 />
+
+{#if srvMenu}
+  {@const x = srvMenu.x}
+  <div class="cmenu" role="menu" style:left="{srvMenu.left}px" style:top="{srvMenu.top}px" transition:pop>
+    <button
+      role="menuitem"
+      onclick={() => {
+        showServer(x.name, !x.shown);
+        srvMenu = null;
+      }}><Icon name={x.shown ? 'eye-off' : 'eye'} />{x.shown ? 'Hide' : 'Show'}</button
+    >
+  </div>
+{/if}
 
 {#if menu}
   {@const x = menu.x}
@@ -131,8 +154,35 @@
 <aside class="tree">
   {@render folder(folders[0])}
   <div class="ti" class:on={JY.on} role="button" tabindex="0" onclick={() => jyShow(true)} onkeydown={(e) => e.key === 'Enter' && jyShow(true)}><Icon name="route" /><span class="nm">Journey</span></div>
-  <div class="ti" class:on={LIB.list == null && !JY.on} data-l="" role="button" tabindex="0" onclick={() => choose(null)} onkeydown={(e) => e.key === 'Enter' && choose(null)}>
+  <div class="ti" class:on={LIB.list == null && LIB.src == null && !JY.on} data-l="" role="button" tabindex="0" onclick={() => choose(null)} onkeydown={(e) => e.key === 'Enter' && choose(null)}>
     <Icon name="library" /><span class="nm">Library</span><span class="n">{S()?.library?.total ?? ''}</span>
+    {#if TREE.keeps}<button class="x" title="Add a server" onclick={(e) => (e.stopPropagation(), (adding = !adding))}><Icon name="plus" /></button>{/if}
   </div>
+  {#if SRC.servers.length && SRC.folder}
+    {@const f = SRC.folder}
+    <div class="ti src" class:on={LIB.src === '' && !JY.on} role="button" tabindex="0" onclick={() => chooseSrc('')} onkeydown={(e) => e.key === 'Enter' && chooseSrc('')}>
+      <Icon name={f.drive ? 'hard-drive' : 'folder'} /><span class="nm">{f.name}</span><span class="n">{f.tracks}</span>
+    </div>
+  {/if}
+  {#each SRC.servers as x (x.name)}
+    <div
+      class="ti src"
+      class:on={LIB.src === x.name && !JY.on}
+      class:dim={!x.shown || x.state === 'offline' || x.state === 'refused'}
+      title={srvTitle(x)}
+      role="button"
+      tabindex="0"
+      onclick={() => chooseSrc(x.name)}
+      onkeydown={(e) => e.key === 'Enter' && chooseSrc(x.name)}
+      oncontextmenu={(e) => {
+        e.preventDefault();
+        srvMenu = { x, left: Math.min(e.clientX, innerWidth - 220), top: Math.min(e.clientY, innerHeight - 60) };
+      }}
+    >
+      <Icon name={x.state === 'offline' || x.state === 'refused' ? 'cloud-off' : 'cloud'} /><span class="nm">{x.name}</span>
+      {#if x.shown}<span class="n">{x.tracks}</span>{:else}<Icon name="eye-off" />{/if}
+    </div>
+  {/each}
+  {#if adding}<div class="ti src new"><ServerForm onDone={() => (adding = false)} /></div>{/if}
   {#each folders.slice(1) as f (f.kind)}{@render folder(f)}{/each}
 </aside>
