@@ -116,7 +116,7 @@
 
 {#snippet title()}
   <span class="deck-tag">{d.toUpperCase()}</span>
-  <div class="tname" class:empty={!k?.loaded && !upload && !fetching} class:coming={coming != null} class:fail={!!k?.fetch?.failed} style:--p={coming}>{upload ?? fetching ?? (k?.loaded ? k.name : 'load a track')}</div>
+  <div class="tname" class:empty={!k?.loaded && !upload && !fetching} class:coming={coming != null} class:fail={!!k?.fetch?.failed} style:--p={coming}>{#if k?.loaded && k.reach && !upload && !fetching}<span class="cl" class:ok={k.reach === 3} title={k.reach === 3 ? 'Downloaded' : 'On a server'}><Icon name={k.reach === 3 ? 'cloud-check' : 'cloud'} /></span>{/if}{upload ?? fetching ?? (k?.loaded ? k.name : 'load a track')}</div>
   {#if libId != null && !upload}<button class="ibtn" aria-label="About this track" onclick={() => openInfo(libId)}>i</button>{/if}
 {/snippet}
 {#snippet numbers()}

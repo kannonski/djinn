@@ -5,6 +5,7 @@
 //!
 //!   L <tab> id <tab> gig|crate|history <tab> first <tab> last <tab> name
 //!   S <tab> id           its tracks' stems are kept (Library.wantStems)
+//!   D <tab> id           its servers' tracks are downloaded (Library.wantDownloads)
 //!   <tab> path            one line per track, in order
 //!
 //! first and last: when a history's first and last tracks played (Unix seconds).
@@ -39,6 +40,8 @@ pub const Lists = struct {
         last: i64 = 0,
         /// Its tracks' stems kept, as they come.
         stems: bool = false,
+        /// Its servers' tracks downloaded into the home, as they can be.
+        download: bool = false,
     };
 
     /// A night's history ends after this long without a track played.
@@ -58,6 +61,7 @@ pub const Lists = struct {
         defer gpa.free(data);
         try ls.parse(data);
         ls.wantStems();
+        ls.wantDownloads();
         if (!lib.keeps()) {
             gpa.free(p);
             ls.path = null;
@@ -96,9 +100,13 @@ pub const Lists = struct {
                 try ls.items.items[ls.items.items.len - 1].tracks.append(gpa, id);
                 continue;
             }
-            if (line[0] == 'S' and line[1] == '\t') {
+            if ((line[0] == 'S' or line[0] == 'D') and line[1] == '\t') {
                 const id = std.fmt.parseInt(u32, line[2..], 10) catch continue;
-                if (ls.find(id)) |x| x.stems = true;
+                if (ls.find(id)) |x| if (line[0] == 'S') {
+                    x.stems = true;
+                } else {
+                    x.download = true;
+                };
                 continue;
             }
             if (line[0] != 'L' or line[1] != '\t') continue;
@@ -121,6 +129,7 @@ pub const Lists = struct {
         for (ls.items.items) |x| {
             try w.print("L\t{d}\t{t}\t{d}\t{d}\t{s}\n", .{ x.id, x.kind, x.first, x.last, x.name });
             if (x.stems) try w.print("S\t{d}\n", .{x.id});
+            if (x.download) try w.print("D\t{d}\n", .{x.id});
             for (x.tracks.items) |id| try w.print("\t{s}\n", .{ls.lib.keptPath(id)});
         }
         var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -134,7 +143,16 @@ pub const Lists = struct {
     fn changed(ls: *Lists) !void {
         _ = ls.gen.fetchAdd(1, .release);
         ls.wantStems();
+        ls.wantDownloads();
         try ls.save();
+    }
+
+    /// The tracks of the lists to download, to the library.
+    fn wantDownloads(ls: *Lists) void {
+        var ids: std.ArrayList(u32) = .empty;
+        defer ids.deinit(ls.gpa);
+        for (ls.items.items) |x| if (x.download) ids.appendSlice(ls.gpa, x.tracks.items) catch return;
+        ls.lib.wantDownloads(ids.items);
     }
 
     /// The tracks of the lists whose stems are kept, to the library.
@@ -171,9 +189,11 @@ pub const Lists = struct {
 
     // ── what pages do ───────────────────────────────────
 
-    /// {"gen", "lists": [{"id", "kind", "name", "n", "first", "stems"}, …]},
-    /// oldest first; "stems": how many of its tracks' stems are kept, if
-    /// they are to be.
+    /// {"gen", "lists": [{"id", "kind", "name", "n", "first", "stems",
+    /// "streams", "down"}, …]}, oldest first; "stems": how many of its
+    /// tracks' stems are kept, if they are to be; "streams": how many are
+    /// servers'; "down": how many play without a server (a folder's, or
+    /// downloaded), if they are to be downloaded.
     pub fn json(ls: *Lists, w: *Io.Writer) !void {
         ls.lock.lockUncancelable(ls.io);
         defer ls.lock.unlock(ls.io);
@@ -191,7 +211,17 @@ pub const Lists = struct {
                 kept = 0;
                 for (x.tracks.items) |t| kept.? += @intFromBool(ls.lib.stemsKept(t));
             }
-            try js.write(.{ .id = x.id, .kind = @tagName(x.kind), .name = x.name, .n = x.tracks.items.len, .first = x.first, .stems = kept });
+            var streams: usize = 0;
+            var here: usize = 0;
+            for (x.tracks.items) |t| switch (ls.lib.reach(t)) {
+                .local => here += 1,
+                .downloaded => {
+                    streams += 1;
+                    here += 1;
+                },
+                .stream, .off => streams += 1,
+            };
+            try js.write(.{ .id = x.id, .kind = @tagName(x.kind), .name = x.name, .n = x.tracks.items.len, .first = x.first, .stems = kept, .streams = streams, .down = if (x.download) @as(?usize, here) else null });
         }
         try js.endArray();
         try js.endObject();
@@ -244,6 +274,16 @@ pub const Lists = struct {
         const x = try ls.mine(id);
         if (x.stems == on) return;
         x.stems = on;
+        try ls.changed();
+    }
+
+    /// Whether the list's servers' tracks are downloaded into the home.
+    pub fn setDownload(ls: *Lists, id: u32, on: bool) !void {
+        ls.lock.lockUncancelable(ls.io);
+        defer ls.lock.unlock(ls.io);
+        const x = try ls.mine(id);
+        if (x.download == on) return;
+        x.download = on;
         try ls.changed();
     }
 
@@ -355,7 +395,7 @@ pub const Lists = struct {
 
 const testing = std.testing;
 
-test "gigs and crates keep their tracks (and whether their stems are kept) across restarts; the history makes nights" {
+test "gigs and crates keep their tracks (and whether their stems are kept and their servers' tracks downloaded) across restarts; the history makes nights" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     for ([_][]const u8{ "music/a.mp3", "music/b.mp3", "music/c.mp3" }) |f| {
@@ -383,6 +423,7 @@ test "gigs and crates keep their tracks (and whether their stems are kept) acros
         try testing.expect(try ls.add(gig, 0));
         try testing.expect(!try ls.add(gig, 0));
         try ls.setStems(gig, true);
+        try ls.setDownload(gig, true);
         try testing.expect(try ls.add(crate, 1));
         try ls.rename(crate, "Bombs");
         try testing.expectError(error.EmptyName, ls.rename(crate, " "));
@@ -404,6 +445,7 @@ test "gigs and crates keep their tracks (and whether their stems are kept) acros
     try testing.expectEqualStrings("Rex 19/12", ls.items.items[0].name);
     try testing.expect(ls.items.items[0].stems);
     try testing.expectEqualSlices(u32, &.{ 2, 0 }, lib.stems_want.items);
+    try testing.expectEqualSlices(u32, &.{ 2, 0 }, lib.down_want.items);
     var got: std.ArrayList(u32) = .empty;
     defer got.deinit(testing.allocator);
     _ = (try ls.members(gig, testing.allocator, &got)).?;
@@ -418,8 +460,12 @@ test "gigs and crates keep their tracks (and whether their stems are kept) acros
     var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try ls.json(&out.writer);
-    try testing.expect(std.mem.indexOf(u8, out.written(), "{\"id\":1,\"kind\":\"gig\",\"name\":\"Rex 19/12\",\"n\":1,\"first\":0,\"stems\":0}") != null);
-    try testing.expect(std.mem.indexOf(u8, out.written(), "\"kind\":\"history\",\"name\":\"\",\"n\":2,\"first\":864000,\"stems\":null}") != null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "{\"id\":1,\"kind\":\"gig\",\"name\":\"Rex 19/12\",\"n\":1,\"first\":0,\"stems\":0,\"streams\":0,\"down\":1}") != null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\"kind\":\"history\",\"name\":\"\",\"n\":2,\"first\":864000,\"stems\":null,\"streams\":0,\"down\":null}") != null);
     try ls.setStems(gig, false);
     try testing.expectEqual(@as(usize, 0), lib.stems_want.items.len);
+    const gen = lib.want_gen.load(.monotonic);
+    try ls.setDownload(gig, false);
+    try testing.expectEqual(@as(usize, 0), lib.down_want.items.len);
+    try testing.expect(lib.want_gen.load(.monotonic) != gen);
 }

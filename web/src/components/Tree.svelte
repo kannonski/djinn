@@ -20,6 +20,8 @@
   // Right-click on a server.
   let srvMenu = $state<{ x: Server; left: number; top: number } | null>(null);
   let adding = $state(false);
+  // A server lets its tracks be downloaded.
+  const downloadable = (x: List) => x.down != null || (x.streams > 0 && SRC.servers.some((s) => s.download));
   async function toSerato(x: List) {
     menu = null;
     const r = await listChange({ op: 'serato', list: x.id });
@@ -86,7 +88,7 @@
     oncontextmenu={(e) => {
       if (x.kind === 'history' || !TREE.keeps) return;
       e.preventDefault();
-      menu = { x, left: Math.min(e.clientX, innerWidth - 220), top: Math.min(e.clientY, innerHeight - 100) };
+      menu = { x, left: Math.min(e.clientX, innerWidth - 220), top: Math.min(e.clientY, innerHeight - 140) };
     }}
   >
     {#if TREE.edit?.id === x.id}
@@ -96,6 +98,10 @@
       {#if x.stems != null}
         {@const all = x.stems >= x.n}
         <span class="tst" class:all title="Stems {x.stems} / {x.n}"><Icon name="stems" />{all ? '' : `${x.stems}/`}</span>
+      {/if}
+      {#if x.down != null}
+        {@const all = x.down >= x.n}
+        <span class="tst" class:all title="Without a server {x.down} / {x.n}"><Icon name="cloud-check" />{all ? '' : `${x.down}/`}</span>
       {/if}
       <span class="n">{x.n}</span>
       {#if TREE.keeps}<button class="x" title="Delete" onclick={(e) => (e.stopPropagation(), deleteTap(x.id))}><Icon name="x" /></button>{/if}
@@ -147,6 +153,15 @@
         menu = null;
       }}><Icon name="stems" />{x.stems == null ? 'Separate stems' : 'Stop separating stems'}</button
     >
+    {#if downloadable(x)}
+      <button
+        role="menuitem"
+        onclick={() => {
+          listChange({ op: 'download', list: x.id, on: x.down == null });
+          menu = null;
+        }}><Icon name={x.down == null ? 'cloud-check' : 'cloud-off'} />{x.down == null ? 'Download' : 'Remove download'}</button
+      >
+    {/if}
     <button role="menuitem" onclick={() => toSerato(x)}><Icon name="share" />Send to Serato</button>
   </div>
 {/if}

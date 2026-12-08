@@ -39,7 +39,7 @@
 //!   POST /api/sources   {"address", "password"}: that server followed, {"name"}
 //!   POST /api/sources/show {"name", "shown"}: its tracks shown or not
 //!   GET  /api/lists     gigs, crates and histories (Lists.json)
-//!   POST /api/lists     {"op": new|rename|delete|add|remove|stems|serato, "list", "kind", "name", "track"}
+//!   POST /api/lists     {"op": new|rename|delete|add|remove|stems|download|serato, "list", "kind", "name", "track", "on"}
 //!   GET  /api/words?t=  the crate those words make (words.zig, Library.plan);
 //!                       `GET /api/library?plan=1` lists it
 //!   POST /api/words/keep {"name"}  that crate kept: {"id"}
@@ -133,8 +133,10 @@ pub const Server = struct {
     deck_locks: [2]Io.Mutex = @splat(.init),
     lists: ?*Lists = null,
     sources: ?*Sources = null,
-    /// Servers' tracks played here, kept a while where their server allows.
+    /// Servers' tracks played here, kept a while where their server allows;
+    /// and those downloaded into the home.
     audio_cache: ?*AudioCache = null,
+    downloads: ?*AudioCache = null,
     /// A server's track on its way to each deck, under `fetch_lock`.
     fetches: [2]Fetching = @splat(.{}),
     fetch_lock: Io.Mutex = .init,
@@ -701,15 +703,15 @@ pub const Server = struct {
         s.wholeIn(d, gen);
     }
 
-    /// A server's track onto deck `d`: from the cache, else whole from its
-    /// server, the deck showing how far it is; kept in the cache after if
-    /// the server allows, else only in memory.
+    /// A server's track onto deck `d`: downloaded, or from the cache, else
+    /// whole from its server, the deck showing how far it is; kept in the
+    /// cache after if the server allows, else only in memory.
     fn loadStream(s: *Server, d: u1, gen: u64, path: []const u8) void {
         const name = std.fs.path.basename(path);
         const lib = s.library orelse return;
         const i = lib.find(path) orelse return s.fetchFailed(d, gen, name, "not in the library");
         const hash = lib.hashOf(i);
-        if (s.audio_cache) |c| if (c.file(s.gpa, hash)) |p| {
+        for ([_]?*AudioCache{ s.downloads, s.audio_cache }) |kept| if (kept) |c| if (c.file(s.gpa, hash)) |p| {
             defer s.gpa.free(p);
             return s.loadFrom(d, gen, .{ .lib = path, .file = p });
         };
@@ -1158,6 +1160,8 @@ pub const Server = struct {
         /// The grid beat a jump waits for the next bar to go on from.
         jump_to: ?f32,
         fetch: ?FetchMsg,
+        /// Where its track plays from (Library.Reach).
+        reach: u8,
     };
 
     /// A server's track coming: its bytes so far of how many, or why it
@@ -1204,6 +1208,12 @@ pub const Server = struct {
         const device = s.out.deviceName(&device_buf);
         var key_bufs: [2][32]u8 = undefined;
         var taken_bufs: [2][djinn.plan.controls][]const u8 = undefined;
+        // Outside the engine's lock: the library's is taken with it only after.
+        var reaches: [2]Library.Reach = @splat(.local);
+        if (s.library) |lib| for (&reaches, &s.lib_ids) |*r, *id| {
+            const i = id.load(.monotonic);
+            if (i != lib_none and i < lib.len()) r.* = lib.reach(i);
+        };
         e.lock.lockUncancelable(s.io);
         defer e.lock.unlock(s.io);
         var decks: [2]DeckMsg = undefined;
@@ -1251,6 +1261,7 @@ pub const Server = struct {
                     defer s.fetch_lock.unlock(s.io);
                     break :blk s.fetchMsg(d);
                 },
+                .reach = if (t != null) @intFromEnum(reaches[d]) else 0,
             };
             for (&m.hotcues_secs, 0..) |*h, j| h.* = markSecs(t, if (t) |x| &x.marks.hot[j] else null);
             for (&m.bar_one, 0..) |*h, j| h.* = if (t) |x| x.barOneBeat(j) else null;
@@ -1297,7 +1308,7 @@ pub const Server = struct {
                 .gen = l.gen.load(.monotonic),
                 .bpm = l.bpmRange(),
                 .decks = .{ opt(s.lib_ids[0].load(.monotonic)), opt(s.lib_ids[1].load(.monotonic)) },
-                .lists = if (s.lists) |ls| ls.gen.load(.monotonic) + l.stems_gen.load(.monotonic) else 0,
+                .lists = if (s.lists) |ls| ls.gen.load(.monotonic) + l.stems_gen.load(.monotonic) + l.down_gen.load(.monotonic) else 0,
             }) else null,
         });
     }
@@ -1502,7 +1513,7 @@ pub const Server = struct {
         var fba_buf: [4096]u8 = undefined;
         var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
         const c = std.json.parseFromSliceLeaky(struct {
-            op: enum { new, rename, delete, add, remove, stems, serato },
+            op: enum { new, rename, delete, add, remove, stems, download, serato },
             list: ?u32 = null,
             kind: ?@import("lists.zig").Kind = null,
             name: ?[]const u8 = null,
@@ -1523,6 +1534,7 @@ pub const Server = struct {
                 return text(req, .conflict, "already there"),
             .remove => lists.drop(list, c.track orelse return text(req, .bad_request, missing)) catch |err| return listError(req, err),
             .stems => lists.setStems(list, c.on) catch |err| return listError(req, err),
+            .download => lists.setDownload(list, c.on) catch |err| return listError(req, err),
             .serato => return s.toSerato(req, lists, list),
         }
         try text(req, .ok, "ok");

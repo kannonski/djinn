@@ -500,6 +500,9 @@ button.play.on svg { fill: var(--on-acc); stroke: var(--on-acc); }
 .lib tbody tr { -webkit-touch-callout: none; }
 .lib tr.pin { cursor: pointer; }
 .lib tbody tr.off td { opacity: .4; }
+.lib .cl, .tname .cl { display: inline-flex; vertical-align: -1px; margin-right: .35rem; color: var(--dim); }
+.lib .cl.ok, .tname .cl.ok { color: var(--cue); }
+.lib .cl svg, .tname .cl svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .lib tr.pin td { height: var(--rh, 33px); box-sizing: border-box; background: color-mix(in srgb, var(--cue) 7%, var(--panel)); border-top-color: transparent; }
 .lib tr.pin:hover td { background: color-mix(in srgb, var(--cue) 12%, var(--panel)); }
 .lib tr.pin .n { color: var(--cue); font-weight: 800; font-size: .66rem; letter-spacing: .08em; white-space: nowrap; }

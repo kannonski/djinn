@@ -1,6 +1,7 @@
-//! Servers' tracks played on this computer, kept a while where their server
-//! allows it (docs/domain.md, Library: the cache): by their audio's hash
-//! (tags.audioHash), the least recently played going first past `max_bytes`.
+//! Servers' tracks kept by their audio's hash (tags.audioHash), where their
+//! server allows it (docs/domain.md, Library): those played, on this
+//! computer a while (the cache), the least recently played going first past
+//! `max_bytes`; those downloaded, in the home for good.
 
 const std = @import("std");
 const Io = std.Io;
@@ -14,16 +15,18 @@ pub const Cache = struct {
     io: Io,
     path: []const u8,
     dir: Io.Dir,
+    /// Bytes kept at most; null: all.
+    max: ?u64,
     lock: Io.Mutex = .init,
     /// The extension of the file kept for each hash.
     exts: std.AutoHashMapUnmanaged(u64, Ext) = .empty,
 
     const Ext = struct { b: [7]u8 = undefined, n: u8 = 0 };
 
-    pub fn open(gpa: Allocator, io: Io, path: []const u8) !*Cache {
+    pub fn open(gpa: Allocator, io: Io, path: []const u8, max: ?u64) !*Cache {
         const dir = try Io.Dir.cwd().createDirPathOpen(io, path, .{ .open_options = .{ .iterate = true } });
         const c = try gpa.create(Cache);
-        c.* = .{ .gpa = gpa, .io = io, .path = path, .dir = dir };
+        c.* = .{ .gpa = gpa, .io = io, .path = path, .dir = dir, .max = max };
         var it = dir.iterate();
         while (it.next(io) catch null) |e| {
             if (e.kind != .file) continue;
@@ -70,7 +73,7 @@ pub const Cache = struct {
     }
 
     /// Keeps `bytes`, the audio of hash `id` from a file named `like`, then
-    /// lets the least recently played go past `max_bytes`.
+    /// lets the least recently played go past `max`.
     pub fn keep(c: *Cache, id: u64, like: []const u8, bytes: []const u8) void {
         if (id == 0) return;
         const ext = extOf(like);
@@ -85,7 +88,29 @@ pub const Cache = struct {
             defer c.lock.unlock(c.io);
             c.exts.put(c.gpa, id, ext) catch {};
         }
-        c.trim(max_bytes);
+        if (c.max) |m| c.trim(m);
+    }
+
+    /// The audio of hash `id` gone.
+    pub fn remove(c: *Cache, id: u64) void {
+        const ext = blk: {
+            c.lock.lockUncancelable(c.io);
+            defer c.lock.unlock(c.io);
+            break :blk c.exts.fetchRemove(id) orelse return;
+        };
+        var buf: [32]u8 = undefined;
+        c.dir.deleteFile(c.io, nameOf(&buf, id, ext.value)) catch |err| log.warn("{x:0>16}: {t}", .{ id, err });
+    }
+
+    /// The hashes kept, the caller's to free.
+    pub fn ids(c: *Cache, gpa: Allocator) ![]u64 {
+        c.lock.lockUncancelable(c.io);
+        defer c.lock.unlock(c.io);
+        const out = try gpa.alloc(u64, c.exts.count());
+        var it = c.exts.keyIterator();
+        var i: usize = 0;
+        while (it.next()) |k| : (i += 1) out[i] = k.*;
+        return out;
     }
 
     fn forget(c: *Cache, id: u64) void {
@@ -159,7 +184,7 @@ test "kept by hash, the least recently played gone first" {
     const path = try std.fs.path.join(gpa, &.{ base, "audio" });
     defer gpa.free(path);
     {
-        const c = try Cache.open(gpa, io, path);
+        const c = try Cache.open(gpa, io, path, max_bytes);
         defer c.deinit();
         try std.testing.expect(!c.has(1));
         c.keep(1, "a/One.FLAC", "xxxxxxxxxx");
@@ -173,8 +198,13 @@ test "kept by hash, the least recently played gone first" {
         c.trim(25);
         try std.testing.expect(c.has(1) and !c.has(2) and c.has(3));
     }
-    const c = try Cache.open(gpa, io, path);
+    const c = try Cache.open(gpa, io, path, null);
     defer c.deinit();
     try std.testing.expect(c.has(1) and !c.has(2) and c.has(3));
     try std.testing.expectEqual(null, c.file(gpa, 2));
+    c.remove(3);
+    try std.testing.expect(!c.has(3));
+    const left = try c.ids(gpa);
+    defer gpa.free(left);
+    try std.testing.expectEqualSlices(u64, &.{1}, left);
 }

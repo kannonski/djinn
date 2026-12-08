@@ -71,6 +71,8 @@ export interface DeckState {
   jump_to: number | null;
   /** A server's track on its way: bytes so far of how many, or why it did not come. */
   fetch: { name: string; got: number; total: number; failed: string } | null;
+  /** Where its track plays from (`Reach`). */
+  reach: Reach;
 }
 
 export type PlanKind = 'cut' | 'blend' | 'echo' | 'stems' | 'custom';
@@ -235,8 +237,8 @@ export interface PeekJson {
 
 /** id, number, name, bpm, camelot, key, styles, mood, tone, where it plays from (`Reach`) */
 export type LibRow = [number, number | null, string, number | null, string, string, string, string, string, Reach];
-/** 0 its folder, 1 its server (☁), 2 nowhere now: its server is offline and it is not in the cache. */
-export type Reach = 0 | 1 | 2;
+/** 0 its folder, 1 its server (☁), 2 nowhere now: its server is offline and it is not in the cache, 3 downloaded into the home (☁✓). */
+export type Reach = 0 | 1 | 2 | 3;
 /** A crate from words (GET /api/words): what was read, and its picks' energies. */
 export interface WordsPart {
   styles: string[];
@@ -283,6 +285,10 @@ export interface List {
   first: number;
   /** How many of its tracks' stems are kept, when they are to be. */
   stems: number | null;
+  /** How many are servers' tracks. */
+  streams: number;
+  /** How many play without a server (a folder's, or downloaded), when they are to be downloaded. */
+  down: number | null;
 }
 export interface ListsJson {
   gen: number;

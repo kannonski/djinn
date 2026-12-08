@@ -81,6 +81,15 @@ pub const Library = struct {
     /// tracks play only from there.
     down_sources: std.ArrayList([]u8) = .empty,
     cached: ?Cached = null,
+    /// Whether the home keeps the audio of a hash, downloaded (follow.zig).
+    downloads: ?Cached = null,
+    /// Servers' tracks the DJ wants downloaded (a gig's, a crate's), under
+    /// `down_lock`; `want_gen` bumped as they change, `down_gen` as
+    /// downloads land or go.
+    down_want: std.ArrayList(u32) = .empty,
+    down_lock: Io.Mutex = .init,
+    want_gen: std.atomic.Value(u64) = .init(1),
+    down_gen: std.atomic.Value(u64) = .init(0),
 
     journal: ?Io.File = null,
     journal_len: u64 = 0,
@@ -294,9 +303,9 @@ pub const Library = struct {
 
     pub const Busy = struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool };
     pub const Cached = struct { ctx: *anyopaque, f: *const fn (*anyopaque, u64) bool };
-    /// Where a track plays from: its folder, its server, or nowhere now (its
-    /// server down and it is not in the cache).
-    pub const Reach = enum(u8) { local, stream, off };
+    /// Where a track plays from: its folder, its server, nowhere now (its
+    /// server down and it is not in the cache), or the home (downloaded).
+    pub const Reach = enum(u8) { local, stream, off, downloaded };
     pub const Sort = enum { i, name, bpm, key, style };
     /// Tracks a view keeps to, in their order, which "#" sorts by; `key`
     /// (not 0) changes whenever they do.
@@ -585,6 +594,7 @@ pub const Library = struct {
         l.shown_sources.deinit(gpa);
         for (l.down_sources.items) |x| gpa.free(x);
         l.down_sources.deinit(gpa);
+        l.down_want.deinit(gpa);
         l.paths.deinit(gpa);
         l.ids.deinit(gpa);
         l.moved.deinit(gpa);
@@ -1365,14 +1375,40 @@ pub const Library = struct {
     fn reachOf(l: *const Library, id: u32) Reach {
         const p = l.paths.items[id];
         if (!isStream(p)) return .local;
+        const f = @atomicLoad(u16, &l.tracks.items(.flags)[id], .acquire);
+        const h = if (f & Flag.hashed != 0) l.tracks.items(.hash)[id] else 0;
+        if (h != 0) if (l.downloads) |d| if (d.f(d.ctx, h)) return .downloaded;
         const n = sourceOf(p);
         for (l.down_sources.items) |x| {
             if (!std.mem.eql(u8, x, n)) continue;
             const c = l.cached orelse return .off;
-            const f = @atomicLoad(u16, &l.tracks.items(.flags)[id], .acquire);
-            return if (f & Flag.hashed != 0 and c.f(c.ctx, l.tracks.items(.hash)[id])) .stream else .off;
+            return if (h != 0 and c.f(c.ctx, h)) .stream else .off;
         }
         return .stream;
+    }
+
+    /// The tracks of the lists to download (Lists), to follow.zig.
+    pub fn wantDownloads(l: *Library, ids: []const u32) void {
+        l.down_lock.lockUncancelable(l.io);
+        defer l.down_lock.unlock(l.io);
+        if (std.mem.eql(u32, l.down_want.items, ids)) return;
+        l.down_want.clearRetainingCapacity();
+        l.down_want.appendSlice(l.gpa, ids) catch log.warn("downloads wanted: out of memory", .{});
+        _ = l.want_gen.fetchAdd(1, .release);
+    }
+
+    /// The tracks wanted downloaded, the caller's to free.
+    pub fn downloadsWanted(l: *Library, gpa: std.mem.Allocator) ![]u32 {
+        l.down_lock.lockUncancelable(l.io);
+        defer l.down_lock.unlock(l.io);
+        return gpa.dupe(u32, l.down_want.items);
+    }
+
+    /// Whether `hash` is the audio of a server's track here.
+    pub fn isStreamHash(l: *Library, hash: u64) bool {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        return l.stream_hashes.contains(hash);
     }
 
     fn sourceShown(l: *const Library, p: []const u8) bool {
@@ -5307,6 +5343,16 @@ test "a server's tracks join the home: told by our ids, shown unless a folder ha
         try testing.expectEqual(Library.Reach.stream, l.reach(2));
         kept = 0;
         try testing.expectEqual(Library.Reach.off, l.reach(2));
+        // Downloaded: it plays, its server down or not.
+        var home: u64 = 0xbb;
+        l.downloads = .{ .ctx = &home, .f = struct {
+            fn f(ctx: *anyopaque, h: u64) bool {
+                return h == @as(*u64, @ptrCast(@alignCast(ctx))).*;
+            }
+        }.f };
+        try testing.expectEqual(Library.Reach.downloaded, l.reach(2));
+        try testing.expect(l.isStreamHash(0xbb) and !l.isStreamHash(0xcc));
+        l.downloads = null;
         l.setSourceDown("srv", false);
         try testing.expectEqual(Library.Reach.stream, l.reach(2));
         // Hidden: only the folder's.

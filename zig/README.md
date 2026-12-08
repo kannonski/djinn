@@ -475,6 +475,13 @@ Made for hundreds of thousands of tracks (`zig/library.zig`):
   least recently played going past 20 GB; else it decodes from memory, and
   a later load fetches it again. A server that does not answer greys out
   its tracks but those in the cache, and the page cannot load them.
+- "Download" on a gig or crate (lists.tsv `D`, Library.wantDownloads)
+  keeps its servers' tracks in the home's `.djinn/downloads`, by their
+  audio's hash, one at a time: from the cache if it has them, else from
+  servers that answer and allow it (`Sources.download`). They then play
+  without the server (☁✓, `Reach.downloaded`) and travel with the home.
+  "Remove download", a list deleted or a track taken out lets go of those
+  no other list wants; a file whose hash no server track has stays.
 - The first start of a library takes what `~/.cache/djinn` (where djinn
   kept every library's before) knows of its tracks, with their embeddings,
   lists, marks and beats, and leaves it as it was. On the 314 tracks of

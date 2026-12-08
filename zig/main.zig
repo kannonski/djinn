@@ -10,7 +10,8 @@ const Watcher = @import("controllers.zig").Watcher;
 const Library = @import("library.zig").Library;
 const Lists = @import("lists.zig").Lists;
 const Sources = @import("follow.zig").Sources;
-const AudioCache = @import("audiocache.zig").Cache;
+const djinn_audiocache = @import("audiocache.zig");
+const AudioCache = djinn_audiocache.Cache;
 const places = @import("places.zig");
 const config = @import("config.zig");
 const Share = @import("share.zig").Share;
@@ -235,6 +236,11 @@ fn play(init: std.process.Init, bundled: bool) !bool {
 
     const sections: ?Server.SectionsConfig = if (kept) |k| if (stems_path) |p| .{ .path = try std.fs.path.join(arena, &.{ k, "sections" }), .stems_path = p, .kept_stems = kept_stems, .tool = try tool(init, bundled, "sections") } else null else null;
 
+    // Before the server and the sources, so freed after them.
+    var audio_cache: ?*AudioCache = null;
+    defer if (audio_cache) |c| c.deinit();
+    var downloads: ?*AudioCache = null;
+    defer if (downloads) |c| c.deinit();
     var server = try Server.init(gpa, io, &engine, out, marks_path, stems, beats, sections);
     defer server.deinit();
     server.places_file = places_file;
@@ -252,8 +258,6 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     defer if (lists) |ls| ls.deinit();
     var sources: ?*Sources = null;
     defer if (sources) |x| x.deinit();
-    var audio_cache: ?*AudioCache = null;
-    defer if (audio_cache) |c| c.deinit();
     var controller: Watcher = .{ .gpa = gpa, .io = io, .engine = &engine, .server = &server, .config_dir = config_dir, .interrupted = &interrupted };
     if (library_path) |p| if (kept) |cache| {
         library = Library.open(gpa, io, p, cache) catch |err| blk: {
@@ -293,7 +297,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
                 .marks = marks_path,
             });
             if (audio_path) |p_| {
-                audio_cache = AudioCache.open(gpa, io, p_) catch |err| blk: {
+                audio_cache = AudioCache.open(gpa, io, p_, djinn_audiocache.max_bytes) catch |err| blk: {
                     std.log.warn("{s}: {t}", .{ p_, err });
                     break :blk null;
                 };
@@ -307,6 +311,18 @@ fn play(init: std.process.Init, bundled: bool) !bool {
                 break :blk null;
             };
             server.sources = sources;
+            if (sources) |x| if (lists != null) {
+                const dp = try std.fs.path.join(arena, &.{ cache, "downloads" });
+                downloads = AudioCache.open(gpa, io, dp, null) catch |err| blk: {
+                    std.log.warn("{s}: {t}", .{ dp, err });
+                    break :blk null;
+                };
+                if (downloads) |c| {
+                    server.downloads = c;
+                    l.downloads = .{ .ctx = c, .f = cachedAudio };
+                    x.download(c, audio_cache);
+                }
+            };
         }
     };
     if (rane) {

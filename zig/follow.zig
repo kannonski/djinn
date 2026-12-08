@@ -6,11 +6,13 @@
 //!
 //! In the home's .djinn: sources.tsv (name, address, password, shown: one
 //! server a line) and sources/<name>.journal, the server's journal as read
-//! so far, whose length says where to read on from.
+//! so far, whose length says where to read on from; downloads/, the audio
+//! of the servers' tracks of the gigs and crates to download.
 
 const std = @import("std");
 const Library = @import("library.zig").Library;
 const pack = @import("pack.zig");
+const Cache = @import("audiocache.zig").Cache;
 const Io = std.Io;
 const http = std.http;
 const log = std.log.scoped(.follow);
@@ -19,6 +21,8 @@ const log = std.log.scoped(.follow);
 /// take before it is given up as lost (a laptop asleep, another Wi-Fi).
 const wait_s = 25;
 const lost_s = 90;
+/// Seconds before downloads that failed are tried again.
+const retry_s = 600;
 /// Seconds a track's audio may come without a byte before it is given up.
 const stall_s = 15;
 /// Milliseconds between two looks at a track's audio coming.
@@ -328,6 +332,10 @@ pub const Sources = struct {
     list: std.ArrayList(*Follower) = .empty,
     arena: std.heap.ArenaAllocator,
     tasks: Io.Group = .init,
+    /// The home's downloads and this computer's cache (audiocache.zig),
+    /// once `download` runs.
+    downloads: ?*Cache = null,
+    cache: ?*Cache = null,
 
     pub fn open(gpa: std.mem.Allocator, io: Io, lib: *Library, kept: []const u8) !*Sources {
         const s = try gpa.create(Sources);
@@ -432,6 +440,128 @@ pub const Sources = struct {
     fn find(s: *Sources, name: []const u8) ?*Follower {
         for (s.list.items) |f| if (std.mem.eql(u8, f.name, name)) return f;
         return null;
+    }
+
+    /// Downloads into `downloads` the servers' tracks of the gigs and crates
+    /// that want them (Library.wantDownloads), one at a time, from the cache
+    /// if it has them, else from servers that answer and allow it; and
+    /// lets go of those no list wants any more.
+    pub fn download(s: *Sources, downloads: *Cache, cache: ?*Cache) void {
+        if (!s.lib.keeps()) return;
+        s.downloads = downloads;
+        s.cache = cache;
+        s.tasks.concurrent(s.io, downloader, .{s}) catch |err| log.warn("no downloads: {t}", .{err});
+    }
+
+    fn downloader(s: *Sources) Io.Cancelable!void {
+        const gpa = s.gpa;
+        // Those that would not come, tried again when the lists change, or
+        // after a while.
+        var failed: std.AutoHashMapUnmanaged(u64, void) = .empty;
+        defer failed.deinit(gpa);
+        var forgiven = Io.Timestamp.now(s.io, .awake);
+        var pruned: u64 = 0;
+        while (true) {
+            const gen = s.lib.want_gen.load(.acquire);
+            if (gen != pruned or forgiven.untilNow(s.io, .awake).toNanoseconds() > retry_s * std.time.ns_per_s) {
+                failed.clearRetainingCapacity();
+                forgiven = Io.Timestamp.now(s.io, .awake);
+            }
+            const more = s.downloadOne(gen != pruned, &failed) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => blk: {
+                    log.warn("downloads: {t}", .{err});
+                    break :blk false;
+                },
+            };
+            pruned = gen;
+            if (more) continue;
+            // A server may come back meanwhile.
+            var waited: u32 = 0;
+            while (s.lib.want_gen.load(.acquire) == gen and waited < 30) : (waited += 1) try s.io.sleep(.fromSeconds(1), .awake);
+        }
+    }
+
+    /// One track downloaded (true), after the downloads no list wants are
+    /// let go if `prune`.
+    fn downloadOne(s: *Sources, prune: bool, failed: *std.AutoHashMapUnmanaged(u64, void)) !bool {
+        const gpa = s.gpa;
+        const io = s.io;
+        const d = s.downloads.?;
+        const want = try s.lib.downloadsWanted(gpa);
+        defer gpa.free(want);
+        var wanted: std.AutoHashMapUnmanaged(u64, void) = .empty;
+        defer wanted.deinit(gpa);
+        var next: ?struct { id: u32, hash: u64 } = null;
+        for (want) |id| {
+            const path = s.lib.path(id);
+            if (!Library.isStream(path)) continue;
+            const h = s.lib.hashOf(id);
+            if (h == 0) continue;
+            try wanted.put(gpa, h, {});
+            if (next != null or d.has(h) or failed.contains(h)) continue;
+            const cached = if (s.cache) |c| c.has(h) else false;
+            if (cached or s.allows(path)) next = .{ .id = id, .hash = h };
+        }
+        if (prune) {
+            const kept = try d.ids(gpa);
+            defer gpa.free(kept);
+            var gone: usize = 0;
+            // Only a server's track's: what this home does not know stays.
+            for (kept) |h| if (!wanted.contains(h) and s.lib.isStreamHash(h)) {
+                d.remove(h);
+                gone += 1;
+            };
+            if (gone > 0) {
+                log.info("{d} downloads no list wants: gone", .{gone});
+                s.downloaded();
+            }
+        }
+        const t = next orelse return false;
+        const path = try gpa.dupe(u8, s.lib.path(t.id));
+        defer gpa.free(path);
+        if (s.cache) |c| if (c.file(gpa, t.hash)) |p| {
+            defer gpa.free(p);
+            if (Io.Dir.cwd().readFileAlloc(io, p, gpa, .unlimited)) |bytes| {
+                defer gpa.free(bytes);
+                d.keep(t.hash, path, bytes);
+                s.downloaded();
+                return true;
+            } else |_| {}
+        };
+        var never: std.atomic.Value(u64) = .init(1);
+        var p: Progress = .{ .asked = &never, .gen = 1 };
+        const a = s.fetch(path, t.id, &p) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => {
+                log.warn("{s}: not downloaded: {t}", .{ path, err });
+                try failed.put(gpa, t.hash, {});
+                return true;
+            },
+        };
+        defer gpa.free(a.bytes);
+        if (!a.keep) {
+            try failed.put(gpa, t.hash, {});
+            return true;
+        }
+        d.keep(t.hash, path, a.bytes);
+        log.info("{s}: downloaded, {d:.1} MB", .{ path, @as(f64, @floatFromInt(a.bytes.len)) / 1e6 });
+        s.downloaded();
+        return true;
+    }
+
+    /// Whether the server of the track at `path` answers and lets it be kept.
+    fn allows(s: *Sources, path: []const u8) bool {
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
+        const f = s.find(Library.sourceOf(path)) orelse return false;
+        return f.state.load(.acquire) == .online and f.download.load(.acquire);
+    }
+
+    /// The pages see downloads come or go.
+    fn downloaded(s: *Sources) void {
+        _ = s.lib.down_gen.fetchAdd(1, .release);
+        _ = s.lib.gen.fetchAdd(1, .release);
     }
 
     /// This home's track `id`, at `path` (Library.isStream), from its server,

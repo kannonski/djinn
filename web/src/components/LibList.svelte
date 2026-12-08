@@ -246,7 +246,7 @@
             {#if r}
               <tr data-i={r[0]} class:cur={r[0] === LIB.cursor} class:off={r[9] === 2} title={r[9] === 2 ? 'Its server is offline' : undefined} onclick={(e) => tap(e, r[0])} onpointerdown={(e) => !(e.target as Element).closest('button, .st') && dragArm(e, r[0], r[2])}>
                 <td class="n">{r[1] ?? ''}</td>
-                <td class="t">{#each decksOn(r[0]) as d}<span class="tag {d}">{d.toUpperCase()}</span>{/each}{r[2]}</td>
+                <td class="t">{#each decksOn(r[0]) as d}<span class="tag {d}">{d.toUpperCase()}</span>{/each}{#if r[9]}<span class="cl" class:ok={r[9] === 3} title={r[9] === 3 ? 'Downloaded' : 'On a server'}><Icon name={r[9] === 3 ? 'cloud-check' : 'cloud'} /></span>{/if}{r[2]}</td>
                 {@render meta(r)}
                 <td>
                   <button class="ibtn" aria-label="About this track" onclick={(e) => (e.stopPropagation(), openInfo(r[0]))}>i</button>
