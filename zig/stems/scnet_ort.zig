@@ -1,6 +1,6 @@
-//! SCNet Roformer on ONNX Runtime: the network as exported from MSST's
-//! PyTorch model (the export is not in the repository yet, docs/porting.md),
-//! the STFT around it here, as scnet.zig does it on MLX.
+//! SCNet Roformer on ONNX Runtime: the network as scripts/onnx/scnet.py
+//! exports it from MSST's PyTorch model, the STFT around it here, as
+//! scnet.zig does it on MLX.
 
 const std = @import("std");
 const djinn = @import("djinn");

@@ -43,7 +43,7 @@ const usage =
     \\                   last four on ONNX Runtime; auto (default): the fastest
     \\                   of them here
     \\  --onnx FILE      the network for ONNX Runtime, scnet_roformer.onnx
-    \\                   (default: in ~/.cache/djinn)
+    \\                   (scripts/onnx/scnet.py; default: in ~/.cache/djinn)
     \\  --threads N      ONNX Runtime's CPU threads (default: its choice)
     \\  --engine         no FILE: print the engine auto uses and how many times
     \\                   faster than playback it splits, timing every engine

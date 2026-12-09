@@ -118,7 +118,7 @@ The graphs it runs, in `~/.cache/djinn`:
 | `allin1/<fold>.onnx` | `scripts/onnx/allin1.py` | the ten `.pth` folds |
 | `maest-519l/model.onnx` | `scripts/onnx/maest.py` | `model.safetensors` (beside `config.json`) |
 | `effnet/*.onnx` | Essentia's, as they are | |
-| `scnet_roformer.onnx` | MSST's PyTorch model, STFT outside, FFTs as matrix products | the script is not in the repository yet |
+| `scnet_roformer.onnx` | `scripts/onnx/scnet.py` | the SCNet Roformer `.ckpt` and a clone of MSST |
 
 The CPU front ends (spectrograms) are djinn's, the same as on MLX. On the
 CPU the results are MLX's: beats identical on 30 tracks in 30, sections
@@ -127,8 +127,7 @@ within 0.001.
 
 Still missing:
 
-- the SCNet export script, and a place to download the graphs and ONNX
-  Runtime from;
+- a place to download the graphs and ONNX Runtime from;
 - on the CPU engine, a cap on the threads live work takes, and stems and
   beats at most while a deck plays: the models would compete with the sound.
 
