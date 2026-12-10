@@ -5,7 +5,8 @@
 //! are used.
 
 const std = @import("std");
-const Spec = @import("spec.zig").Spec;
+const spec = @import("spec.zig");
+const Spec = spec.Spec;
 const djinn = @import("djinn");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -73,7 +74,9 @@ pub const Cache = struct {
         defer gpa.free(in_path);
         const out_path = try std.fs.path.join(gpa, &.{ c.path, name });
         defer gpa.free(out_path);
-        const argv = try std.mem.concat(gpa, []const u8, &.{ c.tool, &.{ "--out", out_path, in_path } });
+        var threads: spec.ThreadArgs = .{};
+        const capped = if (c.spec) |x| x.threadArgs(false, &threads) else &.{};
+        const argv = try std.mem.concat(gpa, []const u8, &.{ c.tool, capped, &.{ "--out", out_path, in_path } });
         defer gpa.free(argv);
         var child = std.process.spawn(io, .{
             .argv = argv,

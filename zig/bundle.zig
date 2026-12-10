@@ -1,6 +1,6 @@
 //! djinn in one binary (zig build bundle): the host, and the tools it starts
 //! as its own subcommands (`djinn stems --serve`), with their weights, MLX
-//! and FFmpeg built in.
+//! and FFmpeg built in (and OpenBLAS on Linux).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -22,7 +22,7 @@ extern fn djinn_mlx_metallib(path: [*:0]const u8) void;
 pub fn main(init: std.process.Init) !void {
     const argv = init.minimal.args.vector;
     if (argv.len > 1) inline for (tools) |t| if (std.mem.eql(u8, std.mem.sliceTo(argv[1], 0), t[0])) {
-        try metallib(init);
+        if (builtin.os.tag == .macos) try metallib(init);
         var sub = init;
         sub.minimal.args.vector = argv[1..];
         return t[1].main(sub);

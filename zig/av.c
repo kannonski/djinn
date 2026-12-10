@@ -9,8 +9,9 @@
 #include <string.h>
 
 // FFmpeg's math, called djinn_libm_* when built (zig/bundle/ffmpeg.zig), from
-// Apple's libm as in the ffmpeg that made the track ids: Zig's compiler_rt
-// has musl's, a bit off at times, which would change AAC's.
+// the system's libm as in the ffmpeg that made the track ids (Apple's, or
+// glibc's): Zig's compiler_rt has musl's, a bit off at times, which would
+// change AAC's.
 #define LIBM(X)                                                                            \
     X(double, atan, (double a), (a)) X(float, atanf, (float a), (a))                       \
     X(double, atan2, (double a, double b), (a, b)) X(float, atan2f, (float a, float b), (a, b)) \
@@ -32,7 +33,11 @@ LIBM(THUNK)
 static pthread_once_t libm_once = PTHREAD_ONCE_INIT;
 
 static void resolveLibm(void) {
+#if defined(__APPLE__)
     void *sys = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_NOLOAD);
+#else
+    void *sys = dlopen("libm.so.6", RTLD_LAZY);
+#endif
 #define RESOLVE(T, f, params, args) sys_##f = (T(*) params)dlsym(sys, #f);
     LIBM(RESOLVE)
 }

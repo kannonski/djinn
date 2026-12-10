@@ -90,7 +90,7 @@ pub fn build(b: *std.Build) void {
         }
     } else addTools(b, target, fast, mlx_prefix, tools_step, null);
 
-    if (target.result.os.tag == .macos) addBundle(b, target);
+    if (target.result.os.tag == .macos or target.result.os.tag == .linux) addBundle(b, target);
 }
 
 /// Always ReleaseFast, whatever -Doptimize says.
@@ -129,6 +129,7 @@ fn addTools(b: *std.Build, target: std.Build.ResolvedTarget, djinn: *std.Build.M
     const with_mlx = os == .macos or mlx_prefix != null or mlx_cpu != null;
     const options = b.addOptions();
     options.addOption(bool, "mlx", with_mlx);
+    options.addOption(bool, "mlx_cpu", mlx_cpu != null);
     for (tools) |t| {
         const mod = b.createModule(.{
             .root_source_file = b.path(t.root),
@@ -155,23 +156,33 @@ fn addTools(b: *std.Build, target: std.Build.ResolvedTarget, djinn: *std.Build.M
 fn mlxCpu(b: *std.Build, target: std.Build.ResolvedTarget) ?*std.Build.Step.Compile {
     const deps: [4]?*std.Build.Dependency = .{ b.lazyDependency("mlx", .{}), b.lazyDependency("mlx_c", .{}), b.lazyDependency("json", .{}), b.lazyDependency("fmt", .{}) };
     for (deps) |d| if (d == null) return null;
-    return bundle_mlx.buildCpu(b, target, .{ .mlx = deps[0].?, .mlx_c = deps[1].?, .json = deps[2].?, .fmt = deps[3].? });
+    return bundle_mlx.buildCpu(b, target, .{ .mlx = deps[0].?, .mlx_c = deps[1].?, .json = deps[2].?, .fmt = deps[3].? }, false);
 }
 
 /// One binary, zig-out/bundle/djinn: the host with its tools as subcommands,
-/// their weights, MLX and FFmpeg built in, from source (zig/bundle/).
+/// their weights, MLX and FFmpeg built in, from source (zig/bundle/). On
+/// Linux, MLX for the CPU, for the CPU it is built for (native unless
+/// -Dcpu), and OpenBLAS linked in from the system's static library.
 fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
+    const mac = native.result.os.tag == .macos;
     // M1 baseline: the one binary runs on every Apple silicon Mac.
     var query = native.query;
-    query.cpu_model = .{ .explicit = &std.Target.aarch64.cpu.apple_m1 };
+    if (mac) query.cpu_model = .{ .explicit = &std.Target.aarch64.cpu.apple_m1 };
     const target = b.resolveTargetQuery(query);
-    const step = b.step("bundle", "Build djinn as one binary (needs Xcode's Metal compiler)");
+    const step = b.step("bundle", if (mac) "Build djinn as one binary (needs Xcode's Metal compiler)" else "Build djinn as one binary (needs a static OpenBLAS: libopenblas-dev, or openblas-static)");
     const home = b.graph.environ_map.get("HOME") orelse "";
     const weights = b.option([]const u8, "weights", "the tools' weights (default ~/.cache/djinn, then ~/.cache/torch/hub/checkpoints)") orelse b.fmt("{s}/.cache/djinn", .{home});
+    const openblas_option = if (mac) null else b.option([]const u8, "openblas", "the bundle's static OpenBLAS on Linux (default: the system's libopenblas.a)");
     const ffmpeg_dep = b.lazyDependency("ffmpeg", .{});
-    const deps: [5]?*std.Build.Dependency = .{ b.lazyDependency("mlx", .{}), b.lazyDependency("mlx_c", .{}), b.lazyDependency("metal_cpp", .{}), b.lazyDependency("json", .{}), b.lazyDependency("fmt", .{}) };
-    for (deps) |d| if (d == null) return;
-    const mlx = bundle_mlx.build(b, target, .{ .mlx = deps[0].?, .mlx_c = deps[1].?, .metal_cpp = deps[2].?, .json = deps[3].?, .fmt = deps[4].? });
+    const deps: [5]?*std.Build.Dependency = .{ b.lazyDependency("mlx", .{}), b.lazyDependency("mlx_c", .{}), if (mac) b.lazyDependency("metal_cpp", .{}) else null, b.lazyDependency("json", .{}), b.lazyDependency("fmt", .{}) };
+    for (deps, 0..) |d, i| if (d == null and (mac or i != 2)) return;
+    var openblas: ?[]const u8 = null;
+    if (!mac) {
+        openblas = openblas_option orelse staticOpenblas(b, target) orelse {
+            step.dependOn(&b.addFail("bundle: no static OpenBLAS (libopenblas.a): sudo apt install libopenblas-dev (Fedora: openblas-static), or -Dopenblas=PATH").step);
+            return;
+        };
+    }
 
     const djinn = b.createModule(.{ .root_source_file = b.path("zig/root.zig"), .target = target, .optimize = .ReleaseFast });
     addPffft(b, djinn);
@@ -183,19 +194,28 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
     const mod = appModule(b, "zig/bundle.zig", target, djinn);
     const bundle_options = b.addOptions();
     bundle_options.addOption(bool, "mlx", true);
+    bundle_options.addOption(bool, "mlx_cpu", !mac);
     mod.addImport("build_options", bundle_options.createModule());
     addHost(b, mod);
-    for (mlx.includes) |p| mod.addIncludePath(p);
-    mod.addCSourceFile(.{ .file = b.path("zig/bundle/metallib.cpp"), .flags = &.{"-std=c++20"} });
-    mod.linkLibrary(mlx.lib);
     mod.link_libcpp = true;
-    mod.addAnonymousImport("mlx.metallib", .{ .root_source_file = mlx.metallib });
+    if (mac) {
+        const mlx = bundle_mlx.build(b, target, .{ .mlx = deps[0].?, .mlx_c = deps[1].?, .metal_cpp = deps[2].?, .json = deps[3].?, .fmt = deps[4].? });
+        for (mlx.includes) |p| mod.addIncludePath(p);
+        mod.addCSourceFile(.{ .file = b.path("zig/bundle/metallib.cpp"), .flags = &.{"-std=c++20"} });
+        mod.linkLibrary(mlx.lib);
+        mod.addAnonymousImport("mlx.metallib", .{ .root_source_file = mlx.metallib });
+    } else {
+        mod.linkLibrary(bundle_mlx.buildCpu(b, target, .{ .mlx = deps[0].?, .mlx_c = deps[1].?, .json = deps[3].?, .fmt = deps[4].? }, true));
+        mod.addObjectFile(.{ .cwd_relative = openblas.? });
+    }
 
+    // Mach-O names C symbols with a leading underscore, ELF without.
+    const sym = if (mac) "_" else "";
     var asm_src: std.Io.Writer.Allocating = .init(b.allocator);
     var zig_src: std.Io.Writer.Allocating = .init(b.allocator);
     const a = &asm_src.writer;
     const z = &zig_src.writer;
-    a.writeAll("\t.section __TEXT,__const\n") catch @panic("OOM");
+    a.writeAll(if (mac) "\t.section __TEXT,__const\n" else "\t.section .rodata\n") catch @panic("OOM");
     z.writeAll("const std = @import(\"std\");\n") catch @panic("OOM");
     var table: std.Io.Writer.Allocating = .init(b.allocator);
     for (bundled_files, 0..) |name, i| {
@@ -207,7 +227,7 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
             step.dependOn(&b.addFail(b.fmt("bundle: no {s} in {s} or ~/.cache/torch/hub/checkpoints", .{ name, weights })).step);
             return;
         };
-        a.print("\t.p2align 14\n\t.globl _djinn_file_{d}\n_djinn_file_{d}:\n\t.incbin \"{s}\"\n\t.globl _djinn_file_{d}_end\n_djinn_file_{d}_end:\n", .{ i, i, path, i, i }) catch @panic("OOM");
+        a.print("\t.p2align 14\n\t.globl {s}djinn_file_{d}\n{s}djinn_file_{d}:\n\t.incbin \"{s}\"\n\t.globl {s}djinn_file_{d}_end\n{s}djinn_file_{d}_end:\n", .{ sym, i, sym, i, path, sym, i, sym, i }) catch @panic("OOM");
         z.print("extern const djinn_file_{d}: u8;\nextern const djinn_file_{d}_end: u8;\n", .{ i, i }) catch @panic("OOM");
         table.writer.print("    .{{ \"{s}\", &djinn_file_{d}, &djinn_file_{d}_end }},\n", .{ name, i, i }) catch @panic("OOM");
     }
@@ -228,12 +248,25 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
     mod.addAssemblyFile(wf.add("weights.S", asm_src.written()));
     mod.addImport("weights", b.createModule(.{ .root_source_file = wf.add("weights.zig", zig_src.written()), .target = target, .optimize = .ReleaseFast }));
 
-    mod.linkFramework("AppKit", .{});
-    mod.linkSystemLibrary("objc", .{});
-
     const exe = b.addExecutable(.{ .name = "djinn", .root_module = mod });
     step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "bundle" } } }).step);
+    if (!mac) return;
+    mod.linkFramework("AppKit", .{});
+    mod.linkSystemLibrary("objc", .{});
     addApp(b, exe);
+}
+
+/// The system's static OpenBLAS for `target`.
+fn staticOpenblas(b: *std.Build, target: std.Build.ResolvedTarget) ?[]const u8 {
+    const triple = b.fmt("{t}-linux-gnu", .{target.result.cpu.arch});
+    for ([_][]const u8{
+        b.fmt("/usr/lib/{s}/openblas-pthread/libopenblas.a", .{triple}), // Debian, Ubuntu
+        b.fmt("/usr/lib/{s}/libopenblas.a", .{triple}),
+        "/usr/lib64/libopenblas.a", // Fedora
+        "/usr/lib/libopenblas.a",
+        "/usr/local/lib/libopenblas.a",
+    }) |p| if (std.Io.Dir.cwd().access(b.graph.io, p, .{})) |_| return p else |_| {};
+    return null;
 }
 
 /// zig-out/djinn.app: the one binary as a Mac app (zig/app.zig), signed ad

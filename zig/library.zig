@@ -5205,6 +5205,8 @@ test "a library goes where its folder goes; a file moved and retagged keeps its 
     const first = try paths(base, "music");
     defer for (first) |p| gpa.free(p);
     var gig: u32 = undefined;
+    // Numbered as the walk finds them, in the file system's order.
+    var two_id: u32 = undefined;
     {
         const lib = try Library.open(gpa, io, first[0], first[1]);
         defer lib.deinit();
@@ -5212,6 +5214,7 @@ test "a library goes where its folder goes; a file moved and retagged keeps its 
         try testing.expectEqual(@as(u32, 3), lib.total.load(.monotonic));
         for (0..3) |i| lib.hashOne(@intCast(i));
         const two = lib.lookup("a/Two.mp3").?;
+        two_id = two;
         lib.appendFmt("A\t{d}\t124.00\t8A\n", .{two});
         const ls = try Lists.open(gpa, io, lib, first[1]);
         defer ls.deinit();
@@ -5246,7 +5249,8 @@ test "a library goes where its folder goes; a file moved and retagged keeps its 
     const journal = try tmp.dir.readFileAlloc(io, "copy/.djinn/library.journal", gpa, .unlimited);
     defer gpa.free(journal);
     try testing.expectEqual(@as(usize, 3), std.mem.count(u8, journal, "T\t"));
-    try testing.expect(std.mem.indexOf(u8, journal, "P\t1\tb/Two (edit).mp3\n") != null);
+    var moved: [64]u8 = undefined;
+    try testing.expect(std.mem.indexOf(u8, journal, try std.fmt.bufPrint(&moved, "P\t{d}\tb/Two (edit).mp3\n", .{two_id})) != null);
     try testing.expect(std.mem.indexOf(u8, journal, base) == null);
 }
 

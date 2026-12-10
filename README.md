@@ -50,9 +50,9 @@ and an effect over part of it.
 |---|---|---|---|
 | Decks, mixer, effects, library, the page | yes | builds and plays | builds, untested |
 | Beat grid and key | yes | yes | yes |
-| Stems, sections, styles, moods (the models) | yes, on the GPU (MLX) | yes, on the CPU (MLX built in, needs OpenBLAS), or on ONNX Runtime (CUDA) | builds, untested |
-| MIDI controllers | yes | not yet (ALSA) | not yet (WinMM) |
-| One-click app | djinn.app | — | — |
+| Stems, sections, styles, moods (the models) | yes, on the GPU (MLX) | yes, on the CPU (MLX and OpenBLAS built in), or on ONNX Runtime (CUDA) | builds, untested |
+| MIDI controllers | yes | yes (ALSA), untested on a controller | not yet (WinMM) |
+| One binary, nothing to download after | djinn.app | `zig build bundle` | — |
 
 On a Mac with 16 GB everything runs live; with 8 GB stems and beats do,
 sections, styles and moods while no deck plays (Settings → Library shows
@@ -75,12 +75,18 @@ zig build test                    # the unit tests
 It plays from `~/Music` until you pick a library folder in Settings;
 `zig build run -- --help` lists its options.
 
-On a Mac, the models come with the bundle:
+With the models, everything in one binary that downloads nothing after:
 
 ```sh
 scripts/fetch-weights.sh          # the models' weights, about 500 MB, into ~/.cache/djinn
-zig build app                     # zig-out/djinn.app, everything in one app
+zig build app                     # Mac: zig-out/djinn.app
+zig build bundle                  # Linux: zig-out/bundle/djinn, about 600 MB
 ```
+
+On Linux the bundle links OpenBLAS in, so building it needs its static
+library: `sudo apt install libopenblas-dev` (Fedora: `openblas-static`).
+The binary is built for this computer's CPU; `-Dcpu=x86_64_v3` builds one
+for any x86-64 with AVX2.
 
 Two of the models are for non-commercial use only; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const config = @import("config");
 const Decoded = @import("track.zig").Decoded;
 const wav = @import("wav.zig");
+const mp4_file = @import("mp4.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -113,10 +114,15 @@ pub const Stream = struct {
     }
 
     fn piped(gpa: Allocator, io: Io, path: [:0]const u8) Error!?Stream {
-        if (builtin.os.tag != .macos) return null;
         var frames: u64 = 0;
         var at_rate: f64 = 0;
-        if (djinn_at_length(path.ptr, &frames, &at_rate) != 0) return null;
+        if (builtin.os.tag == .macos) {
+            if (djinn_at_length(path.ptr, &frames, &at_rate) != 0) return null;
+        } else {
+            const l = mp4_file.length(gpa, io, path) orelse return null;
+            frames = l.frames;
+            at_rate = l.rate;
+        }
         if (config.av) {
             var channels: c_int = 0;
             var rate: c_int = 0;

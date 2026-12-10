@@ -124,7 +124,7 @@ pub fn main(init: std.process.Init) !void {
     defer engines.deinit();
     if (calibrate or which) {
         const pick = (if (which and backend == .auto) engines.kept() else null) orelse try engines.time(backend);
-        try w.print("engine {t}, {d:.0} ms a segment, {d:.1}x real time\n", .{ pick.backend, pick.each * 1000, pick.speed(run.opts.overlap) });
+        try w.print("engine {t}, {d:.0} ms a segment, {d:.1}x real time{s}\n", .{ pick.backend, pick.each * 1000, pick.speed(run.opts.overlap), if (engine.onCpu(pick.backend)) ", on the CPU" else "" });
         return w.flush();
     }
     if (backend == .auto) backend = (engines.kept() orelse try engines.time(.auto)).backend;

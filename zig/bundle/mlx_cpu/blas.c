@@ -1,5 +1,6 @@
 // CBLAS for MLX on Linux from the BLAS this computer has (OpenBLAS by
 // default), loaded at first use: the tools link none, so they start without.
+// The bundle links OpenBLAS in instead (DJINN_BLAS_STATIC).
 #include <dlfcn.h>
 #if defined(__x86_64__)
 #include <cpuid.h>
@@ -51,6 +52,13 @@ static void coretype(void) {
 #endif
 }
 
+#if defined(DJINN_BLAS_STATIC)
+// Before OpenBLAS's own constructor reads them.
+__attribute__((constructor(101))) static void early(void) {
+  coretype();
+  setenv("OPENBLAS_NUM_THREADS", "1", 0);
+}
+#else
 static void load(void) {
   coretype();
   // MLX's CPU work is one thread; OpenBLAS's own gain 7% for ten times the CPU.
@@ -83,6 +91,7 @@ void cblas_cgemm(enum CBLAS_ORDER o, enum CBLAS_TRANSPOSE ta, enum CBLAS_TRANSPO
   pthread_once(&once, load);
   blas.cgemm(o, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 }
+#endif
 
 #define DJINN_LAPACK_STUB(f) \
   void f(void) { fail("djinn's MLX has no LAPACK (" #f "): its linear algebra is left out.\n"); }

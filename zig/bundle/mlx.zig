@@ -88,8 +88,9 @@ const patched = [_][]const u8{ "conv", "copy" };
 
 /// MLX and mlx-c on the CPU alone, for Linux, as its CMake builds them there,
 /// with djinn's changes in mlx_cpu/: vector loops for any CPU (vec_simd.h),
-/// the patches, and a BLAS loaded at run time (blas.c).
-pub fn buildCpu(b: *std.Build, target: std.Build.ResolvedTarget, d: CpuDeps) *std.Build.Step.Compile {
+/// the patches, and a BLAS loaded at run time (blas.c), or linked in with the
+/// executable (`static_blas`).
+pub fn buildCpu(b: *std.Build, target: std.Build.ResolvedTarget, d: CpuDeps, static_blas: bool) *std.Build.Step.Compile {
     const root = d.mlx.path("");
     const own = b.path("zig/bundle/mlx_cpu");
     // Its debug info would be 140 MB of each tool's 165.
@@ -117,7 +118,7 @@ pub fn buildCpu(b: *std.Build, target: std.Build.ResolvedTarget, d: CpuDeps) *st
         mod.addCSourceFile(.{ .file = out, .flags = &cpu_flags });
     }
     mod.addCSourceFile(.{ .file = own.path(b, "compiled_preamble.cpp"), .flags = &cpu_flags });
-    mod.addCSourceFile(.{ .file = own.path(b, "blas.c"), .flags = &.{"-O2"} });
+    mod.addCSourceFile(.{ .file = own.path(b, "blas.c"), .flags = if (static_blas) &.{ "-O2", "-DDJINN_BLAS_STATIC" } else &.{"-O2"} });
 
     const fast_flags = b.allocator.dupe([]const u8, &(cpu_flags ++ [_][]const u8{ "-include", b.root.joinString(b.allocator, "zig/bundle/mlx_c_fast.h") catch @panic("OOM") })) catch @panic("OOM");
     for (mlx_c) |f| mod.addCSourceFile(.{ .file = d.mlx_c.path(b.fmt("mlx/c/{s}.cpp", .{f})), .flags = if (eql(f, "fast")) fast_flags else &cpu_flags });

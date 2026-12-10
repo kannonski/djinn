@@ -187,9 +187,14 @@ test "kept by hash, the least recently played gone first" {
         const c = try Cache.open(gpa, io, path, max_bytes);
         defer c.deinit();
         try std.testing.expect(!c.has(1));
+        // Linux dates files to the scheduler's tick, not the ns: apart by more.
+        const tick: Io.Duration = .fromMilliseconds(20);
         c.keep(1, "a/One.FLAC", "xxxxxxxxxx");
+        try io.sleep(tick, .awake);
         c.keep(2, "b/two.mp3", "yyyyyyyyyy");
+        try io.sleep(tick, .awake);
         c.keep(3, "c/three", "zzzzzzzzzz");
+        try io.sleep(tick, .awake);
         try std.testing.expect(c.has(1) and c.has(2) and c.has(3));
         const f = c.file(gpa, 1).?;
         defer gpa.free(f);

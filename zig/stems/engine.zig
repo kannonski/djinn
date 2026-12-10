@@ -13,6 +13,12 @@ const Io = std.Io;
 /// Built with mlx-c (zig build -Dmlx on Linux; always on macOS).
 pub const has_mlx = options.mlx;
 
+/// It takes the cores the sound needs too: ONNX Runtime's CPU, or MLX built
+/// for it (Linux without -Dmlx).
+pub fn onCpu(b: Backend) bool {
+    return b == .cpu or (b == .mlx and options.mlx_cpu);
+}
+
 pub const Backend = enum { auto, mlx, cpu, coreml, cuda, directml };
 
 pub const backends_usage =

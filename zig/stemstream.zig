@@ -96,7 +96,9 @@ pub const Stream = struct {
 
     fn spawn(s: *Stream) void {
         s.child = spawn: {
-            const argv = std.mem.concat(s.gpa, []const u8, &.{ s.tool, &.{"--serve"} }) catch |err| break :spawn err;
+            var threads: @import("spec.zig").ThreadArgs = .{};
+            const capped = if (s.spec) |x| x.threadArgs(true, &threads) else &.{};
+            const argv = std.mem.concat(s.gpa, []const u8, &.{ s.tool, capped, &.{"--serve"} }) catch |err| break :spawn err;
             defer s.gpa.free(argv);
             break :spawn std.process.spawn(s.io, .{ .argv = argv, .stdin = .pipe, .stdout = .pipe, .stderr = .inherit });
         } catch |err| {

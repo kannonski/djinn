@@ -16,7 +16,9 @@ There are two kinds:
 1. Copy [controllers/_example.json](../controllers/_example.json) to
    `~/.config/djinn/controllers/<your controller>.json` (on Windows,
    `%APPDATA%\djinn\controllers\`).
-2. Set `match` to a part of its MIDI port's name, as your OS shows it.
+2. Set `match` to a part of its MIDI port's name, as your OS shows it (on
+   Linux, as `aseqdump -l` lists it, its client's name first when the port's
+   name doesn't start with it).
 3. Find what each control sends (below) and write one input per control.
 4. Restart djinn and plug the controller in. The log says
    `<name>: plays the decks`, or why a file was left out.

@@ -2,10 +2,13 @@
 # The models' weights `zig build bundle` builds in, from where their authors
 # publish them, into ~/.cache/djinn (or $1). About 500 MB. Licences:
 # THIRD_PARTY_NOTICES.md. `--check` only asks each server the file is there.
+# `--onnx` (Linux) then gets Microsoft's ONNX Runtime and makes the graphs it
+# runs from these weights (docs/porting.md), with uv and git; torch is ~1 GB.
 set -euo pipefail
 
-check=0
+check=0 onnx=0
 [ "${1:-}" = "--check" ] && { check=1; shift; }
+[ "${1:-}" = "--onnx" ] && { onnx=1; shift; }
 dir="${1:-$HOME/.cache/djinn}"
 
 ess=https://essentia.upf.edu/models
@@ -43,4 +46,50 @@ for entry in "${files[@]}"; do
     curl -fL $progress -o "$dir/$name.part" "$url" && mv "$dir/$name.part" "$dir/$name"
   fi
 done
-exit $failed
+[ $failed = 0 ] && [ $onnx = 1 ] || exit $failed
+
+ort=1.32.0
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) pkg=linux-x64 sum=bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503 ;;
+  Linux-aarch64) pkg=linux-aarch64 sum=81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939 ;;
+  *) echo "--onnx: Linux x86-64 or arm64 only (macOS runs MLX)" >&2; exit 1 ;;
+esac
+if [ -s "$dir/onnxruntime/libonnxruntime.so" ]; then
+  echo "have onnxruntime"
+else
+  echo "get  onnxruntime $ort"
+  tgz="$dir/onnxruntime-$ort.tgz"
+  curl -fL $progress -o "$tgz" "https://github.com/microsoft/onnxruntime/releases/download/v$ort/onnxruntime-$pkg-$ort.tgz"
+  echo "$sum  $tgz" | sha256sum -c - >/dev/null
+  mkdir -p "$dir/onnxruntime"
+  tar -xzf "$tgz" -C "$dir/onnxruntime" --strip-components 2 \
+    "onnxruntime-$pkg-$ort/lib/libonnxruntime.so.$ort" "onnxruntime-$pkg-$ort/lib/libonnxruntime_providers_shared.so"
+  mv "$dir/onnxruntime/libonnxruntime.so.$ort" "$dir/onnxruntime/libonnxruntime.so"
+  rm "$tgz"
+fi
+
+command -v uv >/dev/null && command -v git >/dev/null || { echo "--onnx: the graphs need uv and git" >&2; exit 1; }
+here="$(cd "$(dirname "$0")" && pwd)/onnx"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+py() { uv run -q --no-project --python 3.12 --with torch --with onnx --with onnxruntime --with numpy "$@"; }
+
+[ -s "$dir/beat_this-final0.onnx" ] && echo "have beat_this-final0.onnx" || {
+  echo "make beat_this-final0.onnx"
+  py --with "beat_this @ git+https://github.com/CPJKU/beat_this@b95c8ab0c58c2d9fcfd40508ae8dffbc05ac4f5c" \
+    python "$here/beatthis.py" "$dir/beat_this-final0.ckpt" "$dir/beat_this-final0.onnx"
+}
+[ -s "$dir/maest-519l/model.onnx" ] && echo "have maest-519l/model.onnx" || {
+  echo "make maest-519l/model.onnx"
+  py --with transformers --with safetensors python "$here/maest.py" "$dir/maest-519l"
+}
+[ -s "$dir/allin1/all-fold0-40pa2vpn.onnx" ] && echo "have allin1/*.onnx" || {
+  echo "make allin1/*.onnx"
+  py python "$here/allin1.py" "$dir/allin1"
+}
+[ -s "$dir/scnet_roformer.onnx" ] && echo "have scnet_roformer.onnx" || {
+  echo "make scnet_roformer.onnx"
+  git clone -q https://github.com/ZFTurbo/Music-Source-Separation-Training "$work/msst"
+  git -C "$work/msst" checkout -q 0c0ab10
+  py --with einops python "$here/scnet.py" "$dir/scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt" "$work/msst" "$dir/scnet_roformer.onnx"
+}

@@ -24,28 +24,35 @@ a new machine.
 | | File | |
 |---|---|---|
 | Sound output | `zig/ma_out.c`, `zig/output.zig` | miniaudio: Core Audio, ALSA, PulseAudio, JACK, WASAPI. Works everywhere. |
-| Decoding | `zig/decode.zig` | miniaudio for MP3, FLAC and WAV everywhere; M4A and the rest through FFmpeg (built into the bundle, or `ffmpeg` on PATH). |
-| MIDI | `zig/midi.zig`, `zig/midi/*.zig` | one backend per OS behind one interface (below). |
+| Decoding | `zig/decode.zig` | miniaudio for MP3, FLAC and WAV everywhere; M4A and the rest through FFmpeg (built into the bundle, or `ffmpeg` on PATH). M4A streams onto a deck everywhere, its length read from its boxes (`zig/mp4.zig`) off macOS; Ogg and the rest decode whole first. |
+| MIDI | `zig/midi.zig`, `zig/midi/*.zig` | one backend per OS behind one interface: CoreMIDI, ALSA's sequencer, WinMM still to write (below). |
 | Everything else | `zig/platform.zig` | mapping a file, ending a child process, the computer's name, Ctrl-C. |
 | The models | `zig/stems/*.zig` | MLX on Apple GPUs, ONNX Runtime everywhere (below). |
 | The app | `zig/app.zig`, `zig/bundle.zig` | the macOS app and its menu bar item. |
 
 ## What is missing
 
-### MIDI on Linux and Windows
+### MIDI on Windows
 
 Without it, controllers are not seen; everything else works. `zig/midi.zig`
 says what a backend provides: `Device` (open by a part of the name, send,
 close) and `Watch` (devices plugged in and out). The bytes read go through
 `midi.Parser`, which already handles running status and SysEx.
 
-- **Linux**, `zig/midi/alsa.zig`: ALSA's sequencer, loaded with `dlopen`
-  as miniaudio loads ALSA, so djinn still builds without the headers.
 - **Windows**, `zig/midi/winmm.zig`: WinMM's `midiIn*` and `midiOut*`.
 
-`zig/midi/coremidi.zig` is the one to read first. To test without a
-controller, a virtual port works: `snd-virmidi` on Linux, loopMIDI on
+`zig/midi/coremidi.zig` and `zig/midi/alsa.zig` are the ones to read
+first. To test without a controller, a virtual port works: loopMIDI on
 Windows, and a mapping whose `match` is its name (docs/controllers.md).
+
+On Linux, `zig/midi/alsa.zig` is ALSA's sequencer, loaded with `dlopen` as
+miniaudio loads ALSA (djinn builds without its headers, and starts without
+libasound, controllers then unseen). A port's name is its client's and its
+own, as `aseqdump -l` lists them; `Watch` hears the sequencer's
+announcements, so a controller plugged in joins at once. Its test sends
+notes, a control change, pitch bend and SysEx through the kernel's
+`Midi Through` port and reads them back; it skips where there is no
+sequencer (`/dev/snd/seq`).
 
 ### The models on Linux and Windows
 
@@ -125,11 +132,18 @@ CPU the results are MLX's: beats identical on 30 tracks in 30, sections
 identical (with TF32 off), the top five styles identical on 12 in 12, moods
 within 0.001.
 
-Still missing:
+`scripts/fetch-weights.sh --onnx` gets them all on Linux: the weights from
+their authors, Microsoft's ONNX Runtime (checked against its SHA-256) in
+`~/.cache/djinn/onnxruntime/`, and the graphs made from the weights by the
+scripts above, with uv and git (torch is about 1 GB, once).
 
-- a place to download the graphs and ONNX Runtime from;
-- on the CPU engine, a cap on the threads live work takes, and stems and
-  beats at most while a deck plays: the models would compete with the sound.
+On the CPU, the models would take the cores the sound needs. When
+djinn-stems' pick runs on the CPU (`--engine` ends with ", on the CPU": ONNX
+Runtime's, or MLX built for it), stems and beats at most run while a deck
+plays (`zig/spec.zig`), ONNX Runtime on half the cores (`--threads`; MLX
+on the CPU keeps to one already): live stems always, beats when they start
+while a deck plays. Sections, styles and moods wait
+for the decks to stop, as on an 8 GB Mac.
 
 #### On a server
 
@@ -163,6 +177,27 @@ What a walk adds is followed at once, even while older tracks are analysed.
   phone's QR code needs one (`GetComputerNameExW`, `GetAdaptersAddresses`).
 - The config folder is `%APPDATA%\djinn`; the caches still follow `HOME`
   or `USERPROFILE`.
+
+### One binary on Linux
+
+`zig build bundle` makes `zig-out/bundle/djinn` on Linux as on a Mac: the
+host, the five tools as its subcommands, their weights, MLX for the CPU,
+FFmpeg's decoders and OpenBLAS, all in; it needs glibc and nothing else
+(libasound, there on any desktop, for sound and MIDI). It runs every model
+on MLX unless ONNX Runtime is there too.
+
+- OpenBLAS is the system's static library (`libopenblas-dev`,
+  `openblas-static`), or `-Dopenblas=PATH`: building it here would mean
+  OpenBLAS's kernel picking by CPU. `zig/bundle/mlx_cpu/blas.c` sets its
+  core type and one thread before its constructor reads them.
+- FFmpeg is configured per architecture (`zig/bundle/ffmpeg/linux-*`,
+  `zig/bundle/ffmpeg_sources_linux.zig`, both made by
+  `scripts/ffmpeg-linux.sh`): NEON on arm64, C and inline assembly on
+  x86-64 (its NASM files are not built). Its math comes from glibc's libm
+  (`zig/bundle/ffmpeg/libm.h`), as in Debian's ffmpeg; tracks keep the ids
+  a Mac gives them.
+- Analysing a library (`--analyse`) runs styles (4.5 GB) beside stems and
+  sections: in a 5 GB container they ran out of memory, in 14 GB not.
 
 ### An app
 
