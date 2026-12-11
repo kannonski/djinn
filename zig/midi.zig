@@ -11,8 +11,8 @@
 //!   Watch.sources(w, ctx, f)                   f(ctx, name) for each source
 //!
 //! A backend calls `Parser.feed` with the bytes it reads; the parser hands
-//! whole messages to the handler. CoreMIDI (macOS) and ALSA (Linux) are done;
-//! WinMM (Windows) is open for a port, see docs/porting.md.
+//! whole messages to the handler. CoreMIDI (macOS), ALSA (Linux) and WinMM
+//! (Windows, not yet run on a controller), see docs/porting.md.
 
 const std = @import("std");
 const builtin = @import("builtin");

@@ -337,7 +337,7 @@ const effnet_heads = blk: {
     break :blk out;
 };
 
-/// The host's page, served from its binary, and CoreMIDI for --rane.
+/// The host's page, served from its binary, and MIDI for the controllers.
 fn addHost(b: *std.Build, mod: *std.Build.Module) void {
     const web = b.addOptions();
     web.addOption([]const []const u8, "files", &web_files);
@@ -350,6 +350,7 @@ fn addHost(b: *std.Build, mod: *std.Build.Module) void {
         mod.linkFramework("CoreMIDI", .{});
         mod.linkFramework("CoreFoundation", .{});
     }
+    if (mod.resolved_target.?.result.os.tag == .windows) mod.linkSystemLibrary("winmm", .{});
 }
 
 /// Every .json in `sub` built in: `@import(sub).files` names them, and

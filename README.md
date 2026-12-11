@@ -55,7 +55,7 @@ and an effect over part of it.
 | Decks, mixer, effects, library, the page | yes | builds and plays | builds, untested |
 | Beat grid and key | yes | yes | yes |
 | Stems, sections, styles, moods (the models) | yes, on the GPU (MLX) | yes, on the CPU (MLX and OpenBLAS built in), or on ONNX Runtime (CUDA) | builds, untested |
-| MIDI controllers | yes | yes (ALSA), untested on a controller | not yet (WinMM) |
+| MIDI controllers | yes | yes (ALSA), untested on a controller | builds (WinMM), untested on a controller |
 | One binary, nothing to download after | djinn.app | `zig build bundle` | — |
 
 On a Mac with 16 GB everything runs live; with 8 GB stems and beats do,

@@ -25,25 +25,32 @@ a new machine.
 |---|---|---|
 | Sound output | `zig/ma_out.c`, `zig/output.zig` | miniaudio: Core Audio, ALSA, PulseAudio, JACK, WASAPI. Works everywhere. |
 | Decoding | `zig/decode.zig` | miniaudio for MP3, FLAC and WAV everywhere; M4A and the rest through FFmpeg (built into the bundle, or `ffmpeg` on PATH). M4A streams onto a deck everywhere, its length read from its boxes (`zig/mp4.zig`) off macOS; Ogg and the rest decode whole first. |
-| MIDI | `zig/midi.zig`, `zig/midi/*.zig` | one backend per OS behind one interface: CoreMIDI, ALSA's sequencer, WinMM still to write (below). |
+| MIDI | `zig/midi.zig`, `zig/midi/*.zig` | one backend per OS behind one interface: CoreMIDI, ALSA's sequencer, WinMM (below). |
 | Everything else | `zig/platform.zig` | mapping a file, ending a child process, the computer's name, Ctrl-C. |
 | The models | `zig/stems/*.zig` | MLX on Apple GPUs, ONNX Runtime everywhere (below). |
 | The app | `zig/app.zig`, `zig/bundle.zig` | the macOS app and its menu bar item. |
 
 ## What is missing
 
-### MIDI on Windows
+### MIDI on Windows and Linux
 
-Without it, controllers are not seen; everything else works. `zig/midi.zig`
-says what a backend provides: `Device` (open by a part of the name, send,
-close) and `Watch` (devices plugged in and out). The bytes read go through
-`midi.Parser`, which already handles running status and SysEx.
+`zig/midi.zig` says what a backend provides: `Device` (open by a part of
+the name, send, close) and `Watch` (devices plugged in and out). The bytes
+read go through `midi.Parser`, which handles running status and SysEx.
 
-- **Windows**, `zig/midi/winmm.zig`: WinMM's `midiIn*` and `midiOut*`.
-
-`zig/midi/coremidi.zig` and `zig/midi/alsa.zig` are the ones to read
-first. To test without a controller, a virtual port works: loopMIDI on
-Windows, and a mapping whose `match` is its name (docs/controllers.md).
+On Windows, `zig/midi/winmm.zig` is WinMM, written but not yet run on a
+Windows computer or a controller: CI only builds it. A controller is an
+input and an output there, each found by a part of its name (WinMM keeps
+31 characters). Input comes to a callback on WinMM's thread, short messages
+and SysEx in four 1 KB buffers handed back as they are read; timestamps are
+`Io.Clock.awake`'s (the performance counter). WinMM says nothing of devices
+plugged in or out, so `Watch` reads the lists again each time the watcher
+asks (four times a second). Another app holding the controller's input
+(Serato, say) makes `open` fail with `error.MidiBusy`: WinMM lets one app
+open an input at a time. The structs' layout is checked at compile time
+against Windows' headers. To try it without a controller, loopMIDI makes a
+virtual port, and a mapping whose `match` is its name (docs/controllers.md)
+opens it; MIDI-OX shows what djinn sends.
 
 On Linux, `zig/midi/alsa.zig` is ALSA's sequencer, loaded with `dlopen` as
 miniaudio loads ALSA (djinn builds without its headers, and starts without
