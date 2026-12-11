@@ -31,7 +31,7 @@ jobs:
       - name: Tests
         run: zig build test --summary all
       - name: Names Worker
-        run: node --test cloud/test/
+        run: node --test cloud/test/*.test.js
       - name: Host
         run: zig build
 
