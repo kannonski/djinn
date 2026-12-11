@@ -40,4 +40,13 @@ k=$(openssl rand -hex 24); printf %s "$k" | npx wrangler secret put ACCESS_KEY
 printf 'https://seyir-api.example.com %s\n' "$k" > ~/.config/seyir/names
 ```
 
+With `names` in its config folder, seyir names itself as it starts, gets
+its certificate (`seyir --certify` does just that; `--staging` uses Let's
+Encrypt's test service) and serves HTTPS on port 8443: the QR code in
+Settings → Phones opens it. When seyir can't reach the Worker, as
+without internet, the QR code gives the LAN address over plain HTTP. A
+phone can't resolve the name without internet either, nor behind a router
+that refuses public names for LAN addresses (DNS rebinding protection):
+the address to type beside the QR code is always the plain one.
+
 `npm test` runs its tests against a Cloudflare API in memory.

@@ -76,6 +76,8 @@ const places = @import("places.zig");
 const config = @import("config.zig");
 const lan = @import("lan.zig");
 const guard = @import("guard.zig");
+const tls = @import("tls.zig");
+const Names = @import("names.zig").Names;
 const lib_none = @import("library.zig").none;
 const Lists = @import("lists.zig").Lists;
 const follow = @import("follow.zig");
@@ -130,6 +132,21 @@ pub const Server = struct {
     guard: guard.Guard,
     /// The page by this computer's name on the LAN (`<host>.local`).
     address: []const u8 = "",
+    /// HTTPS for phones once names.zig has a name and a certificate, on this
+    /// port; from Let's Encrypt's test service when staging.
+    https_port: u16 = 8443,
+    https_staging: bool = false,
+    /// The certificate new connections take. One renewed replaces it; the
+    /// old is kept, as connections may still hold it: a few KB in 60 days.
+    tls_creds: std.atomic.Value(?*const tls.Creds) = .init(null),
+    https: struct {
+        lock: Io.Mutex = .init,
+        /// `https://<name>:<port>`, for the LAN address in `ip`.
+        url: [256]u8 = undefined,
+        url_len: usize = 0,
+        ip: [15]u8 = undefined,
+        ip_len: usize = 0,
+    } = .{},
     /// The controller seyir drives, while it does.
     controller: std.atomic.Value(?[*:0]const u8) = .init(null),
     /// The library track each deck holds, if it holds one.
@@ -282,6 +299,7 @@ pub const Server = struct {
         if (s.marks_dir != null) s.tasks.concurrent(s.io, keepMarks, .{s}) catch log.warn("marks are not kept: no thread", .{});
         s.tasks.concurrent(s.io, freeRetired, .{s}) catch log.warn("replaced tracks are freed only on the next command: no thread", .{});
         if (s.lists != null) s.tasks.concurrent(s.io, keepHistory, .{s}) catch log.warn("no history: no thread", .{});
+        if (s.config_dir) |d| s.tasks.concurrent(s.io, keepHttps, .{ s, d }) catch log.warn("no https: no thread", .{});
         s.tasks.concurrent(s.io, keepRecording, .{s}) catch log.warn("no recording: no thread", .{});
         var listener = try address.listen(s.io, .{ .reuse_address = true });
         defer listener.deinit(s.io);
@@ -305,14 +323,112 @@ pub const Server = struct {
         var in = stream.reader(s.io, &in_buf);
         var out = stream.writer(s.io, &out_buf);
         var hs = http.Server.init(&in.interface, &out.interface);
+        s.exchange(&hs, stream.socket.address, false);
+    }
+
+    fn secureConnection(s: *Server, stream: Io.net.Stream) void {
+        defer stream.close(s.io);
+        const creds = s.tls_creds.load(.acquire) orelse return;
+        const c = tls.Conn.create(s.gpa, s.io, stream, creds) catch |err| return log.warn("https: {t}", .{err});
+        defer c.destroy(s.gpa);
+        var hs = http.Server.init(&c.reader, &c.writer);
+        s.exchange(&hs, stream.socket.address, true);
+    }
+
+    fn exchange(s: *Server, hs: *http.Server, peer: Io.net.IpAddress, secure: bool) void {
         while (true) {
             var req = hs.receiveHead() catch return;
             // Ends the connection after a WebSocket closes, too.
-            s.route(&req, stream.socket.address) catch |err| return log.debug("connection: {t}", .{err});
+            s.route(&req, peer, secure) catch |err| return log.debug("connection: {t}", .{err});
         }
     }
 
-    fn route(s: *Server, req: *Request, peer: Io.net.IpAddress) !void {
+    /// The name and certificate kept (names.zig): the name follows the LAN
+    /// address, a minute behind; the certificate is looked at twice a day.
+    /// HTTPS is served once there is one, and phones are sent there.
+    fn keepHttps(s: *Server, config_dir: []const u8) void {
+        var n = (Names.open(s.gpa, s.io, config_dir, s.https_staging) catch |err| return log.warn("https: {t}", .{err})) orelse
+            return log.info("https: no names Worker set up (cloud/README.md): phones use http", .{});
+        defer n.deinit();
+        var st: HttpsState = .{};
+        defer if (st.listener) |*l| l.deinit(s.io);
+        // Let's Encrypt allows few failures an hour: tried again later each time.
+        var wait: i64 = 60;
+        while (true) {
+            if (s.httpsStep(&n, &st)) |_| {
+                if (wait > 60) log.info("https: working again", .{});
+                wait = 60;
+            } else |err| {
+                if (wait == 60) log.warn("https: {t}: phones use http until it works", .{err});
+                wait = @min(wait * 2, std.time.s_per_hour);
+            }
+            s.io.sleep(.fromSeconds(wait), .awake) catch return;
+        }
+    }
+
+    const HttpsState = struct {
+        listener: ?Io.net.Server = null,
+        until: u64 = 0,
+        checked: i64 = 0,
+        /// The LAN address the Worker last named.
+        ip: [15]u8 = undefined,
+        ip_len: usize = 0,
+        name: [200]u8 = undefined,
+        name_len: usize = 0,
+    };
+
+    fn httpsStep(s: *Server, n: *Names, st: *HttpsState) !void {
+        var ip_buf: [15]u8 = undefined;
+        const ip = lan.address(&ip_buf) orelse return error.NoLanAddress;
+        if (!std.mem.eql(u8, st.ip[0..st.ip_len], ip)) {
+            const name = try n.address();
+            if (name.len > st.name.len) return error.NameTooLong;
+            @memcpy(st.name[0..name.len], name);
+            st.name_len = name.len;
+            @memcpy(st.ip[0..ip.len], ip);
+            st.ip_len = ip.len;
+        }
+        const now: i64 = @intCast(@divFloor(Io.Timestamp.now(s.io, .real).nanoseconds, std.time.ns_per_s));
+        if (now - st.checked >= 12 * std.time.s_per_hour) {
+            const u = try n.certify();
+            if (u != st.until) {
+                const d = try n.tlsDir();
+                defer s.gpa.free(d);
+                s.tls_creds.store(try tls.Creds.load(s.gpa, s.io, d), .release);
+                st.until = u;
+                log.info("https: certificate good for {d} days", .{@divFloor(@as(i64, @intCast(u)) - now, std.time.s_per_day)});
+            }
+            st.checked = now;
+        }
+        if (st.listener == null) {
+            const at: Io.net.IpAddress = .{ .ip4 = .unspecified(s.https_port) };
+            st.listener = try at.listen(s.io, .{ .reuse_address = true });
+            try s.tasks.concurrent(s.io, acceptSecure, .{ s, &st.listener.? });
+        }
+        s.https.lock.lockUncancelable(s.io);
+        defer s.https.lock.unlock(s.io);
+        if (std.mem.eql(u8, s.https.ip[0..s.https.ip_len], ip)) return;
+        const url = try std.fmt.bufPrint(&s.https.url, "https://{s}:{d}", .{ st.name[0..st.name_len], s.https_port });
+        s.https.url_len = url.len;
+        @memcpy(s.https.ip[0..ip.len], ip);
+        s.https.ip_len = ip.len;
+        log.info("phones: {s}", .{url});
+    }
+
+    fn acceptSecure(s: *Server, listener: *Io.net.Server) void {
+        while (true) {
+            const stream = listener.accept(s.io) catch |err| switch (err) {
+                error.ConnectionAborted, error.ProtocolFailure => continue,
+                else => return log.warn("https: {t}", .{err}),
+            };
+            s.tasks.concurrent(s.io, secureConnection, .{ s, stream }) catch {
+                log.warn("no thread for a new connection", .{});
+                stream.close(s.io);
+            };
+        }
+    }
+
+    fn route(s: *Server, req: *Request, peer: Io.net.IpAddress, secure: bool) !void {
         const target = req.head.target;
         const path = target[0 .. std.mem.findScalar(u8, target, '?') orelse target.len];
         const get = req.head.method == .GET;
@@ -322,7 +438,7 @@ pub const Server = struct {
             const who = s.guard.who(from) orelse return refuse(req, .forbidden, "another site's page");
             if (eql(path, "/api/pair")) {
                 if (get) return s.pairState(req, who);
-                if (post) return s.pairPhone(req, who, from.agent);
+                if (post) return s.pairPhone(req, who, from.agent, secure);
             }
             if (who == .none) return refuse(req, .unauthorized, "not paired: Settings → Phones on seyir");
             if (eql(path, "/api/phones")) {
@@ -2287,10 +2403,27 @@ pub const Server = struct {
         try respondJson(req, body.written());
     }
 
-    /// By its address on the LAN now, for phones that can't resolve the name.
-    fn lanUrl(s: *Server, buf: *[32]u8) []const u8 {
+    /// Where phones go: HTTPS by the name of the LAN address now, once
+    /// named, else by the address itself, as phones can't resolve `.local`.
+    fn lanUrl(s: *Server, buf: *[256]u8) []const u8 {
         var ip_buf: [15]u8 = undefined;
-        return if (lan.address(&ip_buf)) |ip| std.fmt.bufPrint(buf, "http://{s}:{d}", .{ ip, s.port }) catch s.address else s.address;
+        const ip = lan.address(&ip_buf) orelse return s.address;
+        {
+            s.https.lock.lockUncancelable(s.io);
+            defer s.https.lock.unlock(s.io);
+            if (s.https.url_len > 0 and std.mem.eql(u8, s.https.ip[0..s.https.ip_len], ip)) {
+                @memcpy(buf[0..s.https.url_len], s.https.url[0..s.https.url_len]);
+                return buf[0..s.https.url_len];
+            }
+        }
+        return std.fmt.bufPrint(buf, "http://{s}:{d}", .{ ip, s.port }) catch s.address;
+    }
+
+    /// By the LAN address alone, short enough to type.
+    fn plainUrl(s: *Server, buf: *[256]u8) []const u8 {
+        var ip_buf: [15]u8 = undefined;
+        const ip = lan.address(&ip_buf) orelse return s.address;
+        return std.fmt.bufPrint(buf, "http://{s}:{d}", .{ ip, s.port }) catch s.address;
     }
 
     fn pairState(s: *Server, req: *Request, who: guard.Who) !void {
@@ -2302,7 +2435,7 @@ pub const Server = struct {
         });
     }
 
-    fn pairPhone(s: *Server, req: *Request, who: guard.Who, agent: ?[]const u8) !void {
+    fn pairPhone(s: *Server, req: *Request, who: guard.Who, agent: ?[]const u8, secure: bool) !void {
         if (who != .none) return s.pairState(req, who);
         var buf: [256]u8 = undefined;
         const r = try req.readerExpectContinue(&buf);
@@ -2320,7 +2453,7 @@ pub const Server = struct {
         };
         var cookie_buf: [160]u8 = undefined;
         // 400 days, the longest browsers keep a cookie.
-        const cookie = try std.fmt.bufPrint(&cookie_buf, "{s}={s}; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax", .{ guard.cookie, &tok });
+        const cookie = try std.fmt.bufPrint(&cookie_buf, "{s}={s}; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax{s}", .{ guard.cookie, &tok, if (secure) "; Secure" else "" });
         try req.respond("{\"paired\":true,\"desk\":false}", .{ .extra_headers = &.{
             .{ .name = "content-type", .value = "application/json" },
             .{ .name = "cache-control", .value = "no-store" },
@@ -2331,10 +2464,12 @@ pub const Server = struct {
     fn phonesGet(s: *Server, req: *Request) !void {
         var body: Io.Writer.Allocating = .init(s.gpa);
         defer body.deinit();
-        var url_buf: [32]u8 = undefined;
+        var url_buf: [256]u8 = undefined;
         const w = &body.writer;
         try w.writeAll("{\"address\":");
         try std.json.Stringify.encodeJsonString(s.lanUrl(&url_buf), .{}, w);
+        try w.writeAll(",\"plain\":");
+        try std.json.Stringify.encodeJsonString(s.plainUrl(&url_buf), .{}, w);
         try w.print(",\"code\":\"{s}\",\"phones\":", .{&s.guard.showCode()});
         try s.guard.writePhones(w);
         try w.writeByte('}');
@@ -2357,7 +2492,7 @@ pub const Server = struct {
     fn settings(s: *Server, req: *Request) !void {
         var body: Io.Writer.Allocating = .init(s.gpa);
         defer body.deinit();
-        var url_buf: [32]u8 = undefined;
+        var url_buf: [256]u8 = undefined;
         const url = s.lanUrl(&url_buf);
         try writeJson(&body.writer, .{
             .library = if (s.library) |l| l.root else null,

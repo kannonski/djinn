@@ -212,7 +212,8 @@
   ];
 
   // Phones pair from this computer's page; each code pairs one.
-  type Pairing = { address: string; code: string; phones: { id: string; name: string; since: number }[] };
+  // `address` for the QR (https once seyir has a certificate), `plain` to type.
+  type Pairing = { address: string; plain?: string; code: string; phones: { id: string; name: string; since: number }[] };
   let pairing = $state<Pairing | null>(null);
   async function loadPairing() {
     const r = await fetch('/api/phones').catch(() => null);
@@ -492,7 +493,7 @@
               </svg>
             {/if}
             <b class="spcode">{pairing.code.slice(0, 3)} {pairing.code.slice(3)}</b>
-            <small>Scan it with the phone's camera, or open {pairing.address.replace(/^http:\/\//, '')} there and type the code.</small>
+            <small>Scan it with the phone's camera, or open {(pairing.plain ?? pairing.address).replace(/^http:\/\//, '')} there and type the code.</small>
           </div>
           <h3>Paired</h3>
           <div class="scards">

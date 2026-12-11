@@ -100,7 +100,7 @@ pub const Names = struct {
     }
 
     /// Owned: `tls/letsencrypt` or `tls/staging` in the config folder.
-    fn tlsDir(n: *Names) ![]u8 {
+    pub fn tlsDir(n: *Names) ![]u8 {
         return std.fs.path.join(n.gpa, &.{ n.dir, "tls", if (n.staging) "staging" else "letsencrypt" });
     }
 

@@ -44,6 +44,10 @@
             .hash = "N-V-__8AAPE8LgDK9Qn7tjvCIu78z8Y8e6SW8WIUCAQIszuf",
             .lazy = true,
         },
+        .bearssl = .{
+            .url = "https://www.bearssl.org/gitweb/?p=BearSSL;a=snapshot;h=7bea48e5e850ab4cafbe68d3765cdaba13a86d6f;sf=tgz",
+            .hash = "N-V-__8AAHflOABE_FtxPJ2AdcL1wH7mvizJiXj35QQXBYo-",
+        },
     },
     .fingerprint = 0x25bcf9124c3cde55,
     .minimum_zig_version = "0.17.1",

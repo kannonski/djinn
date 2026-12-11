@@ -342,6 +342,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     var host_buf: [256]u8 = undefined;
     const host = seyir.platform.hostName(&host_buf);
     // macOS and Avahi answer for <hostname>.local on the LAN.
+    server.https_staging = staging;
     server.address = try std.fmt.allocPrint(init.arena.allocator(), "http://{s}{s}:{d}", .{ host, if (std.mem.findScalar(u8, host, '.') == null) ".local" else "", port });
     var ip_buf: [15]u8 = undefined;
     if (@import("lan.zig").address(&ip_buf)) |ip|
@@ -510,6 +511,7 @@ test {
     _ = @import("guard.zig");
     _ = @import("moved.zig");
     _ = @import("names.zig");
+    _ = @import("tls.zig");
     _ = @import("pack.zig");
     _ = @import("places.zig");
     _ = @import("config.zig");

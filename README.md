@@ -39,7 +39,10 @@ page it serves, on the same computer or on a phone on the same Wi-Fi.
 - **Keyboard**: play, cue, sync, hot cues and loops, deck A under the left
   hand and B under the right, on any layout (Settings → Controls, or `?`).
 - **Phone**: pair a phone with the code in Settings → Phones, scanned or
-  typed; only this computer and the phones paired drive seyir. Play from it, and mix a
+  typed; only this computer and the phones paired drive seyir. With a
+  names Worker set up ([cloud/](cloud/README.md)), the phone opens seyir
+  over HTTPS, by a name of its own with a Let's Encrypt certificate, on
+  port 8443. Play from it, and mix a
   blend, stems or your own transition by hand with one fader: seyir moves
   the volumes, lows, stems and tempo where the transition has them. Skip to
   the next phrase on the beat; a light says whether the levels are right.

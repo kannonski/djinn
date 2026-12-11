@@ -346,11 +346,31 @@ fn addHost(b: *std.Build, mod: *std.Build.Module) void {
     for (web_built) |f| mod.addAnonymousImport(b.fmt("web/{s}", .{f}), .{ .root_source_file = dist.path(b, f) });
     embedDir(b, mod, "controllers");
     embedDir(b, mod, "transitions");
+    addBearssl(b, mod);
     if (mod.resolved_target.?.result.os.tag == .macos) {
         mod.linkFramework("CoreMIDI", .{});
         mod.linkFramework("CoreFoundation", .{});
     }
     if (mod.resolved_target.?.result.os.tag == .windows) mod.linkSystemLibrary("winmm", .{});
+}
+
+/// BearSSL for HTTPS (zig/tls.zig): all of its src, and the shim over it.
+fn addBearssl(b: *std.Build, mod: *std.Build.Module) void {
+    const dep = b.dependency("bearssl", .{});
+    const io = b.graph.io;
+    var files: std.ArrayList([]const u8) = .empty;
+    var src = dep.builder.root.openDir(io, "src", .{ .iterate = true }) catch |e| std.debug.panic("bearssl/src: {t}", .{e});
+    defer src.close(io);
+    var walker = src.walk(b.allocator) catch @panic("OOM");
+    defer walker.deinit();
+    while (walker.next(io) catch |e| std.debug.panic("bearssl/src: {t}", .{e})) |e| {
+        if (e.kind == .file and std.mem.endsWith(u8, e.path, ".c")) files.append(b.allocator, b.dupe(e.path)) catch @panic("OOM");
+    }
+    mod.link_libc = true;
+    mod.addIncludePath(dep.path("inc"));
+    mod.addIncludePath(dep.path("src"));
+    mod.addCSourceFiles(.{ .root = dep.path("src"), .files = files.items, .flags = &.{ "-std=gnu99", "-w" } });
+    mod.addCSourceFile(.{ .file = b.path("zig/tls.c"), .flags = &.{"-std=c99"} });
 }
 
 /// Every .json in `sub` built in: `@import(sub).files` names them, and

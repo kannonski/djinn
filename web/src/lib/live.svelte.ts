@@ -40,7 +40,7 @@ export async function connect() {
   if (p == null) return void setTimeout(connect, 1000);
   live.paired = p;
   if (!p) return;
-  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
     live.connected = true;
