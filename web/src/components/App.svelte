@@ -4,7 +4,7 @@
   import { S } from '../lib/live.svelte';
   import { JY } from '../lib/journey.svelte';
   import { planUseful } from '../lib/plan.svelte';
-  import { setLibW, ui } from '../lib/ui.svelte';
+  import { phoneView, setDesk, PHONE, setLibW, ui } from '../lib/ui.svelte';
   import ViewBar from './ViewBar.svelte';
   import Settings from './Settings.svelte';
   import TrackInfo from './TrackInfo.svelte';
@@ -15,7 +15,11 @@
   import LibList from './LibList.svelte';
   import Journey from './Journey.svelte';
   import Rack from './Rack.svelte';
+  import Phone from './Phone.svelte';
+  import Icon from './Icon.svelte';
 
+  const phone = $derived(phoneView());
+  $effect(() => void document.body.classList.toggle('phone', phone));
   const L = $derived(ui.layout);
   const dig = $derived(L === 'mixdig' && ui.dig);
   const look = $derived(L === 'side' ? 'card' : dig ? 'strip' : 'lane');
@@ -40,24 +44,29 @@
   </section>
 {/snippet}
 
-<div class="board {L}" class:dig style:--libw="{ui.libW}px">
-  {#if L === 'side'}
-    {@render library()}
-    <section class="panel waves" style="grid-area:w">
-      <ViewBar />
-      {#each DECKS as d}<Zoom {d} />{/each}
-      {#if plan}<div transition:fold><Mix /></div>{/if}
-    </section>
-    {#each DECKS as d}<Deck {d} />{/each}
-    {#if rack}<Rack />{/if}
-  {:else}
-    <div class="vtop"><ViewBar /></div>
-    {#each DECKS as d}<Deck {d} {look} />{/each}
-    {#if rack}<Rack />{/if}
-    {#if plan}<section class="panel planp" transition:fold><Mix /></section>{/if}
-    {@render library()}
-  {/if}
-</div>
+{#if phone}
+  <Phone />
+{:else}
+  {#if PHONE.narrow}<button class="ph-back" onclick={() => setDesk(false)}><Icon name="smartphone" />Conduct</button>{/if}
+  <div class="board {L}" class:dig style:--libw="{ui.libW}px">
+    {#if L === 'side'}
+      {@render library()}
+      <section class="panel waves" style="grid-area:w">
+        <ViewBar />
+        {#each DECKS as d}<Zoom {d} />{/each}
+        {#if plan}<div transition:fold><Mix /></div>{/if}
+      </section>
+      {#each DECKS as d}<Deck {d} />{/each}
+      {#if rack}<Rack />{/if}
+    {:else}
+      <div class="vtop"><ViewBar /></div>
+      {#each DECKS as d}<Deck {d} {look} />{/each}
+      {#if rack}<Rack />{/if}
+      {#if plan}<section class="panel planp" transition:fold><Mix /></section>{/if}
+      {@render library()}
+    {/if}
+  </div>
+{/if}
 <Settings />
 <TrackInfo />
 {#if ui.toast}<div id="toast" class:ok={ui.toastOk} transition:rise>{ui.toast}</div>{/if}

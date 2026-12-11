@@ -22,6 +22,13 @@ export function gigTonight(): string | null {
 /** Tonight's history, if one played within 6 hours. */
 export const nightOn = () => NIGHT.first != null && NIGHT.last != null && NIGHT.now - NIGHT.last <= 6 * 3600;
 
+/** How long tonight has played, as h:mm. */
+export function nightPlayed() {
+  const m = Math.floor((NIGHT.now - (NIGHT.first ?? NIGHT.now)) / 60);
+  return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+}
+export const clockNow = () => new Date(NIGHT.now * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+
 function load() {
   fetch('/api/tonight')
     .then((r) => (r.ok ? r.json() : null))

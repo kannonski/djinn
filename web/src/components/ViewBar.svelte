@@ -3,7 +3,7 @@
   // goes to the next), full screen and the settings.
   import { S, live } from '../lib/live.svelte';
   import { cycleLayout, LAYOUT_NAME, LAYOUTS, setDig, ui, type Layout } from '../lib/ui.svelte';
-  import { NIGHT, gigTonight, nightOn } from '../lib/tonight.svelte';
+  import { NIGHT, clockNow, gigTonight, nightOn, nightPlayed } from '../lib/tonight.svelte';
   import Phase from './Phase.svelte';
   import type { IconName } from '../lib/icons';
   import Icon from './Icon.svelte';
@@ -17,11 +17,8 @@
   const nextOne = $derived(LAYOUTS[(LAYOUTS.indexOf(ui.layout) + 1) % LAYOUTS.length]);
   const gig = $derived(gigTonight());
   const on = $derived(nightOn());
-  const played = $derived.by(() => {
-    const m = Math.floor((NIGHT.now - (NIGHT.first ?? NIGHT.now)) / 60);
-    return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
-  });
-  const clock = $derived(new Date(NIGHT.now * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }));
+  const played = $derived(nightPlayed());
+  const clock = $derived(clockNow());
   const W = 150, H = 20;
   const spark = $derived.by(() => {
     const e = NIGHT.energy.filter((x) => x > 0);

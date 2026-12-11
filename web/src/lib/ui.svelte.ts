@@ -48,6 +48,20 @@ const wideQuery = window.matchMedia('(min-width: 940px)');
 ui.wide = wideQuery.matches;
 wideQuery.addEventListener('change', (e) => (ui.wide = e.matches));
 
+// A phone conducts the set instead of showing the desk, unless asked for the desk.
+const phoneQuery = window.matchMedia('(max-width: 599px), (pointer: coarse) and (max-height: 499px)');
+export const PHONE = $state({
+  narrow: phoneQuery.matches,
+  desk: stored<boolean>('djinn-desk', false, (s) => s === 'true'),
+});
+phoneQuery.addEventListener('change', (e) => (PHONE.narrow = e.matches));
+export const phoneView = () => PHONE.narrow && !PHONE.desk;
+export function setDesk(on: boolean) {
+  PHONE.desk = on;
+  store('djinn-desk', String(on));
+  settle();
+}
+
 export function setWave(m: Mode) {
   ui.wave = m;
   store('djinn-wave', m);

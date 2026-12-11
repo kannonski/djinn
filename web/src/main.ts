@@ -1,4 +1,5 @@
 import './app.css';
+import './phone.css';
 import { mount } from 'svelte';
 import App from './components/App.svelte';
 import { connect } from './lib/live.svelte';
