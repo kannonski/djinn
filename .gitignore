@@ -12,3 +12,8 @@
 
 # Python
 __pycache__/
+
+# The names Worker: its domain and zone are the deployer's own
+/cloud/node_modules
+/cloud/wrangler.toml
+/cloud/.wrangler

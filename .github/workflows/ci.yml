@@ -30,6 +30,8 @@ jobs:
         working-directory: web
       - name: Tests
         run: zig build test --summary all
+      - name: Names Worker
+        run: node --test cloud/test/
       - name: Host
         run: zig build
 

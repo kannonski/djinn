@@ -1,0 +1,16 @@
+# Copied to wrangler.toml (not committed) with your own domain, on Cloudflare.
+name = "seyir-names"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+routes = [{ pattern = "seyir-api.example.com", custom_domain = true }]
+
+[vars]
+# Its Zone ID, on the domain's Overview page.
+ZONE_ID = "0123456789abcdef0123456789abcdef"
+# The names given out: <ip>.<id>.BASE
+BASE = "seyir.example.com"
+
+# Secrets, by `wrangler secret put`:
+#   CF_API_TOKEN  a token that may edit this zone's DNS, nothing else
+#   ACCESS_KEY    asked of every request while it is set
