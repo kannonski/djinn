@@ -1,5 +1,5 @@
 <script lang="ts">
-  // On top: tonight's set, the time, the link to seyir, the layout (a press
+  // On top: the name, tonight's set, the time, the link to seyir, the layout (a press
   // goes to the next), full screen and the settings.
   import { S, live } from '../lib/live.svelte';
   import { cycleLayout, LAYOUT_NAME, LAYOUTS, setDig, ui, type Layout } from '../lib/ui.svelte';
@@ -32,6 +32,7 @@
 <svelte:document onfullscreenchange={() => (full = !!document.fullscreenElement)} />
 
 <div class="vbar">
+  <span class="vbrand"><img src="/icon.svg" alt="" />seyir</span>
   {#if gig}<span class="tlc tgig"><b>{gig}</b></span>{/if}
   {#if on}<span class="tlc"><b class="tbig">{played}</b><em>played · {NIGHT.energy.length} tracks</em></span>{/if}
   {#if spark}

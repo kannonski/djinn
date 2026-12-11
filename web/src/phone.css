@@ -208,7 +208,7 @@ body.phone #toast { top: calc(60px + env(safe-area-inset-top)); bottom: auto; ma
 
 /* the mix by hand: one fader from the deck playing out to the one coming in */
 .ride { display: flex; flex-direction: column; gap: .35rem; margin-top: .7rem; }
-.rtrack {
+.ride .rtrack {
   position: relative; height: 56px; border-radius: 15px; background: var(--well); border: 1px solid var(--line); touch-action: none; cursor: pointer;
   overflow: hidden; user-select: none; -webkit-user-select: none;
 }
@@ -217,12 +217,12 @@ body.phone #toast { top: calc(60px + env(safe-area-inset-top)); bottom: auto; ma
 .rtick { position: absolute; top: 12px; bottom: 12px; width: 1px; background: #ffffff26; }
 .rend { position: absolute; top: 50%; transform: translateY(-50%); left: 14px; font-size: .78rem; font-weight: 800; letter-spacing: .1em; color: var(--dim); pointer-events: none; }
 .rend.r { left: auto; right: 14px; }
-.rknob {
+.ride .rknob {
   position: absolute; top: 5px; bottom: 5px; width: 44px; border-radius: 11px; background: var(--ink); box-shadow: 0 2px 10px #0008;
   pointer-events: none;
 }
 .ride.hand .rknob { background: #34d399; }
-.rknob::after { content: ''; position: absolute; left: 50%; top: 12px; bottom: 12px; width: 2px; margin-left: -1px; border-radius: 1px; background: #0b0c0f55; }
+.ride .rknob::after { content: ''; position: absolute; left: 50%; top: 12px; bottom: 12px; width: 2px; margin-left: -1px; border-radius: 1px; background: #0b0c0f55; }
 .rstages { display: flex; padding: 0 22px; font-size: .66rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
 .rstages span { flex: 1; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rfoot { display: flex; align-items: center; gap: .6rem; min-height: 30px; font-size: .78rem; color: var(--dim); }
