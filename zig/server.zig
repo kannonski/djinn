@@ -450,7 +450,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, pad_mode, rack, paddle, xfade, master, quantize, stem_echo, level_match, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range, record },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, pad_mode, rack, paddle, xfade, master, quantize, stem_echo, level_match, cue, hotcue, hotcue_clear, loop, loop_scale, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range, record },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -538,6 +538,8 @@ pub const Server = struct {
             .hotcue_clear => e.hotCue(d, try slot(c.value), true),
             // value: beats
             .loop => e.loop(d, c.value orelse return error.MissingValue),
+            // value: times as long, the loop that plays (½, 2)
+            .loop_scale => e.scaleLoop(d, c.value orelse return error.MissingValue),
             .loop_in => e.loopIn(d),
             .loop_out => e.loopOut(d),
             .reloop => e.reloop(d),

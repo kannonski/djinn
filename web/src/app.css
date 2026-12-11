@@ -3,7 +3,7 @@
   --acc: #ffb020; --on-acc: #1a1200;
   --a: var(--acc); --a-soft: #ffb02055;
   --b: var(--acc); --b-soft: #ffb02055;
-  --cue: #34d399; --doubt: #ff6b5c;
+  --cue: #34d399; --doubt: #ff6b5c; --loop: #34d399;
   --bg: #0e0f12; --panel: #16171b; --raised: #202127; --well: #0b0c0f;
   --ink: #ececf0; --dim: #9b9ca6; --line: #ffffff12;
   --radius: 14px;
@@ -354,6 +354,24 @@ button.play.on svg { fill: var(--on-acc); stroke: var(--on-acc); }
 .pmode { display: flex; flex-direction: column; gap: .3rem; flex: none; }
 .pmode .pbtn { flex: 1; min-height: 0; width: 60px; padding: 0; border-radius: 9px; font-size: .58rem; font-weight: 800; letter-spacing: .06em; color: var(--dim); }
 .pmode .pbtn.on { background: var(--acc); border-color: var(--acc); color: var(--on-acc); }
+/* a deck's loop: IN, OUT, reloop · ½, the auto loop, ×2 */
+.loop { display: grid; grid-template-columns: repeat(3, 34px); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: .3rem; flex: none; }
+.lpb {
+  appearance: none; cursor: pointer; font: inherit; font-size: .62rem; font-weight: 800; letter-spacing: .04em; color: var(--dim);
+  background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 0; min-height: 0; touch-action: manipulation; font-variant-numeric: tabular-nums;
+}
+.lpb:not(:disabled):hover { color: var(--ink); }
+.lpb:disabled { opacity: .35; cursor: default; }
+.lpb.n { color: var(--ink); font-size: .76rem; }
+.lpb svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+.lpb.lit { background: var(--loop); border-color: var(--loop); color: #04140c; }
+.lpb.wait { color: var(--loop); border-color: var(--loop); animation: lpwait 1s steps(2) infinite; }
+@keyframes lpwait { 50% { border-color: var(--line); } }
+.loop.row { display: flex; height: 28px; margin-top: .45rem; }
+.loop.row .lpb { width: 42px; }
+.loop.row .lpb:nth-child(4) { margin-left: auto; }
+.lmini { flex: none; display: flex; align-items: center; gap: .3rem; height: 30px; padding: 0 .55rem; white-space: nowrap; }
+.lmini svg { width: 13px; height: 13px; }
 .stp svg { width: 20px; height: 20px; stroke: var(--c); }
 .stp.live { border-color: color-mix(in srgb, var(--c) 70%, transparent); background: color-mix(in srgb, var(--c) 16%, var(--raised)); }
 .stp.off svg { stroke: #5a5d66; }
@@ -766,10 +784,10 @@ button.ld.a:hover, button.ld.b:hover { color: var(--acc); border-color: var(--ac
 
 /* a deck in its lane: who and how fast, its wave, its pads */
 .deck.lane {
-  --laneh: clamp(140px, 17vh, 200px); display: grid; grid-template-columns: 15rem minmax(0, 1fr) 21rem; grid-template-rows: minmax(0, 1fr);
+  --laneh: clamp(140px, 17vh, 200px); display: grid; grid-template-columns: 15rem minmax(0, 1fr) 28rem; grid-template-rows: minmax(0, 1fr);
   gap: .7rem; padding: .6rem; height: var(--laneh); flex: none; overflow: hidden; transition: height .28s cubic-bezier(.3, .7, .2, 1);
 }
-.mixdig .deck.lane { --laneh: clamp(170px, 25vh, 290px); grid-template-columns: 16rem minmax(0, 1fr) 25rem; }
+.mixdig .deck.lane { --laneh: clamp(170px, 25vh, 290px); grid-template-columns: 16rem minmax(0, 1fr) 32rem; }
 .lane .lh { display: flex; flex-direction: column; justify-content: space-between; gap: .3rem; min-width: 0; }
 .lane .lt { display: flex; align-items: center; gap: .5rem; min-width: 0; }
 .lane .lt .ibtn { margin-left: 0; }

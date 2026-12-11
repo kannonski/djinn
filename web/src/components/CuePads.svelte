@@ -5,14 +5,12 @@
   import type { DeckId } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
   import { decks } from '../lib/track.svelte';
-  import { drawChip } from '../lib/wave';
+  import { CUE_INK as INK, drawChip } from '../lib/wave';
   import { ui } from '../lib/ui.svelte';
   import { mmss } from '../lib/util';
   import { pop } from '../lib/motion';
 
   let { d }: { d: DeckId } = $props();
-  // zig/rane.zig cue_colours, brighter.
-  const INK = ['#ff5c5c', '#ff9f40', '#4f8cff', '#ffd84a', '#34d399', '#ff5ccf', '#3ddbe8', '#a78bfa'];
 
   const k = $derived(S()?.decks[d]);
   const cues = $derived(k?.loaded ? Array.from({ length: 8 }, (_, i) => k.hotcues_secs[i] ?? null) : []);

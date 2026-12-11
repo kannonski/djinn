@@ -7,7 +7,9 @@ import type { Track } from './track.svelte';
 // where all three are loud). Stems: drums inside, then bass, the rest and
 // vocals; a stem turned off stays, grey.
 /** Bars djinn is unsure of, and the DJ's bar 1s. */
-export const DOUBT = '#ff6b5c', ONE = '#ffb020';
+export const DOUBT = '#ff6b5c', ONE = '#ffb020', LOOP = '#34d399';
+/** zig/rane.zig cue_colours, brighter: a hot cue's pad and its marks. */
+export const CUE_INK = ['#ff5c5c', '#ff9f40', '#4f8cff', '#ffd84a', '#34d399', '#ff5ccf', '#3ddbe8', '#a78bfa'];
 export const COL = { low: '#ff3b3b', mid: '#2cf06a', high: '#3d7dff', drums: '#ffcf5c', bass: '#4d7dff', other: '#3fe0a0', vocals: '#ff5c9d', muted: '#3a3c44' };
 export const BANDS = ['low', 'mid', 'high'] as const;
 export const STEMS = ['drums', 'bass', 'other', 'vocals'] as const;
@@ -183,6 +185,76 @@ export function drawIdle(ctx: CanvasRenderingContext2D, w: number, h: number) {
   ctx.lineTo(w, h / 2);
   ctx.stroke();
   ctx.setLineDash([]);
+}
+
+/**
+ * A deck's loop over a wave, `X` mapping seconds to x: green while it plays,
+ * grey when it is off but kept for reloop; with only IN set, from IN to
+ * the playhead, dashed, as it would loop. `flags`: IN and OUT tabs at the foot, clear of bar 1's.
+ */
+export function drawLoop(ctx: CanvasRenderingContext2D, k: DeckState, p: number, X: (s: number) => number, h: number, flags: boolean) {
+  const a = k.loop_in_secs, b = k.loop_out_secs;
+  if (a == null) return;
+  const col = k.looping || b == null ? LOOP : '#9b9ca6';
+  const x0 = X(a);
+  if (b == null) {
+    const x1 = X(p);
+    if (x1 > x0) {
+      ctx.fillStyle = LOOP + '14';
+      ctx.fillRect(x0, 0, x1 - x0, h);
+      ctx.strokeStyle = LOOP + '99';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x1 + 0.5, 0);
+      ctx.lineTo(x1 + 0.5, h);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  } else {
+    const x1 = Math.max(X(b), x0 + 2);
+    ctx.fillStyle = col + (k.looping ? '2e' : '18');
+    ctx.fillRect(x0, 0, x1 - x0, h);
+    ctx.fillStyle = col;
+    ctx.fillRect(x0, 0, x1 - x0, flags ? 3 : 2);
+    ctx.fillRect(x0, h - (flags ? 3 : 2), x1 - x0, flags ? 3 : 2);
+    ctx.fillRect(x1 - 1, 0, 2, h);
+    if (flags) tab(ctx, x1 - 1, h - 12, 'OUT', -1);
+  }
+  ctx.fillStyle = col;
+  ctx.fillRect(x0 - 1, 0, 2, h);
+  if (flags) tab(ctx, x0 + 1, h - 12, 'IN', 1);
+}
+
+/**
+ * A deck's hot cues over a wave, a line each in its pad's colour. `flags`:
+ * its number in a tab at the top, below a bar 1's flag at `ones` (their x).
+ */
+export function drawCues(ctx: CanvasRenderingContext2D, cues: (number | null)[], X: (s: number) => number, w: number, h: number, flags: boolean, ones: number[] = []) {
+  cues.forEach((at, i) => {
+    if (at == null) return;
+    const x = Math.round(X(at));
+    if (x < -16 || x > w + 1) return;
+    ctx.fillStyle = CUE_INK[i];
+    if (!flags) {
+      ctx.fillRect(x - 1, 0, 2, h);
+      ctx.fillRect(x - 1, 0, 5, 4);
+      return;
+    }
+    ctx.globalAlpha = 0.8;
+    ctx.fillRect(x, 0, 1, h);
+    ctx.globalAlpha = 1;
+    tab(ctx, x, ones.some((o) => Math.abs(o - x) < 12) ? 11 : 0, String(i + 1), 1);
+  });
+}
+
+function tab(ctx: CanvasRenderingContext2D, x: number, y: number, text: string, dir: 1 | -1) {
+  ctx.font = '700 9px system-ui, sans-serif';
+  const w = ctx.measureText(text).width + 6;
+  const x0 = dir > 0 ? x : x - w;
+  ctx.fillRect(x0, y, w, 12);
+  ctx.fillStyle = '#0b0c0f';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x0 + 3, y + 6.5);
 }
 
 /** A section's first 8 bars, for a pad or a chip. */

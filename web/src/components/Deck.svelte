@@ -3,9 +3,10 @@
   import { S, pos, send } from '../lib/live.svelte';
   import { barBeat, beatAt, decks, inMeter, secOf, tookUpload } from '../lib/track.svelte';
   import { clamp, keyColor, mmss } from '../lib/util';
-  import { ctx2d, DOUBT, drawIdle, layers, offscreen, paint, shownMode } from '../lib/wave';
+  import { ctx2d, DOUBT, drawCues, drawIdle, drawLoop, layers, offscreen, paint, shownMode } from '../lib/wave';
   import { painter, tick, ui } from '../lib/ui.svelte';
   import Pads from './Pads.svelte';
+  import Loop from './Loop.svelte';
   import Zoom from './Zoom.svelte';
   import StemPads from './StemPads.svelte';
   import CuePads from './CuePads.svelte';
@@ -78,9 +79,12 @@
         const x0 = (s0 / dur) * w;
         ctx.fillRect(x0, h - 3, Math.max(1.5, (s1 / dur) * w - x0), 3);
       }
-      const x = (pos(d) / dur) * w;
+      const p = pos(d);
+      const x = (p / dur) * w;
       ctx.fillStyle = '#0b0c0fa6';
       ctx.fillRect(0, 0, x, h);
+      drawLoop(ctx, kk!, p, (s) => (s / dur) * w, h, false);
+      drawCues(ctx, kk!.hotcues_secs, (s) => (s / dur) * w, w, h, false);
       ctx.fillStyle = '#fff';
       ctx.fillRect(x - 1, 0, 2, h);
     }),
@@ -201,9 +205,9 @@
       <div class="lc">{@render play()}{@render beats()}{@render keylock()}{@render eject()}</div>
     </div>
     <div class="lw"><Zoom {d} bare /><SectionLane {d} />{@render whole(false)}</div>
-    <div class="lp">{@render pads()}</div>
+    <div class="lp"><Loop {d} />{@render pads()}</div>
   {:else if look === 'strip'}
-    {@render play()}{@render title()}{@render numbers()}{@render beats()}{@render whole(false)}{@render left()}
+    {@render play()}{@render title()}{@render numbers()}{@render beats()}<Loop {d} look="mini" />{@render whole(false)}{@render left()}
   {:else}
     <div class="deck-head">
       {@render title()}
@@ -218,6 +222,7 @@
       <div class="deck-main">
         <SectionLane {d} />
         {@render whole(true)}
+        <Loop {d} look="row" />
         <div class="prow">{@render play()}{@render pads()}</div>
       </div>
     </div>

@@ -182,6 +182,11 @@ export type Command =
   | { type: 'jump'; deck: DeckId; at?: number; now?: boolean }
   | { type: 'hotcue'; deck: DeckId; value: number }
   | { type: 'hotcue_clear'; deck: DeckId; value: number }
+  /** `value` beats from the beat just played; resizes a loop that plays, or ends it when it is that long. */
+  | { type: 'loop'; deck: DeckId; value: number }
+  /** The loop that plays, `value` times as long from its start. */
+  | { type: 'loop_scale'; deck: DeckId; value: number }
+  | { type: 'loop_in' | 'loop_out' | 'reloop'; deck: DeckId }
   | { type: 'stem'; deck: DeckId; stem: StemName; value: number }
   /** A second press of the same preset gives all the stems back. */
   | { type: 'stem_preset'; deck: DeckId; preset: StemPreset }

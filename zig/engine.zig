@@ -540,6 +540,7 @@ pub const Cmd = union(enum) {
     cue: struct { deck: u1, down: bool },
     hot_cue: struct { deck: u1, slot: u3, clear: bool },
     loop: struct { deck: u1, beats: f32 },
+    loop_scale: struct { deck: u1, by: f32 },
     loop_in: u1,
     loop_out: u1,
     reloop: u1,
@@ -746,6 +747,12 @@ pub const Engine = struct {
     /// loop that is on, or ends it when it is that long already.
     pub fn loop(e: *Engine, deck: u1, beats: f32) void {
         e.send(.{ .loop = .{ .deck = deck, .beats = beats } });
+    }
+
+    /// Makes the loop that plays `by` times as long from its start, within
+    /// 1/32 to 64 beats; without one, nothing.
+    pub fn scaleLoop(e: *Engine, deck: u1, by: f32) void {
+        e.send(.{ .loop_scale = .{ .deck = deck, .by = by } });
     }
 
     /// Moves the deck's bar 1 `by` beats later (earlier when negative); a
@@ -1074,6 +1081,7 @@ pub const Proc = struct {
             .cue => |c| p.cueButton(c.deck, c.down, q),
             .hot_cue => |c| p.hotCue(c.deck, c.slot, c.clear, q, e.exact_cues.load(.monotonic)),
             .loop => |c| p.autoLoop(c.deck, c.beats, q),
+            .loop_scale => |c| p.scaleLoop(c.deck, c.by),
             .loop_in => |d| p.loopIn(d, q),
             .loop_out => |d| p.loopOut(d, q),
             .reloop => |d| p.reloop(d, q),
@@ -1424,6 +1432,18 @@ pub const Proc = struct {
             const step = @min(n, 1);
             start = if (q) @floor(now / step) * step else now;
         }
+        setLoop(t, g.frameAt(start), g.frameAt(start + n));
+    }
+
+    fn scaleLoop(p: *Proc, d: u1, by: f32) void {
+        const t = p.tracks[d] orelse return;
+        const g = t.beatGrid();
+        const mk = &t.marks;
+        if (!g.ok() or !mk.looping.load(.monotonic) or !(by > 0)) return;
+        const start = g.at(frameOf(mk.loop_in.load(.monotonic)));
+        const len = g.at(frameOf(mk.loop_out.load(.monotonic))) - start;
+        const n = std.math.clamp(len * by, 1.0 / 32.0, 64);
+        if (@abs(n - len) < 1e-3) return;
         setLoop(t, g.frameAt(start), g.frameAt(start + n));
     }
 
@@ -3375,6 +3395,54 @@ test "a loop repeats whole beats on time, and its seams do not click" {
     // Gain 0.8 and master 0.9 on the tone's own largest step.
     try std.testing.expect(worst < 1.3 * 0.8 * 0.9 * @cos(std.math.pi / 4.0) * 0.5 * w);
     try std.testing.expect(e.decks[0].frame() < 0.6 * 44100);
+}
+
+test "halving and doubling a loop keeps its start; a manual loop of any length scales too" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    e.sample_rate.store(44100, .monotonic);
+    var bb: [64]f32 = undefined;
+    const t = try countingTrack(gpa, steadyBeats(&bb, 0.1, 120), 0, 30);
+    try e.load(0, t);
+    e.setXfade(0);
+    var buf: [2 * 256]f32 = undefined;
+    const mk = &t.marks;
+    const secs = struct {
+        fn of(v: u64) f64 {
+            return @as(f64, @floatFromInt(v >> fp_shift)) / 44100;
+        }
+    }.of;
+
+    // Nothing plays a loop: nothing to scale.
+    e.scaleLoop(0, 2);
+    proc.render(&e, &buf, 2);
+    try std.testing.expect(!mk.looping.load(.monotonic));
+
+    // IN at beat 3 (1.1 s), OUT three beats on.
+    e.seekSecs(0, 1.1);
+    e.play(0, true);
+    proc.render(&e, &buf, 2);
+    e.loopIn(0);
+    const y = try renderSecs(gpa, &e, proc, 1.5);
+    defer gpa.free(y);
+    e.loopOut(0);
+    proc.render(&e, &buf, 2);
+    try std.testing.expect(mk.looping.load(.monotonic));
+    try std.testing.expectApproxEqAbs(@as(f64, 2.6), secs(mk.loop_out.load(.monotonic)), 1e-3);
+
+    // Twice ×2 at once: 12 beats; then ½: 6; the start stays.
+    e.scaleLoop(0, 2);
+    e.scaleLoop(0, 2);
+    proc.render(&e, &buf, 2);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.1), secs(mk.loop_in.load(.monotonic)), 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f64, 7.1), secs(mk.loop_out.load(.monotonic)), 1e-3);
+    e.scaleLoop(0, 0.5);
+    proc.render(&e, &buf, 2);
+    try std.testing.expectApproxEqAbs(@as(f64, 4.1), secs(mk.loop_out.load(.monotonic)), 1e-3);
+    try std.testing.expect(mk.looping.load(.monotonic));
 }
 
 test "the cue button, and hot cues that keep the beat" {

@@ -135,12 +135,16 @@ and why:
   its own tempo, so a set does not stay at the first track's tempo. With
   key lock the glide does not move the pitch.
 - Cue points and loops are new (commands `cue`, `hotcue`, `hotcue_clear`,
-  `loop`, `loop_in`, `loop_out`, `reloop`, `quantize`). The cue button works
+  `loop`, `loop_scale`, `loop_in`, `loop_out`, `reloop`, `quantize`). The cue button works
   as on a CDJ: playing, back to the cue and stop; stopped, set it (on the
   nearest beat), or play while held. The cue starts on the track's first
   sound. Eight hot cues; auto loops of any number of beats from the beat
   (or part of one) just played; manual loops, whole beats from the loop in
-  with quantize. A quantized jump lands as far into its beat as the deck
+  with quantize; ½ and ×2 scale the loop that plays, auto or manual, from
+  its start. On the page, IN, OUT, reloop and the auto loop sit by each
+  deck's pads, and the loop shows on both its waves: green while it plays,
+  grey when kept for reloop, and from IN to the playhead while OUT is
+  awaited. A quantized jump lands as far into its beat as the deck
   was, so the beat goes on, and moves by whole frames, so a deck at rate 1
   still plays its samples as they are.
 - The host keeps each track's cue, hot cues and loop between sessions, in a

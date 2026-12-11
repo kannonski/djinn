@@ -428,13 +428,7 @@ pub const Rane = struct {
 
     fn resizeLoop(r: *Rane, d: u1, by: f32) void {
         r.loop_beats[d] = std.math.clamp(r.loop_beats[d] * by, 1.0 / 32.0, 64);
-        const looping = blk: {
-            r.engine.lock.lockUncancelable(r.io);
-            defer r.engine.lock.unlock(r.io);
-            const t = r.engine.loaded[d] orelse return;
-            break :blk t.marks.looping.load(.monotonic);
-        };
-        if (looping) r.engine.loop(d, r.loop_beats[d]);
+        r.engine.scaleLoop(d, by);
     }
 
     fn browse(r: *Rane, by: i32) void {

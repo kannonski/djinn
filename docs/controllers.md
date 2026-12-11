@@ -109,7 +109,8 @@ The ones a controller uses most; `web/src/lib/protocol.ts` and `Command` in
 | `master` | `value` 0–1 | |
 | `hotcue` | `deck`, `value` 1–8 | plays it, or sets it when empty |
 | `hotcue_clear` | `deck`, `value` 1–8 | |
-| `loop` | `deck`, `value` (beats) | |
+| `loop` | `deck`, `value` (beats) | from the beat just played; resizes a loop that plays, or ends it when it is that long |
+| `loop_scale` | `deck`, `value` (0.5, 2) | the loop that plays, that many times as long from its start |
 | `loop_in`, `loop_out`, `reloop` | `deck` | |
 | `jump` | `deck`, `at` (beats), `now` | `now: true` lands at once, not on the next beat |
 | `stem` | `deck`, `stem`, `value` 0–1 | |
