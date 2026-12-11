@@ -287,6 +287,16 @@ pub const Lists = struct {
         try ls.changed();
     }
 
+    /// The crate named `name` (as `create` keeps it), if there is one.
+    pub fn crateNamed(ls: *Lists, name: []const u8) !?u32 {
+        const n = try cleanName(ls.gpa, name);
+        defer ls.gpa.free(n);
+        ls.lock.lockUncancelable(ls.io);
+        defer ls.lock.unlock(ls.io);
+        for (ls.items.items) |x| if (x.kind == .crate and std.mem.eql(u8, x.name, n)) return x.id;
+        return null;
+    }
+
     /// Adds `track` at the end, unless the list has it already (false).
     pub fn add(ls: *Lists, id: u32, track: u32) !bool {
         if (track >= ls.lib.len()) return error.NoSuchTrack;

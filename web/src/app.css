@@ -127,6 +127,8 @@ body {
 }
 .sbpm input:focus { outline: none; border-color: var(--acc); }
 .acard b { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shint { color: var(--dim); font-size: .72rem; line-height: 1.4; }
+.simp { margin: 0; padding: .6rem .8rem; border-radius: 10px; background: var(--well); border: 1px solid var(--line); font-size: .78rem; line-height: 1.45; }
 .acard .sval { margin-left: 0; }
 .acard i { grid-column: 1 / -1; display: block; height: 6px; border-radius: 3px; background: var(--well); overflow: hidden; }
 .acard i u { display: block; height: 100%; background: #6b7080; border-radius: 3px; }

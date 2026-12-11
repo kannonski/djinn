@@ -355,6 +355,28 @@ tracks are on that has a Serato library (`~/Music/_Serato_` for the Mac's
 own), each path from that drive's root; never over one already there.
 Serato shows it once it starts again.
 
+Settings › Library › Import brings in what Serato DJ or rekordbox knows
+(`zig/import.zig`, `POST /api/import`). From Serato: each library found
+(`~/Music/_Serato_`, `/Volumes/*/_Serato_`), its crates ("Parent / Child"
+for a crate in a crate) and, from the tags of the tracks its database and
+crates name, hot cues, the first loop and the grid's first beat
+(`Serato Markers2`, `Serato BeatGrid`, or Serato DJ 3's `Serato Tempo
+Map`, of which only the first marker's place is read; ID3 GEOB frames,
+FLAC Vorbis comments, MP4 atoms: `tags.serato`). From rekordbox: the
+`rekordbox.xml` that File › Export Collection in xml format writes, sent
+from the page (`zig/rekordbox.zig`): playlists ("Folder / Playlist"), hot
+cues A-H, the first memory cue as the cue, the hot loop first in the pads
+else the first memory loop, and the first downbeat of the grid. A track is
+matched by its path, else by its file name when only one track in the
+library has it (a collection from another computer). Everything goes only
+where djinn has nothing: a hot cue into its slot if empty, the cue and the
+loop if unset, bar 1 (as `bar_one`, snapped to djinn's beats) only with
+`grid=1` and if no bar 1 is set, since an analysed grid there is no better
+than djinn's own; a crate of the same name takes the tracks it lacks. A
+deck's track takes its marks at once. Importing again brings in only
+what is new. The answer counts crates, tracks added to them, tracks
+marked, each kind of mark, and tracks not in the library.
+
 A crate from words: the search box's words, ✦, and the list shows the
 crate they make, Keep keeps it (`zig/words.zig`, `Library.plan`). "1 h
 warm-up, deep house into minimal, mostly instrumental" is two parts, Deep

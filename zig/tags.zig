@@ -1,7 +1,7 @@
 //! Title, artist, album, label and year from an audio file's tags: ID3v2
 //! (then ID3v1) in MP3, and in WAV and AIFF chunks; Vorbis comments in FLAC;
 //! iTunes atoms in MP4. Only the frames wanted are read: cover art stays on
-//! disk.
+//! disk. Serato DJ's cues and grids too, from the same places (`serato`).
 
 const std = @import("std");
 const Io = std.Io;
@@ -578,6 +578,227 @@ fn chunks(r: *Reader, t: *Tags, big: bool) !void {
     }
 }
 
+// ── Serato's ────────────────────────────────────────
+
+/// What Serato DJ keeps in a file's tags, each as its GEOB frame holds it;
+/// the caller's, freed with `deinit`.
+pub const Serato = struct {
+    /// "Serato Markers2": cues, loops, colours.
+    markers: ?[]u8 = null,
+    /// "Serato BeatGrid".
+    grid: ?[]u8 = null,
+    /// "Serato Tempo Map", which Serato DJ 3 writes in place of the grid.
+    tempo: ?[]u8 = null,
+
+    pub fn deinit(s: *Serato, gpa: std.mem.Allocator) void {
+        inline for (.{ &s.markers, &s.grid, &s.tempo }) |x| if (x.*) |b| gpa.free(b);
+        s.* = .{};
+    }
+
+    fn take(s: *Serato, gpa: std.mem.Allocator, desc: []const u8, data: []const u8) !void {
+        const slot = if (std.mem.eql(u8, desc, "Serato Markers2")) &s.markers else if (std.mem.eql(u8, desc, "Serato BeatGrid")) &s.grid else if (std.mem.eql(u8, desc, "Serato Tempo Map")) &s.tempo else return;
+        if (slot.* == null) slot.* = try gpa.dupe(u8, data);
+    }
+
+    /// Off FLAC's and MP4's base64: "application/octet-stream", an empty
+    /// file name and the description, each ending in a NUL, then the frame.
+    fn takeWrapped(s: *Serato, gpa: std.mem.Allocator, b64: []const u8) !void {
+        const b = try base64Loose(gpa, b64);
+        defer gpa.free(b);
+        const mime = std.mem.indexOfScalar(u8, b, 0) orelse return;
+        if (mime + 2 > b.len or b[mime + 1] != 0) return;
+        const d = b[mime + 2 ..];
+        const end = std.mem.indexOfScalar(u8, d, 0) orelse return;
+        try s.take(gpa, d[0..end], d[end + 1 ..]);
+    }
+};
+
+/// Serato's frames in the file at `path`: from ID3v2 (MP3, WAV, AIFF),
+/// Vorbis comments (FLAC) or iTunes atoms (MP4).
+pub fn serato(gpa: std.mem.Allocator, io: Io, path: []const u8) !Serato {
+    const f = try Io.Dir.cwd().openFile(io, path, .{});
+    defer f.close(io);
+    var r: Reader = .{ .io = io, .f = f, .len = try f.length(io) };
+    return seratoOf(gpa, &r);
+}
+
+fn seratoOf(gpa: std.mem.Allocator, r: *Reader) !Serato {
+    var s: Serato = .{};
+    errdefer s.deinit(gpa);
+    var head: [12]u8 = undefined;
+    if (try r.at(0, &head) < 12) return s;
+    if (std.mem.eql(u8, head[0..3], "ID3")) {
+        try id3Objects(gpa, r, 0, &s);
+    } else if (std.mem.eql(u8, head[0..4], "fLaC")) {
+        var p: u64 = 4;
+        while (true) {
+            var h: [4]u8 = undefined;
+            if (try r.at(p, &h) < 4) break;
+            const len = @as(u32, h[1]) << 16 | @as(u32, h[2]) << 8 | h[3];
+            if (h[0] & 0x7f == 4) {
+                try vorbisSerato(gpa, r, p + 4, len, &s);
+                break;
+            }
+            if (h[0] & 0x80 != 0) break;
+            p += 4 + len;
+        }
+    } else if (std.mem.eql(u8, head[4..8], "ftyp")) {
+        try mp4Serato(gpa, r, 0, r.len, &s, 0);
+    } else if (std.mem.eql(u8, head[0..4], "RIFF") or std.mem.eql(u8, head[0..4], "FORM")) {
+        const big = head[0] == 'F';
+        var p: u64 = 12;
+        while (p + 8 <= r.len) {
+            var h: [8]u8 = undefined;
+            if (try r.at(p, &h) < 8) break;
+            const size = std.mem.readInt(u32, h[4..8], if (big) .big else .little);
+            if (std.ascii.eqlIgnoreCase(h[0..4], "id3 ")) {
+                try id3Objects(gpa, r, p + 8, &s);
+                break;
+            }
+            p += 8 + size + (size & 1);
+        }
+    }
+    return s;
+}
+
+/// Frames larger than this are not Serato's.
+const serato_max = 4 << 20;
+
+/// The GEOB frames of the ID3v2 tag at `pos`: an encoding, a MIME type, a
+/// file name and a description, then the object.
+fn id3Objects(gpa: std.mem.Allocator, r: *Reader, pos: u64, s: *Serato) !void {
+    var h: [10]u8 = undefined;
+    if (try r.at(pos, &h) < 10 or !std.mem.eql(u8, h[0..3], "ID3")) return;
+    const ver = h[3];
+    if (ver < 2 or ver > 4) return;
+    var p = pos + 10;
+    if (h[5] & 0x40 != 0 and ver >= 3) {
+        var e: [4]u8 = undefined;
+        if (try r.at(p, &e) < 4) return;
+        p += if (ver == 4) syncsafe(&e) else std.mem.readInt(u32, &e, .big) + 4;
+    }
+    const end = pos + 10 + syncsafe(h[6..10]);
+    const idn: usize = if (ver == 2) 3 else 4;
+    const hn: usize = if (ver == 2) 6 else 10;
+    while (p + hn <= end) {
+        var fh: [10]u8 = undefined;
+        if (try r.at(p, fh[0..hn]) < hn or fh[0] == 0) return;
+        const len: u64 = switch (ver) {
+            2 => @as(u32, fh[3]) << 16 | @as(u32, fh[4]) << 8 | fh[5],
+            3 => std.mem.readInt(u32, fh[4..8], .big),
+            else => syncsafe(fh[4..8]),
+        };
+        const body = p + hn;
+        p = body + len;
+        if (len < 4 or p > end or len > serato_max) continue;
+        if (!std.mem.eql(u8, fh[0..idn], if (ver == 2) "GEO" else "GEOB")) continue;
+        const b = try gpa.alloc(u8, @intCast(len));
+        defer gpa.free(b);
+        if (try r.at(body, b) < b.len) return;
+        const enc = b[0];
+        const mime = std.mem.indexOfScalarPos(u8, b, 1, 0) orelse continue;
+        const step: usize = if (enc == 1 or enc == 2) 2 else 1;
+        var i = mime + 1;
+        const name = terminator(b[i..], enc) orelse continue;
+        i += name + step;
+        const desc_len = terminator(b[i..], enc) orelse continue;
+        var out: [128]u8 = undefined;
+        const desc = text(b[i..][0..desc_len], enc, &out);
+        try s.take(gpa, desc, b[i + desc_len + step ..]);
+    }
+}
+
+fn vorbisSerato(gpa: std.mem.Allocator, r: *Reader, pos: u64, len: u32, s: *Serato) !void {
+    const end = pos + len;
+    var w: [4]u8 = undefined;
+    if (try r.at(pos, &w) < 4) return;
+    var p = pos + 4 + std.mem.readInt(u32, &w, .little);
+    if (try r.at(p, &w) < 4) return;
+    var count = std.mem.readInt(u32, &w, .little);
+    p += 4;
+    while (count > 0 and p + 4 <= end) : (count -= 1) {
+        if (try r.at(p, &w) < 4) return;
+        const n = std.mem.readInt(u32, &w, .little);
+        const at = p + 4;
+        p = at + n;
+        var key: [7]u8 = undefined;
+        if (n <= key.len or n > serato_max or try r.at(at, &key) < key.len or !std.ascii.eqlIgnoreCase(&key, "SERATO_")) continue;
+        const c = try gpa.alloc(u8, n);
+        defer gpa.free(c);
+        if (try r.at(at, c) < n) return;
+        const eq = std.mem.indexOfScalar(u8, c, '=') orelse continue;
+        try s.takeWrapped(gpa, c[eq + 1 ..]);
+    }
+}
+
+/// The `----` atoms under moov/udta/meta/ilst whose `mean` is Serato's.
+fn mp4Serato(gpa: std.mem.Allocator, r: *Reader, pos: u64, end: u64, s: *Serato, depth: u8) !void {
+    if (depth > 6) return;
+    var p = pos;
+    while (p + 8 <= end) {
+        var h: [16]u8 = undefined;
+        if (try r.at(p, h[0..8]) < 8) return;
+        var size: u64 = std.mem.readInt(u32, h[0..4], .big);
+        var hl: u64 = 8;
+        if (size == 1) {
+            if (try r.at(p + 8, h[8..16]) < 8) return;
+            size = std.mem.readInt(u64, h[8..16], .big);
+            hl = 16;
+        } else if (size == 0) size = end - p;
+        if (size < hl or p + size > end) return;
+        const kind = h[4..8];
+        const body = p + hl;
+        const stop = p + size;
+        if (std.mem.eql(u8, kind, "moov") or std.mem.eql(u8, kind, "udta") or std.mem.eql(u8, kind, "ilst")) {
+            try mp4Serato(gpa, r, body, stop, s, depth + 1);
+        } else if (std.mem.eql(u8, kind, "meta")) {
+            try mp4Serato(gpa, r, body + 4, stop, s, depth + 1);
+        } else if (std.mem.eql(u8, kind, "----")) {
+            var q = body;
+            var serato_mean = false;
+            while (q + 8 <= stop) {
+                var ah: [8]u8 = undefined;
+                if (try r.at(q, &ah) < 8) return;
+                const as: u64 = std.mem.readInt(u32, ah[0..4], .big);
+                if (as < 8 or q + as > stop) break;
+                if (std.mem.eql(u8, ah[4..8], "mean") and as > 12) {
+                    var m: [32]u8 = undefined;
+                    const got = try r.at(q + 12, m[0..@intCast(@min(as - 12, m.len))]);
+                    serato_mean = std.mem.eql(u8, m[0..got], "com.serato.dj");
+                } else if (std.mem.eql(u8, ah[4..8], "data") and as > 16 and as - 16 <= serato_max and serato_mean) {
+                    const b = try gpa.alloc(u8, @intCast(as - 16));
+                    defer gpa.free(b);
+                    if (try r.at(q + 16, b) < b.len) return;
+                    try s.takeWrapped(gpa, b);
+                }
+                q += as;
+            }
+        }
+        p = stop;
+    }
+}
+
+/// Base64 as Serato writes it: lines, and the padding left off, sometimes
+/// with a stray last character.
+pub fn base64Loose(gpa: std.mem.Allocator, b64: []const u8) ![]u8 {
+    const clean = try gpa.alloc(u8, b64.len);
+    defer gpa.free(clean);
+    var n: usize = 0;
+    for (b64) |c| switch (c) {
+        'A'...'Z', 'a'...'z', '0'...'9', '+', '/' => {
+            clean[n] = c;
+            n += 1;
+        },
+        else => {},
+    };
+    if (n % 4 == 1) n -= 1;
+    const d = std.base64.standard_no_pad.Decoder;
+    const out = try gpa.alloc(u8, try d.calcSizeForSlice(clean[0..n]));
+    errdefer gpa.free(out);
+    try d.decode(out, clean[0..n]);
+    return out;
+}
+
 const testing = std.testing;
 
 test "ID3v2.3 and v2.4 frames, Latin-1 and UTF-16, and a TXXX label" {
@@ -755,4 +976,48 @@ test "bitrates: CBR, Info and Xing MP3, MP4 from its boxes, lossless" {
             return err;
         };
     }
+}
+
+test "Serato's frames: GEOB in ID3v2, and base64-wrapped in a FLAC's Vorbis comments" {
+    const gpa = testing.allocator;
+    var b: std.ArrayList(u8) = .empty;
+    defer b.deinit(gpa);
+    const geob = "\x00application/octet-stream\x00\x00Serato Markers2\x00\x01\x01AQFDVUUA";
+    try b.appendSlice(gpa, &.{ 'I', 'D', '3', 3, 0, 0, 0, 0, 0, 0 });
+    try b.appendSlice(gpa, "TIT2\x00\x00\x00\x03\x00\x00\x00Hi");
+    try b.appendSlice(gpa, "GEOB");
+    var sz: [4]u8 = undefined;
+    std.mem.writeInt(u32, &sz, geob.len, .big);
+    try b.appendSlice(gpa, &sz);
+    try b.appendSlice(gpa, &.{ 0, 0 });
+    try b.appendSlice(gpa, geob);
+    const tag = b.items.len - 10;
+    b.items[6..10].* = .{ @intCast(tag >> 21 & 0x7f), @intCast(tag >> 14 & 0x7f), @intCast(tag >> 7 & 0x7f), @intCast(tag & 0x7f) };
+    try b.appendSlice(gpa, "\xff\xfb\x90\x00");
+    var r: Reader = .{ .io = testing.io, .bytes = b.items, .len = b.items.len };
+    var s = try seratoOf(gpa, &r);
+    defer s.deinit(gpa);
+    try testing.expectEqualStrings("\x01\x01AQFDVUUA", s.markers.?);
+    try testing.expect(s.grid == null);
+
+    // FLAC: the frame with its MIME type and description, in base64.
+    const wrapped = "application/octet-stream\x00\x00Serato BeatGrid\x00\x01\x00\x00\x00\x00\x01";
+    var enc: [128]u8 = undefined;
+    const b64 = std.base64.standard.Encoder.encode(&enc, wrapped);
+    var f: std.ArrayList(u8) = .empty;
+    defer f.deinit(gpa);
+    try f.appendSlice(gpa, "fLaC");
+    const comment = try std.fmt.allocPrint(gpa, "SERATO_BEATGRID={s}\n", .{std.mem.trimEnd(u8, b64, "=")});
+    defer gpa.free(comment);
+    const block = 4 + 0 + 4 + 4 + comment.len;
+    try f.appendSlice(gpa, &.{ 0x84, 0, @intCast(block >> 8), @intCast(block & 0xff) });
+    try f.appendSlice(gpa, &.{ 0, 0, 0, 0, 1, 0, 0, 0 });
+    var cl: [4]u8 = undefined;
+    std.mem.writeInt(u32, &cl, @intCast(comment.len), .little);
+    try f.appendSlice(gpa, &cl);
+    try f.appendSlice(gpa, comment);
+    var r2: Reader = .{ .io = testing.io, .bytes = f.items, .len = f.items.len };
+    var s2 = try seratoOf(gpa, &r2);
+    defer s2.deinit(gpa);
+    try testing.expectEqualSlices(u8, "\x01\x00\x00\x00\x00\x01", s2.grid.?);
 }

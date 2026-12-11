@@ -495,6 +495,8 @@ test {
     _ = @import("sectioncache.zig");
     _ = @import("spec.zig");
     _ = @import("serato.zig");
+    _ = @import("rekordbox.zig");
+    _ = @import("import.zig");
     _ = @import("words.zig");
     _ = @import("midi.zig");
     _ = @import("mapping.zig");

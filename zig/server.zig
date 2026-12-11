@@ -43,6 +43,12 @@
 //!   GET  /api/words?t=  the crate those words make (words.zig, Library.plan);
 //!                       `GET /api/library?plan=1` lists it
 //!   POST /api/words/keep {"name"}  that crate kept: {"id"}
+//!   GET  /api/import    {"serato": [{"dir", "crates"}, …]} the Serato libraries found
+//!   POST /api/import?from=serato|rekordbox[&grid=1]  (rekordbox: the body is
+//!                       its rekordbox.xml) crates, cues and loops brought in
+//!                       where djinn has none, bar 1 from the grid with `grid`:
+//!                       {"crates", "added", "tracks", "hot", "cues", "loops",
+//!                       "bar_ones", "missing"} (import.zig)
 //!   GET  /*             the web app, embedded at build time
 
 const std = @import("std");
@@ -65,6 +71,7 @@ const follow = @import("follow.zig");
 const Sources = follow.Sources;
 const AudioCache = @import("audiocache.zig").Cache;
 const serato = @import("serato.zig");
+const import_ = @import("import.zig");
 const web_files = @import("web").files;
 /// transitions/*.json, as one list.
 const shared_transitions = blk: {
@@ -323,6 +330,8 @@ pub const Server = struct {
         if (get and eql(path, "/api/transitions/shared")) return respondJson(req, shared_transitions);
         if (post and eql(path, "/api/transitions")) return s.transitionsPut(req);
         if (post and eql(path, "/api/lists")) return s.listsChange(req);
+        if (get and eql(path, "/api/import")) return s.importGet(req);
+        if (post and eql(path, "/api/import")) return s.importRun(req, target[path.len..]);
         if (get and std.mem.startsWith(u8, path, "/track/")) return s.track(req, deckOf(path["/track/".len..]) orelse return badDeck(req));
         if (get and std.mem.startsWith(u8, path, "/stems/")) return s.stemWave(req, deckOf(path["/stems/".len..]) orelse return badDeck(req));
         if (get and std.mem.startsWith(u8, path, "/sections/")) return s.sectionList(req, deckOf(path["/sections/".len..]) orelse return badDeck(req));
@@ -1826,6 +1835,86 @@ pub const Server = struct {
         if (out.written().len == 0) return text(req, .conflict, "no Serato library on those drives");
         log.info("serato crate \"{s}\": {s}", .{ crate, out.written() });
         try text(req, .ok, out.written());
+    }
+
+    fn importGet(s: *Server, req: *Request) !void {
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var out: Io.Writer.Allocating = .init(a);
+        var js: std.json.Stringify = .{ .writer = &out.writer };
+        try js.beginObject();
+        try js.objectField("serato");
+        try js.beginArray();
+        for (try serato.places(a, s.io, s.home orelse "", "/Volumes/")) |p| {
+            try js.beginObject();
+            try js.objectField("dir");
+            try js.write(p.dir);
+            try js.objectField("crates");
+            try js.write((try serato.crates(a, s.io, p)).len);
+            try js.endObject();
+        }
+        try js.endArray();
+        try js.endObject();
+        try respondJson(req, out.written());
+    }
+
+    fn importRun(s: *Server, req: *Request, query: []const u8) !void {
+        const lib = s.library orelse return text(req, .not_found, "no library");
+        const from = queryParam(query, "from") orelse "";
+        const grid = eql(queryParam(query, "grid") orelse "", "1");
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const batch = if (eql(from, "serato")) blk: {
+            const at = try serato.places(a, s.io, s.home orelse "", "/Volumes/");
+            if (at.len == 0) return text(req, .not_found, "no Serato library here");
+            break :blk try import_.fromSerato(a, s.io, lib, at);
+        } else if (eql(from, "rekordbox")) blk: {
+            var buf: [4096]u8 = undefined;
+            const r = try req.readerExpectContinue(&buf);
+            const xml = r.allocRemaining(a, .limited(1 << 30)) catch |err| switch (err) {
+                error.StreamTooLong => return text(req, .payload_too_large, "file too large"),
+                else => return err,
+            };
+            break :blk import_.fromRekordbox(a, xml) catch return text(req, .bad_request, "not a rekordbox.xml: in rekordbox, File › Export Collection in xml format");
+        } else return text(req, .bad_request, "from serato or rekordbox");
+        const r = try import_.apply(.{
+            .gpa = s.gpa,
+            .io = s.io,
+            .lib = lib,
+            .lists = s.lists,
+            .marks = s.marks_dir,
+            .deck = .{ .ctx = s, .take = importOnDeck },
+        }, batch, grid);
+        log.info("import from {s}: {d} crates (+{d} tracks), {d} tracks marked ({d} hot cues, {d} cues, {d} loops, {d} bar 1s), {d} not in the library", .{ from, r.crates, r.added, r.tracks, r.hot, r.cues, r.loops, r.bar_ones, r.missing });
+        var out: Io.Writer.Allocating = .init(a);
+        try std.json.Stringify.value(r, .{}, &out.writer);
+        try respondJson(req, out.written());
+    }
+
+    /// A deck's track takes the marks imported for it, and keeps them.
+    fn importOnDeck(ctx: *anyopaque, id: u64, f: import_.Found, grid: bool, r: *import_.Report) bool {
+        const s: *Server = @ptrCast(@alignCast(ctx));
+        const dir = s.marks_dir orelse return false;
+        const saved = blk: {
+            s.engine.lock.lockUncancelable(s.io);
+            defer s.engine.lock.unlock(s.io);
+            for (s.engine.loaded, &s.baseline) |loaded, *kept| {
+                const t = loaded orelse continue;
+                if (t.id != id) continue;
+                var now: djinn.marks.Saved = .of(t);
+                if (!import_.merge(&now, f, grid, r)) return true;
+                now.apply(t);
+                if (kept.*) |*k| if (k.id == id) {
+                    k.saved = now;
+                };
+                break :blk now;
+            }
+            return false;
+        };
+        djinn.marks.save(s.io, dir, id, saved) catch |err| log.warn("saving marks: {t}", .{err});
+        return true;
     }
 
     fn placesGet(s: *Server, req: *Request) !void {

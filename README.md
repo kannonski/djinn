@@ -29,7 +29,8 @@ page it serves, on the same computer or on a phone on the same Wi-Fi.
   the night goes (hold, lift, peak, ease, switch style), key, vocals and
   freshness.
 - **Library** of any size, with gigs and crates (a crate from a few words),
-  search, history, and crates sent to Serato.
+  search, history, crates sent to Serato, and crates, playlists, hot cues
+  and loops brought in from Serato DJ or rekordbox.
 - **18 effects** in a rack of six, on the beat.
 - **Controllers**: a Rane ONE MKII with its motor platters, or any MIDI
   controller described in a JSON file in [controllers/](controllers/).

@@ -64,8 +64,43 @@
     setTimeout(loadDevs, 600);
   }
   $effect(() => {
-    if (ui.settings) loadPlaces(), sourcesFetch();
+    if (ui.settings) loadPlaces(), sourcesFetch(), loadImport();
   });
+
+  // From Serato and rekordbox: only what djinn has no say on yet.
+  type Report = { crates: number; added: number; tracks: number; hot: number; cues: number; loops: number; bar_ones: number; missing: number };
+  let serato = $state<{ dir: string; crates: number }[]>([]);
+  let importing = $state<'serato' | 'rekordbox' | null>(null);
+  let grid = $state(false);
+  let imported = $state('');
+  const seratoCrates = $derived(serato.reduce((n, x) => n + x.crates, 0));
+  const plural = (n: number, w: string) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+  async function loadImport() {
+    const r = await fetch('/api/import').catch(() => null);
+    if (r?.ok) serato = (await r.json()).serato;
+  }
+  async function runImport(from: 'serato' | 'rekordbox', body?: File) {
+    if (importing) return;
+    importing = from;
+    imported = '';
+    const r = await fetch(`/api/import?from=${from}&grid=${grid ? 1 : 0}`, { method: 'POST', body }).catch(() => null);
+    importing = null;
+    if (!r?.ok) return toast(r ? await r.text() : 'no answer');
+    const x: Report = await r.json();
+    const marks = [x.hot && plural(x.hot, 'hot cue'), x.cues && plural(x.cues, 'cue'), x.loops && plural(x.loops, 'loop'), x.bar_ones && `bar 1 on ${plural(x.bar_ones, 'track')}`].filter(Boolean).join(', ');
+    imported = [
+      `${from === 'serato' ? 'Serato' : 'rekordbox'}: ${plural(x.crates, 'crate')}${x.added ? ` (${plural(x.added, 'track')} added)` : ''}`,
+      x.tracks ? `${plural(x.tracks, 'track')} given ${marks}` : 'nothing new to mark',
+      x.missing ? `${plural(x.missing, 'track')} not in the library` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  function pickXml(el: HTMLInputElement) {
+    const f = el.files?.[0];
+    el.value = '';
+    if (f) runImport('rekordbox', f);
+  }
   // Again when the output moves: the Rane taking it or letting it go.
   const device = $derived(S()?.device);
   $effect(() => {
@@ -264,6 +299,24 @@
             <button class="scard add" onclick={() => (adding = true)}><Icon name="plus" /><span class="sname"><b>Server…</b></span></button>
           {/if}
         </div>
+        <h3>Import</h3>
+        <div class="scards">
+          <button class="scard" class:off={!serato.length} disabled={!serato.length || !!importing} onclick={() => runImport('serato')}>
+            <Icon name="disc-3" />
+            <span class="sname"><b>Serato DJ</b><small>{serato.length ? `${plural(seratoCrates, 'crate')} · hot cues, loops` : 'No Serato library on this computer'}</small></span>
+            <span class="sval">{importing === 'serato' ? 'importing…' : serato.length ? 'Import' : ''}</span>
+          </button>
+          <label class="scard add" class:off={!!importing}>
+            <Icon name="arrow-up-from-line" />
+            <span class="sname"><b>{importing === 'rekordbox' ? 'importing…' : 'rekordbox.xml…'}</b><small>In rekordbox: File › Export Collection in xml format</small></span>
+            <input type="file" accept=".xml,text/xml,application/xml" hidden disabled={!!importing} onchange={(e) => pickXml(e.currentTarget)} />
+          </label>
+          <button class="acard" class:on={grid} aria-pressed={grid} onclick={() => (grid = !grid)}>
+            <b>Bar 1 from their beat grids</b><span class="sval">{grid ? 'on' : 'off'}</span>
+          </button>
+        </div>
+        <small class="shint">Cues, loops and bar 1 only where djinn has none yet; crates of the same name take the tracks they lack.</small>
+        {#if imported}<p class="simp">{imported}</p>{/if}
         <h3>Analysis{#if L?.scanning}<span class="spill">scanning</span>{/if}</h3>
         {#if C}
           <div class="scard static comp">
