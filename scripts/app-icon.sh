@@ -1,6 +1,6 @@
 #!/bin/sh
 # zig/app/seyir.icns from zig/app/icon-full.svg (and icon-small.svg at 16 and
-# 32 px, where the record's grooves would blur). Needs rsvg-convert (librsvg).
+# 32 px, where the full spiral would blur). Needs rsvg-convert (librsvg).
 set -e
 cd "$(dirname "$0")/../zig/app"
 set_dir=$(mktemp -d)/seyir.iconset
