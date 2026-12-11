@@ -9,6 +9,7 @@ body.phone #toast { top: calc(60px + env(safe-area-inset-top)); bottom: auto; ma
 }
 .ph-top .vgear { width: 38px; height: 38px; }
 .ph-top .vgear svg { width: 18px; height: 18px; }
+.ph-top .vrec { height: 38px; }
 .ph-brand { display: inline-flex; align-items: center; gap: .45rem; font-weight: 750; font-size: .95rem; letter-spacing: .02em; }
 .ph-brand img { width: 24px; height: 24px; }
 .ph-gig { font-size: .86rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

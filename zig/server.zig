@@ -127,6 +127,8 @@ pub const Server = struct {
     pad_mode: [2]std.atomic.Value(PadMode) = @splat(.init(.cues)),
     /// The effects the page's rack and the Rane's FX section share.
     rack: djinn.rack.Rack = .{},
+    /// The set recorded, from the engine's tap.
+    recorder: djinn.record.Recorder,
     /// Changes whenever a deck's track or its analysis does: the page then
     /// asks for its waveform.
     tracks_shown: [2]std.atomic.Value(u32) = @splat(.init(0)),
@@ -219,6 +221,7 @@ pub const Server = struct {
             .beats = beat_cache,
             .sections = section_cache,
             .spec = .{ .engine = engine },
+            .recorder = .{ .gpa = gpa, .io = io, .tap = &engine.rec },
         };
     }
 
@@ -228,6 +231,7 @@ pub const Server = struct {
 
     pub fn deinit(s: *Server) void {
         s.tasks.cancel(s.io);
+        s.recorder.deinit();
         if (s.stream) |*x| x.deinit();
         s.flushMarks();
         if (s.marks_dir) |d| d.close(s.io);
@@ -256,6 +260,7 @@ pub const Server = struct {
         if (s.marks_dir != null) s.tasks.concurrent(s.io, keepMarks, .{s}) catch log.warn("marks are not kept: no thread", .{});
         s.tasks.concurrent(s.io, freeRetired, .{s}) catch log.warn("replaced tracks are freed only on the next command: no thread", .{});
         if (s.lists != null) s.tasks.concurrent(s.io, keepHistory, .{s}) catch log.warn("no history: no thread", .{});
+        s.tasks.concurrent(s.io, keepRecording, .{s}) catch log.warn("no recording: no thread", .{});
         var listener = try address.listen(s.io, .{ .reuse_address = true });
         defer listener.deinit(s.io);
         while (true) {
@@ -436,7 +441,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, pad_mode, rack, paddle, xfade, master, quantize, stem_echo, level_match, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, pad_mode, rack, paddle, xfade, master, quantize, stem_echo, level_match, cue, hotcue, hotcue_clear, loop, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range, record },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -472,6 +477,8 @@ pub const Server = struct {
         range: ?[2]u32 = null,
         /// `plan` of kind custom: the id of one of the transitions kept.
         transition: ?[]const u8 = null,
+        /// `record`: the file's name, without its extension.
+        name: ?[]const u8 = null,
     };
 
     const Mine = struct { start: f32, label: []const u8 = "" };
@@ -498,6 +505,7 @@ pub const Server = struct {
             .analysis => return s.setAnalysis(c.pass orelse return error.MissingValue, c.on orelse return error.MissingValue),
             .bpm_range => return s.setBpmRange(c.range orelse return error.MissingValue),
             .rack => return s.setRack(c),
+            .record => return s.setRecord(c.on orelse return error.MissingValue, c.name),
             else => {},
         }
         const d: u1 = @intFromEnum(c.deck orelse return error.MissingDeck);
@@ -569,7 +577,7 @@ pub const Server = struct {
                     .shape = &shape,
                 });
             },
-            .xfade, .master, .quantize, .stem_echo, .level_match, .plan_cancel, .analysis, .bpm_range, .rack => unreachable,
+            .xfade, .master, .quantize, .stem_echo, .level_match, .plan_cancel, .analysis, .bpm_range, .rack, .record => unreachable,
         }
     }
 
@@ -1087,6 +1095,63 @@ pub const Server = struct {
         }
     }
 
+    /// The set from now into `~/Music/djinn Recordings/<name>.wav`, or no
+    /// more. Not with a mixer in hardware: nothing here hears its mix.
+    fn setRecord(s: *Server, on: bool, name: ?[]const u8) !void {
+        if (!on) return s.recorder.stop();
+        const e = s.engine;
+        if (e.split.load(.monotonic)) return error.MixedInHardware;
+        const home = s.home orelse return error.NoHome;
+        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const dir = try std.fmt.bufPrint(&dir_buf, "{s}/Music/{s}", .{ home, djinn.record.folder });
+        var name_buf: [120]u8 = undefined;
+        const n = fileName(name orelse "", &name_buf);
+        try s.recorder.start(dir, n, e.sample_rate.load(.monotonic));
+        log.info("recording into {s}/{s}.wav", .{ dir, n });
+    }
+
+    /// While recording: the tap into the file, and each track as it is
+    /// heard (playing, its fader and the crossfader up) into the tracklist.
+    fn keepRecording(s: *Server) void {
+        const e = s.engine;
+        const r = &s.recorder;
+        // The load each deck's track came with, once in the tracklist.
+        var noted: [2]?u32 = .{ null, null };
+        while (true) {
+            s.io.sleep(.fromMilliseconds(100), .awake) catch return;
+            const rate = r.rateIf() orelse {
+                noted = .{ null, null };
+                continue;
+            };
+            r.pump();
+            if (e.split.load(.monotonic) or e.sample_rate.load(.monotonic) != rate) {
+                r.stopFor("the output changed");
+                continue;
+            }
+            const xg = djinn.mixer.xfadeGains(e.xfade.load(.monotonic));
+            for (&noted, 0..) |*x, d| {
+                const k = &e.decks[d];
+                const n = s.loads[d].load(.monotonic);
+                if (x.* == n or !k.playing.load(.monotonic) or k.gain.load(.monotonic) * xg[d] < 0.1) continue;
+                x.* = n;
+                var buf: [512]u8 = undefined;
+                const id = s.lib_ids[d].load(.monotonic);
+                const said = if (s.library) |lib| (if (id != lib_none) lib.credit(id, &buf) else "") else "";
+                r.note(if (said.len > 0) said else s.deckName(@intCast(d), &buf)) catch |err| log.warn("tracklist: {t}", .{err});
+            }
+        }
+    }
+
+    /// The file name of deck `d`'s track, in `buf`.
+    fn deckName(s: *Server, d: u1, buf: []u8) []const u8 {
+        s.engine.lock.lockUncancelable(s.io);
+        defer s.engine.lock.unlock(s.io);
+        const t = s.engine.loaded[d] orelse return "";
+        const n = @min(t.name.len, buf.len);
+        @memcpy(buf[0..n], t.name[0..n]);
+        return buf[0..n];
+    }
+
     fn keepMarks(s: *Server) void {
         while (true) {
             s.io.sleep(.fromMilliseconds(500), .awake) catch return;
@@ -1208,6 +1273,8 @@ pub const Server = struct {
         const device = s.out.deviceName(&device_buf);
         var key_bufs: [2][32]u8 = undefined;
         var taken_bufs: [2][djinn.plan.controls][]const u8 = undefined;
+        var rec_buf: [256]u8 = undefined;
+        const rec = s.recorder.view(&rec_buf);
         // Outside the engine's lock: the library's is taken with it only after.
         var reaches: [2]Library.Reach = @splat(.local);
         if (s.library) |lib| for (&reaches, &s.lib_ids) |*r, *id| {
@@ -1292,6 +1359,7 @@ pub const Server = struct {
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take() },
             .decks = .{ .a = decks[0], .b = decks[1] },
             .plan = planMsg(e, &taken_bufs),
+            .record = .{ .can = !e.split.load(.monotonic), .on = rec.on, .secs = rec.secs, .file = rec.file, .gaps = rec.gaps, .failed = rec.failed },
             .library = if (s.library) |l| @as(?LibraryMsg, .{
                 .cursor = opt(l.cursor.load(.monotonic)),
                 .row = opt(l.cursor_row.load(.monotonic)),
@@ -2328,6 +2396,19 @@ fn queryParam(query: []const u8, key: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, kv[0..eq], key)) return kv[eq + 1 ..];
     }
     return null;
+}
+
+/// `name` as a file's: no path, nor what a file system refuses; "djinn" if
+/// nothing is left.
+fn fileName(name: []const u8, buf: []u8) []const u8 {
+    var n: usize = 0;
+    for (name) |c| {
+        if (n == buf.len) break;
+        buf[n] = if (c < 0x20 or std.mem.indexOfScalar(u8, "/\\:*?\"<>|", c) != null) '-' else c;
+        n += 1;
+    }
+    const t = std.mem.trim(u8, buf[0..n], " .");
+    return if (t.len == 0) "djinn" else t;
 }
 
 fn eql(a: []const u8, b: []const u8) bool {

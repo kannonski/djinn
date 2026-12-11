@@ -5,6 +5,7 @@
   import { cycleLayout, LAYOUT_NAME, LAYOUTS, setDig, ui, type Layout } from '../lib/ui.svelte';
   import { NIGHT, clockNow, gigTonight, nightOn, nightPlayed } from '../lib/tonight.svelte';
   import Phase from './Phase.svelte';
+  import Rec from './Rec.svelte';
   import type { IconName } from '../lib/icons';
   import Icon from './Icon.svelte';
 
@@ -47,6 +48,7 @@
       <button class:on={ui.dig} aria-pressed={ui.dig} onclick={() => setDig(true)}>Dig</button>
     </span>
   {/if}
+  <Rec />
   <span class="tclock">{clock}</span>
   <span class="vled" class:on={live.connected} title={conn}></span>
   <button class="vgear" aria-label="Layout: {LAYOUT_NAME[ui.layout]}, next {LAYOUT_NAME[nextOne]}" title="{LAYOUT_NAME[ui.layout]} → {LAYOUT_NAME[nextOne]}" onclick={cycleLayout}>

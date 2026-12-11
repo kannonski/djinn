@@ -13,6 +13,7 @@
   import PhoneNow from './PhoneNow.svelte';
   import PhoneNext from './PhoneNext.svelte';
   import PhoneLib from './PhoneLib.svelte';
+  import Rec from './Rec.svelte';
 
   // The picks come from the journey.
   onMount(() => void (JY.on || jyShow(true)));
@@ -32,6 +33,7 @@
     {#if gig}<b class="ph-gig">{gig}</b>{/if}
     {#if on}<span class="ph-night"><b>{nightPlayed()}</b> · {NIGHT.energy.length} {NIGHT.energy.length === 1 ? 'track' : 'tracks'}</span>{/if}
     <span class="tgap"></span>
+    <Rec />
     <span class="tclock">{clockNow()}</span>
     <span class="vled" class:on={live.connected} title={live.connected ? 'live' : 'connecting'}></span>
     <button class="vgear" aria-label="The desk" title="The desk" onclick={() => setDesk(true)}><Icon name="layout-panel-left" /></button>

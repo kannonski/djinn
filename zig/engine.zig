@@ -16,6 +16,7 @@ const stretch = @import("stretch.zig");
 const sync = @import("sync.zig");
 const effects = @import("fx.zig");
 const plan = @import("plan.zig");
+const record = @import("record.zig");
 const analysis = @import("analysis.zig");
 const Analysis = analysis.Analysis;
 const Allocator = std.mem.Allocator;
@@ -565,6 +566,8 @@ pub const Engine = struct {
     /// Each deck on its own pair of outputs (1-2 and 3-4) as it plays,
     /// for a mixer in hardware: no EQ, faders or master here.
     split: std.atomic.Value(bool) = .init(false),
+    /// The master, for a recording (record.zig): none with `split`.
+    rec: record.Tap = .{},
     /// Hot cues jump to the cue itself, not to the point near it that keeps
     /// the beat: a controller's pads, tapped for stutters.
     exact_cues: std.atomic.Value(bool) = .init(false),
@@ -616,6 +619,8 @@ pub const Engine = struct {
             t.* = null;
         };
         e.loaded = .{ null, null };
+        e.gpa.free(e.rec.buf);
+        e.rec.buf = &.{};
     }
 
     fn sendLocked(e: *Engine, cmd: Cmd) void {
@@ -1589,6 +1594,7 @@ pub const Proc = struct {
             e.meters[d].bump(@max(deck_peak[2 * d], deck_peak[2 * d + 1]));
         }
         e.meters[2].bump(if (split) @reduce(.Max, peaks.deck) else peaks.master);
+        if (!split) e.rec.put(out, channels);
     }
 
     /// Where deck `d` is in its beats over the `m` frames just rendered,
@@ -4113,6 +4119,29 @@ test "a roll plan rolls A 3/4 of a beat over the bar before; B starts on the bar
     // A's roll as it was, for its next track.
     try std.testing.expect(!e.decks[0].fx[rl].on.load(.monotonic));
     try std.testing.expectEqual(effects.defaults[rl].beats, e.decks[0].fx[rl].beats.load(.monotonic));
+}
+
+test "the master goes to the recording's tap as it plays; with a mixer in hardware nothing does" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    e.rec.buf = try gpa.alloc(f32, 2 * record.Tap.cap);
+    e.rec.on.store(true, .seq_cst);
+    var y: [4 * 256]f32 = undefined;
+    for (0..20) |_| proc.render(&e, &y, 4);
+    try std.testing.expectEqual(@as(u64, 20 * 256), e.rec.tail.load(.monotonic));
+    const at = 2 * (19 * 256);
+    for (0..256) |i| {
+        try std.testing.expectEqual(y[4 * i], e.rec.buf[at + 2 * i]);
+        try std.testing.expectEqual(y[4 * i + 1], e.rec.buf[at + 2 * i + 1]);
+    }
+    try std.testing.expect(@reduce(.Max, @abs(@as(@Vector(2 * 256, f32), e.rec.buf[at..][0 .. 2 * 256].*))) > 0);
+    e.split.store(true, .monotonic);
+    proc.render(&e, &y, 4);
+    try std.testing.expectEqual(@as(u64, 20 * 256), e.rec.tail.load(.monotonic));
 }
 
 test "a roll plan cancelled while A rolls lets the roll go at once" {

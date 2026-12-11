@@ -641,6 +641,22 @@ pub const Library = struct {
         return baseName(l.path(id));
     }
 
+    /// "Artist - Title" by its tags, else its file name, in `buf`.
+    pub fn credit(l: *Library, id: u32, buf: []u8) []const u8 {
+        l.lock.lockSharedUncancelable(l.io);
+        defer l.lock.unlockShared(l.io);
+        if (id >= l.paths.items.len) return "";
+        const t = l.tracks.slice();
+        const title = tag(t, id, 0);
+        const artist = tag(t, id, 1);
+        return (if (title.len == 0)
+            std.fmt.bufPrint(buf, "{s}", .{baseName(l.paths.items[id])})
+        else if (artist.len == 0)
+            std.fmt.bufPrint(buf, "{s}", .{title})
+        else
+            std.fmt.bufPrint(buf, "{s} - {s}", .{ artist, title })) catch buf;
+    }
+
     fn baseName(p: []const u8) []const u8 {
         const b = std.fs.path.basename(p);
         return b[0 .. b.len - std.fs.path.extension(b).len];
@@ -1680,6 +1696,8 @@ pub const Library = struct {
                 break;
             } orelse break;
             if (e.basename.len == 0 or e.basename[0] == '.') continue;
+            // The set recorded: not a track to play.
+            if (e.kind == .directory and std.mem.eql(u8, e.basename, djinn.record.folder)) continue;
             switch (e.kind) {
                 .directory => {
                     walker.enter(io, e) catch |err| {

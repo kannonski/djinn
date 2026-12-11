@@ -34,6 +34,8 @@ page it serves, on the same computer or on a phone on the same Wi-Fi.
 - **Controllers**: a Rane ONE MKII with its motor platters, or any MIDI
   controller described in a JSON file in [controllers/](controllers/).
 - **Phone**: scan the QR code in Settings to play from a phone.
+- **Recording**: REC records the set to a 24-bit WAV with its tracklist and
+  a cue sheet, in Music/djinn Recordings.
 
 The journey: where the night goes, and the tracks that take it there from the
 one playing.

@@ -139,6 +139,21 @@ export interface State {
   plan: PlanState | null;
   library: LibraryState | null;
   computer: Computer;
+  record: RecordState;
+}
+
+/** The set recorded into ~/Music/djinn Recordings: the master as heard, with
+ * a tracklist. Not `can` while the decks go to a mixer in hardware. */
+export interface RecordState {
+  can: boolean;
+  on: boolean;
+  secs: number;
+  /** The recording's file name, or the last one's. */
+  file: string | null;
+  /** Seconds of silence where the disk fell behind. */
+  gaps: number;
+  /** Why the last one stopped, if it was not asked to. */
+  failed: string | null;
 }
 
 /** Which models run while a deck plays. Where djinn-stems splits `need`
@@ -183,7 +198,9 @@ export type Command =
   | { type: 'unload'; deck: DeckId }
   | { type: 'analysis'; pass: Pass; on: boolean }
   | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number; transition?: string }
-  | { type: 'plan_cancel' };
+  | { type: 'plan_cancel' }
+  /** `name`: the file's, without its extension. */
+  | { type: 'record'; on: boolean; name?: string };
 
 /** Base64 of one byte a point, `rate` points a second. */
 export type Bands = { rate: number; low: string; mid: string; high: string };

@@ -264,6 +264,20 @@ Zig's own math and the changes above, so outputs differ in the last bits
   lets go of are freed within 250 ms; they waited for the engine's next
   command, 330 MB of them after a run of loads. The library's analysis mixes each track down in place and
   hands back the rest before analysing it: peak 0.95 GB, 6 tracks at a time.
+- Recording the set (`zig/record.zig`): `record` with `on` (and `name`, the
+  file's, which the page makes from the date, the time and tonight's gig)
+  writes the master as heard, after its fader and soft clip, to a 24-bit WAV in
+  `~/Music/djinn Recordings/` (`name 2` and on when taken; the library
+  leaves the folder out). The audio thread copies each block into a 6 s ring
+  and never waits; a task drains it every 100 ms. A full ring drops the
+  block, and the file gets silence as long, so the tracklist keeps time; the
+  state's `record.gaps` counts it. The header is made whole each second, so
+  a crash loses a second at most; past 4 GiB (6.2 hours at 48 kHz) it is
+  RF64. A track goes into `name.txt` (`1:02:03 Artist - Title`) and
+  `name.cue` when it is first heard: playing, its fader times the
+  crossfader's gain at 0.1 or more. A full disk or another sample rate stops
+  it and says why (`record.failed`). Not with the decks split to a mixer in
+  hardware (`record.can` false): nothing here hears that mix.
 
 The host logs, and Settings › Phones shows as a QR code, the page at this
 computer's IPv4 on the LAN (an Ethernet or Wi-Fi one first, never a VPN's,

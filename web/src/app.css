@@ -54,6 +54,19 @@ body {
 }
 .vgear svg { width: 16px; height: 16px; stroke-width: 2; }
 .vgear.on { border-color: var(--acc); color: #ffc65c; }
+.vrec {
+  appearance: none; cursor: pointer; display: inline-flex; align-items: center; gap: .4rem; height: 30px; padding: 0 .6rem; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--raised); color: var(--dim); font: inherit; font-size: .74rem; font-weight: 700;
+  letter-spacing: .04em; font-variant-numeric: tabular-nums; flex: none; white-space: nowrap;
+}
+.vrec i { width: 9px; height: 9px; border-radius: 50%; border: 2px solid #f87171; }
+.vrec.on { color: var(--ink); border-color: #f8717188; }
+.vrec.on i { background: #f87171; animation: vrec 1.6s ease-in-out infinite; }
+.vrec.ask { background: #f87171; border-color: #f87171; color: #1a0505; }
+.vrec.ask i { border-color: #1a0505; background: #1a0505; animation: none; }
+.vrec:disabled { cursor: default; opacity: .4; }
+@keyframes vrec { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .vrec.on i { animation: none; } }
 
 /* ── settings: a drawer on the right, a sheet on a phone ── */
 .sdim { position: fixed; inset: 0; z-index: 40; background: #0008; }
