@@ -53,6 +53,13 @@ body.phone #toast { top: calc(60px + env(safe-area-inset-top)); bottom: auto; ma
   border: 1px solid var(--line); background: var(--raised); color: var(--ink);
 }
 .pn-play .icon { width: 19px; height: 19px; }
+.pn-skip {
+  appearance: none; flex: none; height: 44px; padding: 0 .85rem 0 .7rem; border-radius: 22px; cursor: pointer; display: flex; align-items: center; gap: .4rem;
+  border: 1px solid var(--line); background: var(--raised); color: var(--ink); font: inherit; font-size: .78rem; font-weight: 700;
+}
+.pn-skip .icon { width: 17px; height: 17px; }
+.pn-skip span { color: var(--sec, var(--dim)); }
+.pn-skip b { margin-left: .3em; color: var(--ink); font-variant-numeric: tabular-nums; }
 .pn-play:not(.on) { background: var(--acc); color: var(--on-acc); border-color: transparent; }
 .pn-play:not(.on) .icon { fill: currentColor; }
 .pn-title {
@@ -126,13 +133,21 @@ body.phone #toast { top: calc(60px + env(safe-area-inset-top)); bottom: auto; ma
 .pn-side .icon { width: 21px; height: 21px; }
 .pn-side small { font-size: .7rem; font-weight: 700; color: var(--dim); }
 .pn-side:disabled { opacity: .4; cursor: default; }
-.pn-master {
-  display: flex; align-items: center; gap: .8rem; padding: .55rem 1.1rem; border-radius: 15px;
-  background: var(--panel); border: 1px solid var(--line); color: var(--dim);
-}
+.pn-master { padding: .55rem 1.1rem; border-radius: 15px; background: var(--panel); border: 1px solid var(--line); color: var(--dim); }
+.pn-master label { display: flex; align-items: center; gap: .8rem; }
 .pn-master .icon { width: 19px; height: 19px; }
 .pn-master input { flex: 1; min-width: 0; height: 36px; accent-color: var(--acc); }
-.pn-master b { width: 2.2em; text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
+.pn-master label b { width: 2.2em; text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
+.pn-lv { display: flex; align-items: center; gap: .55rem; min-height: 34px; font-size: .82rem; color: var(--ink); }
+.pn-lv i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--cue); box-shadow: 0 0 8px var(--cue); }
+.pn-lv.warn i { background: var(--acc); box-shadow: 0 0 8px var(--acc); }
+.pn-lv.bad i { background: var(--doubt); box-shadow: 0 0 8px var(--doubt); animation: lvbad 1s steps(2) infinite; }
+@keyframes lvbad { 50% { opacity: .35; } }
+.pn-lv span { flex: 1; min-width: 0; }
+.pn-lv button {
+  appearance: none; flex: none; height: 30px; padding: 0 .9rem; border-radius: 9px; border: 1px solid var(--acc); background: #2a2218; color: #ffc65c;
+  font: inherit; font-size: .78rem; font-weight: 750; cursor: pointer;
+}
 
 /* Next: where the night goes, and the picks */
 .px-go { display: grid; grid-template-columns: repeat(5, 1fr); gap: .35rem; }

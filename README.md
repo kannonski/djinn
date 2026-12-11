@@ -38,7 +38,10 @@ page it serves, on the same computer or on a phone on the same Wi-Fi.
   hand and B under the right, on any layout (Settings → Controls, or `?`).
 - **Phone**: scan the QR code in Settings to play from a phone, and mix a
   blend, stems or your own transition by hand with one fader: djinn moves
-  the volumes, lows, stems and tempo where the transition has them.
+  the volumes, lows, stems and tempo where the transition has them. Skip to
+  the next phrase on the beat; a light says whether the levels are right.
+- **Levels**: each track loaded is trimmed to the one playing, or to
+  −10 LUFS, and the incoming track's tone matched during a mix.
 - **Recording**: REC records the set to a 24-bit WAV with its tracklist and
   a cue sheet, in Music/djinn Recordings.
 

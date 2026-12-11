@@ -13,6 +13,7 @@
   import { PH, deckName, spent, split } from '../lib/conduct.svelte';
   import Icon from './Icon.svelte';
   import Ride from './Ride.svelte';
+  import Levels from './Levels.svelte';
 
   // Re-read each frame while a deck moves.
   const P = $derived((void tick.n, S() ? planShown() : null));
@@ -97,6 +98,20 @@
     if (p && p.state === 'plan' && !PL.pend) p.peek ? nextGo(true) : planSend(p.at);
   }
   const toggle = () => ko?.loaded && send({ type: ko.playing ? 'pause' : 'play', deck: out });
+  // The next phrase: a section, or the next 16 bars, at least a bar ahead and
+  // before the bar an armed mix starts on. The jump keeps the beat and the bar.
+  const skip = $derived.by(() => {
+    void tick.n;
+    const t = decks[out];
+    if (!ko?.loaded || !t?.gridOk || running) return null;
+    const bar = Math.floor(barNow(out)), pads = t.pads ?? [];
+    const end = armed && P ? P.at - (P.kind === 'roll' ? P.len : 0) - 1 : Math.floor(t.barsIn) - 1;
+    const pad = pads.find((x) => x.bar > bar + 1);
+    const at = Math.min(pad?.bar ?? Infinity, 1 + 16 * (Math.floor(bar / 16) + 1));
+    if (!(at <= end)) return null;
+    return { bar: at, name: pads.find((x) => x.bar === at)?.name || 'bar' };
+  });
+  const skipTo = () => skip && decks[out] && send({ type: 'jump', deck: out, at: barBeat(decks[out]!, skip.bar) });
   // A blend, stems or custom mix can be ridden by hand.
   const rideKind = $derived.by(() => {
     const k = S()?.plan?.kind ?? P?.kind;
@@ -109,6 +124,11 @@
     <div class="pn-head">
       <span class="deck-tag">{out.toUpperCase()}</span>
       <span class="pn-sec">{now.sec || (ko?.playing ? 'playing' : 'ready')}{#if now.bar}<em>bar {now.bar}</em>{/if}</span>
+      {#if skip}
+        <button class="pn-skip" style:--sec={LABEL_INK[skip.name] ?? null} aria-label="Skip to {skip.name} {skip.bar}" title="Next phrase: on the beat" onclick={skipTo}
+          ><Icon name="skip-forward" /><span>{skip.name}<b>{skip.bar}</b></span></button
+        >
+      {/if}
       <button class="pn-play" class:on={ko?.playing} aria-label={ko?.playing ? 'Pause' : 'Play'} onclick={toggle}><Icon name={ko?.playing ? 'pause' : 'play'} /></button>
     </div>
     <h1 class="pn-title">{now.title}</h1>
@@ -201,9 +221,12 @@
 {/if}
 
 {#if S()}
-  <label class="pn-master">
-    <Icon name="volume-2" />
-    <input type="range" min="0" max="1" step="0.01" value={S()!.master} aria-label="Master volume" oninput={(e) => send({ type: 'master', value: +e.currentTarget.value })} />
-    <b>{Math.round(S()!.master * 100)}</b>
-  </label>
+  <div class="pn-master">
+    <Levels {out} {to} />
+    <label>
+      <Icon name="volume-2" />
+      <input type="range" min="0" max="1" step="0.01" value={S()!.master} aria-label="Master volume" oninput={(e) => send({ type: 'master', value: +e.currentTarget.value })} />
+      <b>{Math.round(S()!.master * 100)}</b>
+    </label>
+  </div>
 {/if}

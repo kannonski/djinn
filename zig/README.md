@@ -463,7 +463,12 @@ On the phone, a blend, stems or custom transition can be ridden by hand
 on A's next bar; where the finger is, the controls and the tempo are where
 the plan has them that far through, held when it lets go, smoothed so that
 the whole way takes at least 0.25 s; at the end the plan is done. Run on lets
-A's beats take it on from there.
+A's beats take it on from there. The phone's deck playing has a skip to its
+next phrase (its next section, or the next 16 bars, at least a bar ahead and
+before an armed mix's bar), made on the beat as a pad's jump is; and over the
+master, a light for the levels (`docs/domain.md`). The state's `levels.hot`
+is the master's peak before its soft clip over the last 3 s, the same for
+every page; each deck's `lufs`, its track's loudness.
 B comes in on the bar it is cued on, which its pads set, or on the section
 of a pick. Each deck: its name, ⓘ, the tempo large (its pitch under it),
 the key large (its name under it), ♪ (key lock), the beat counter and ⏏ (`unload`, refused while the deck plays: its marks are

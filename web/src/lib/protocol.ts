@@ -35,6 +35,8 @@ export interface DeckState {
   playing: boolean;
   gain: number;
   trim: number;
+  /** Its track's loudness, LUFS, once measured. */
+  lufs: number | null;
   pitch: number;
   keylock: boolean;
   sync: boolean;
@@ -136,7 +138,8 @@ export interface State {
   /** Changes when the transitions kept do: ask /api/transitions again. */
   transitions: number;
   rack: RackState;
-  levels: { a: number; b: number; master: number };
+  /** Peaks since the last state; `hot`: the master's before its soft clip, held 3 s (over 1, it clips). */
+  levels: { a: number; b: number; master: number; hot: number };
   decks: Record<DeckId, DeckState>;
   plan: PlanState | null;
   library: LibraryState | null;
@@ -180,6 +183,7 @@ export type Command =
   | { type: 'seek'; deck: DeckId; secs: number }
   | { type: 'pitch'; deck: DeckId; value: number }
   | { type: 'keylock'; deck: DeckId; on: boolean }
+  | { type: 'trim'; deck: DeckId; value: number }
   | { type: 'sync'; deck: DeckId; on: boolean }
   /** The CDJ cue button: `on` pressed, then released. */
   | { type: 'cue'; deck: DeckId; on: boolean }

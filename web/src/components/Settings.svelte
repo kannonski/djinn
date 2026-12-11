@@ -243,7 +243,7 @@
             </button>
           {/each}
         </div>
-        <h3>Armed mixes</h3>
+        <h3>Levels: each load and mix</h3>
         <div class="stwo">
           {#each [true, false] as on}
             <button class="swave" class:on={S()?.level_match === on} onclick={() => send({ type: 'level_match', on })}>

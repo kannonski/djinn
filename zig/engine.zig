@@ -597,9 +597,13 @@ pub const Engine = struct {
     /// kind as it runs (a stems plan may blend).
     plan_at: F32 = .init(std.math.nan(f32)),
     plan_kind: std.atomic.Value(plan.Kind) = .init(.cut),
-    /// An armed mix matches the incoming track to the outgoing one: its
-    /// trim to its loudness, its EQ to its tone while both sound. Not split.
+    /// A load brings its track to `load_lufs`, and an armed mix matches
+    /// the incoming track to the outgoing one: its trim to its loudness, its
+    /// EQ to its tone while both sound. Not split.
     level_match: std.atomic.Value(bool) = .init(true),
+    /// The master's peak before its soft clip over the last `hot_secs`: over
+    /// 1, the clip is at work.
+    master_hot: F32 = .init(0),
     /// The running plan's match, dB: the incoming trim, then its lows, mids
     /// and highs; NaN without one.
     plan_match: [4]F32 = @splat(.init(std.math.nan(f32))),
@@ -965,6 +969,10 @@ pub const Proc = struct {
     glide: ?Glide = null,
     /// How far through a plan ridden by hand is, 0 to 1: its glide keeps there.
     ride_x: ?f64 = null,
+    /// A track loaded whose level is still to set, once its loudness is known.
+    level_due: [2]bool = .{ false, false },
+    hot: f32 = 0,
+    hot_left: usize = 0,
     /// A handover not started yet: the deck it ends on, and its length.
     pending_glide: ?struct { to: u1, beats: f32 } = null,
     plan_run: ?PlanRun = null,
@@ -1055,6 +1063,7 @@ pub const Proc = struct {
                 p.putBack(e, null, c.deck);
                 // A level matched to the track before is not this one's.
                 e.decks[c.deck].trim.store(1, .monotonic);
+                p.level_due[c.deck] = c.track != null;
                 if (p.tracks[c.deck]) |old| {
                     // Cannot fail: each load in `cmds` retires at most one track
                     // and both rings have the same capacity.
@@ -1363,6 +1372,23 @@ pub const Proc = struct {
         p.jump(d, at);
     }
 
+    /// Brings deck `d`'s track to the other deck's level if it plays, as an
+    /// armed mix would, else to `load_lufs`; once its loudness is known,
+    /// unless it plays by then or its trim was moved.
+    fn loadLevel(p: *Proc, e: *Engine, d: u1) void {
+        const t = p.tracks[d] orelse {
+            p.level_due[d] = false;
+            return;
+        };
+        if (!t.analysed.load(.acquire)) return;
+        p.level_due[d] = false;
+        if (p.playing[d] or !e.level_match.load(.monotonic) or e.split.load(.monotonic)) return;
+        if (e.decks[d].trim.load(.monotonic) != 1) return;
+        const o = 1 - d;
+        const m = if (p.playing[o]) if (p.tracks[o]) |ot| matchOf(ot, t, e.decks[o].trim.load(.monotonic)) else null else null;
+        e.decks[d].trim.store(if (m) |x| x.trim else loadTrim(t), .monotonic);
+    }
+
     fn setLeap(p: *Proc, e: *Engine, d: u1, to: ?f64) void {
         p.leaps[d] = if (to) |x| .{ .to = x, .at = null } else null;
         e.decks[d].jump_to.store(if (to) |x| @floatCast(x) else std.math.nan(f32), .monotonic);
@@ -1575,6 +1601,7 @@ pub const Proc = struct {
         for (&p.vin, &e.decks) |*v, *k| v.* = k.vinyl.on.load(.monotonic);
         const now: i64 = if (p.test_now) |c| c else if (p.vin[0] or p.vin[1]) @intCast(std.Io.Timestamp.now(e.io, .awake).toNanoseconds()) else 0;
         p.apply(e);
+        for (0..2) |d| if (p.level_due[d]) p.loadLevel(e, @intCast(d));
         var from: [2]f64 = undefined;
         for (&from, 0..) |*f, d| f.* = p.place(@intCast(d));
         var par = Params.read(e, p.playing);
@@ -1593,7 +1620,7 @@ pub const Proc = struct {
         const split = e.split.load(.monotonic);
         const trim = mixer.perDeck(par.trim[0], par.trim[1]);
         const key = mixer.perDeck(@floatFromInt(@intFromBool(par.keylock[0])), @floatFromInt(@intFromBool(par.keylock[1])));
-        var peaks: Peaks = .{ .deck = @splat(0), .master = 0 };
+        var peaks: Peaks = .{ .deck = @splat(0), .master = 0, .hot = 0 };
 
         const frames = out.len / channels;
         // On the stack: in `p`, its stores could be the smoothers' state.
@@ -1657,6 +1684,12 @@ pub const Proc = struct {
             e.meters[d].bump(@max(deck_peak[2 * d], deck_peak[2 * d + 1]));
         }
         e.meters[2].bump(if (split) @reduce(.Max, peaks.deck) else peaks.master);
+        // Held rather than taken: each page reads it alike.
+        if (peaks.hot >= p.hot or p.hot_left <= frames) {
+            p.hot = peaks.hot;
+            p.hot_left = @intFromFloat(p.sr * hot_secs);
+        } else p.hot_left -= frames;
+        e.master_hot.store(p.hot, .monotonic);
         if (!split) e.rec.put(out, channels);
     }
 
@@ -1878,7 +1911,8 @@ pub const Proc = struct {
     /// chunk, and `turn`, a record, both.
     const Part = enum { strip, out, both };
     const Levels = struct { key: V4, trim: V4, eq: [3]V4, gain: V4, filtering: bool, xfade: f32, master: f32 };
-    const Peaks = struct { deck: V4, master: f32 };
+    /// `hot`: the master's before its clip.
+    const Peaks = struct { deck: V4, master: f32, hot: f32 };
 
     /// A chunk's frames up to the effects (`.strip`) into `post`, from
     /// `post` on (`.out`), or both in one go (`.both`, no effect sounding;
@@ -1887,6 +1921,7 @@ pub const Proc = struct {
     inline fn pass(p: *Proc, comptime split: bool, comptime part: Part, post: *[2][chunk]effects.V2, m: usize, l: Levels, out: []f32, channels: usize, peaks: *Peaks) void {
         var peak = peaks.deck;
         var mpeak = peaks.master;
+        var hot = peaks.hot;
         for (0..m) |j| {
             var x: V4 = undefined;
             if (part == .out) {
@@ -1911,12 +1946,15 @@ pub const Proc = struct {
             const xg = mixer.xfadeGains(p.s_xfade.next(l.xfade));
             const y = x * mixer.perDeck(xg[0], xg[1]);
             const mst = p.s_master.next(l.master);
-            const out_l = mixer.softClip((y[0] + y[2]) * mst);
-            const out_r = mixer.softClip((y[1] + y[3]) * mst);
+            const pre_l = (y[0] + y[2]) * mst;
+            const pre_r = (y[1] + y[3]) * mst;
+            hot = @max(hot, @max(@abs(pre_l), @abs(pre_r)));
+            const out_l = mixer.softClip(pre_l);
+            const out_r = mixer.softClip(pre_r);
             mpeak = @max(@max(mpeak, @abs(out_l)), @abs(out_r));
             writeFrame(out[j * channels ..][0..channels], out_l, out_r);
         }
-        peaks.* = .{ .deck = peak, .master = mpeak };
+        peaks.* = .{ .deck = peak, .master = mpeak, .hot = hot };
     }
 
     inline fn deck(p: *Proc, comptime d: u1, par: *const Params, m: usize, follow_rate: ?f32, turn: ?Ramp, need_dry: bool, need_wet: bool) void {
@@ -2343,6 +2381,20 @@ fn matchOf(out: *const Track, in: *const Track, out_trim: f32) ?Match {
     var m: Match = .{ .trim = mixer.clamp(out_trim * fromDb(std.math.clamp(a.lufs - b.lufs, -24, match_db)), 0, 2), .eq = undefined };
     for (&m.eq, a.tone, b.tone) |*g, x, y| g.* = fromDb(std.math.clamp(x - y, -match_db, match_db));
     return m;
+}
+
+/// The loudness a load brings a track to, LUFS: club masters come down to
+/// it, quieter ones up as far as their peaks allow.
+pub const load_lufs = -10;
+const hot_secs = 3;
+
+/// Trim that brings `t` to `load_lufs`; 1 without its loudness measured.
+fn loadTrim(t: *const Track) f32 {
+    const l = t.analysis.level orelse return 1;
+    var db = std.math.clamp(load_lufs - l.lufs, -24, match_db);
+    // The mono mix's peak: a channel's can be a little higher.
+    if (db > 0) db = @max(0, @min(db, -1 - t.analysis.peak_dbfs));
+    return fromDb(db);
 }
 
 fn fromDb(db: f32) f32 {
@@ -4145,6 +4197,100 @@ test "no match on split outputs, nor when it is off; a load starts at trim 1" {
     var y: [512]f32 = undefined;
     proc.render(&e, &y, 2);
     try std.testing.expectEqual(@as(f32, 1), e.decks[0].trim.load(.monotonic));
+}
+
+test "a load brings its track to the deck playing, else to -10 LUFS (a quiet one up as far as its peaks allow), once its loudness is known" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    var bb: [128]f32 = undefined;
+    var y: [512]f32 = undefined;
+    const cases = [_]struct { lufs: f32, peak: f32, db: f32 }{
+        .{ .lufs = -6, .peak = -0.2, .db = -4 },
+        .{ .lufs = -14, .peak = -8, .db = 4 },
+        .{ .lufs = -14, .peak = -3, .db = 2 },
+        .{ .lufs = -14, .peak = -0.5, .db = 0 },
+        .{ .lufs = -30, .peak = -20, .db = 6 },
+    };
+    for (cases) |c| {
+        const t = try clickTrack(gpa, steadyBeats(&bb, 0.3, 126), 0, 2);
+        t.analysis.level = .{ .lufs = c.lufs, .tone = .{ 0, 0, 0 } };
+        t.analysis.peak_dbfs = c.peak;
+        try e.load(1, t);
+        proc.render(&e, &y, 2);
+        try std.testing.expectApproxEqAbs(fromDb(c.db), e.decks[1].trim.load(.monotonic), 1e-4);
+    }
+    {
+        // A heard at -8 LUFS 6 dB down: B at -12 comes 2 dB down, its peaks aside.
+        e.loaded[0].?.analysis.level = .{ .lufs = -8, .tone = .{ 0, 0, 0 } };
+        e.decks[0].setTrim(0.5);
+        const t = try clickTrack(gpa, steadyBeats(&bb, 0.3, 126), 0, 2);
+        t.analysis.level = .{ .lufs = -12, .tone = .{ 0, 0, 0 } };
+        t.analysis.peak_dbfs = 0;
+        try e.load(1, t);
+        proc.render(&e, &y, 2);
+        try std.testing.expectApproxEqAbs(0.5 * fromDb(4), e.decks[1].trim.load(.monotonic), 1e-4);
+        e.play(0, false);
+        proc.render(&e, &y, 2);
+    }
+    // Measured after the load: set then, not once it plays or its trim moved.
+    for ([_]enum { idle, playing, moved, as_they_are }{ .idle, .playing, .moved, .as_they_are }) |how| {
+        e.level_match.store(how != .as_they_are, .monotonic);
+        const t = try clickTrack(gpa, steadyBeats(&bb, 0.3, 126), 0, 2);
+        t.analysis.level = .{ .lufs = -6, .tone = .{ 0, 0, 0 } };
+        t.analysed.store(false, .release);
+        try e.load(1, t);
+        proc.render(&e, &y, 2);
+        try std.testing.expectEqual(@as(f32, 1), e.decks[1].trim.load(.monotonic));
+        if (how == .playing) e.play(1, true);
+        if (how == .moved) e.decks[1].setTrim(0.7);
+        proc.render(&e, &y, 2);
+        t.analysed.store(true, .release);
+        proc.render(&e, &y, 2);
+        const want: f32 = switch (how) {
+            .idle => fromDb(-4),
+            .moved => 0.7,
+            .playing, .as_they_are => 1,
+        };
+        try std.testing.expectApproxEqAbs(want, e.decks[1].trim.load(.monotonic), 1e-4);
+        e.play(1, false);
+    }
+}
+
+test "the master's peak before its clip is held for 3 s" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    e.sample_rate.store(44100, .monotonic);
+    const x = try gpa.alloc(f32, 2 * 44100 * 8);
+    for (0..x.len / 2) |i| {
+        const v: f32 = 0.9 * @sin(2 * std.math.pi * 110 * @as(f32, @floatFromInt(i)) / 44100);
+        x[2 * i] = v;
+        x[2 * i + 1] = v;
+    }
+    try e.load(0, try testTrack(gpa, x));
+    var z: [512]f32 = undefined;
+    proc.render(&e, &z, 2);
+    e.decks[0].setGain(1);
+    e.decks[0].setTrim(2);
+    e.setMaster(1);
+    e.play(0, true);
+    var y = try renderSecs(gpa, &e, proc, 1);
+    const loud = e.master_hot.load(.monotonic);
+    gpa.free(y);
+    try std.testing.expect(loud > 1);
+    e.decks[0].setTrim(0.25);
+    y = try renderSecs(gpa, &e, proc, 2);
+    gpa.free(y);
+    try std.testing.expectEqual(loud, e.master_hot.load(.monotonic));
+    y = try renderSecs(gpa, &e, proc, 2);
+    gpa.free(y);
+    try std.testing.expect(e.master_hot.load(.monotonic) < loud / 4);
 }
 
 test "a control touched during a plan is the DJ's from then on" {
