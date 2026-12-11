@@ -15,6 +15,7 @@ const AudioCache = seyir_audiocache.Cache;
 const places = @import("places.zig");
 const config = @import("config.zig");
 const moved = @import("moved.zig");
+const Names = @import("names.zig").Names;
 const Share = @import("share.zig").Share;
 const ShareOptions = @import("share.zig").Options;
 const Io = std.Io;
@@ -24,6 +25,7 @@ const usage =
     \\       seyir --list-devices
     \\       seyir --analyse DIR
     \\       seyir --serve DIR [--port N] [--name NAME] [--no-download] [--rescan MIN]
+    \\       seyir --certify [--staging]
     \\
     \\  --port N         control plane port (default 8080)
     \\  --device NAME    output device, case-insensitive substring (default: the
@@ -58,6 +60,10 @@ const usage =
     \\                   as a source, under --name (default: this computer's);
     \\                   --no-download: they hold its tracks in memory only.
     \\                   SEYIR_TOKEN in the environment: the password they need
+    \\  --certify        name this computer on the LAN through the names Worker
+    \\                   (cloud/, its address in ~/.config/seyir/names) and get
+    \\                   the certificate for HTTPS from Let's Encrypt; --staging:
+    \\                   from its test service, which browsers don't trust
     \\
     \\The library is the folder picked in Settings (kept in
     \\~/.config/seyir/libraries), ~/Music until one is. What seyir learns of its
@@ -119,6 +125,8 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     var keep_stems = false;
     var analyse_dir: ?[]const u8 = null;
     var serve_dir: ?[]const u8 = null;
+    var certify = false;
+    var staging = false;
     var name_buf: [256]u8 = undefined;
     var share: ShareOptions = .{ .name = seyir.platform.hostName(&name_buf), .token = env.get("SEYIR_TOKEN") orelse env.get("DJINN_TOKEN") };
     const config_dir = try config.dir(arena, io, env);
@@ -139,6 +147,10 @@ fn play(init: std.process.Init, bundled: bool) !bool {
             analyse_dir = try value(args, &i);
         } else if (eql(a, "--serve")) {
             serve_dir = try value(args, &i);
+        } else if (eql(a, "--certify")) {
+            certify = true;
+        } else if (eql(a, "--staging")) {
+            staging = true;
         } else if (eql(a, "--name")) {
             share.name = try value(args, &i);
         } else if (eql(a, "--no-download")) {
@@ -179,6 +191,10 @@ fn play(init: std.process.Init, bundled: bool) !bool {
         }
     }
 
+    if (certify) {
+        try certifyOnly(gpa, io, config_dir orelse return error.NoConfigFolder, staging);
+        return false;
+    }
     if (analyse_dir) |d| {
         try analyseOnly(init, gpa, bundled, d);
         return false;
@@ -350,6 +366,18 @@ fn analyseOnly(init: std.process.Init, gpa: std.mem.Allocator, bundled: bool, ro
     std.log.info("{d} tracks in {s}: nothing left to analyse ({d:.0} s)", .{ l.total.load(.monotonic), root, @as(f64, @floatFromInt(t0.untilNow(io, .awake).toNanoseconds())) / 1e9 });
 }
 
+fn certifyOnly(gpa: std.mem.Allocator, io: Io, config_dir: []const u8, staging: bool) !void {
+    var n = try Names.open(gpa, io, config_dir, staging) orelse {
+        std.log.err("no names Worker: its address and access key go in {s}/names (cloud/README.md)", .{config_dir});
+        return error.NoNamesWorker;
+    };
+    defer n.deinit();
+    const name = try n.address();
+    std.log.info("named {s}", .{name});
+    const until = try n.certify();
+    std.log.info("certificate good for {d} days", .{(until - @as(u64, @intCast(@divFloor(Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s)))) / std.time.s_per_day});
+}
+
 /// The library in `root` kept analysed and served to every seyir following it.
 fn serveOnly(init: std.process.Init, gpa: std.mem.Allocator, bundled: bool, root: []const u8, port: u16, opts: ShareOptions) !void {
     const io = init.io;
@@ -481,6 +509,7 @@ test {
     _ = @import("share.zig");
     _ = @import("guard.zig");
     _ = @import("moved.zig");
+    _ = @import("names.zig");
     _ = @import("pack.zig");
     _ = @import("places.zig");
     _ = @import("config.zig");
