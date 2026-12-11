@@ -79,16 +79,17 @@ export function planShown(): Shown | null {
   if (p?.at != null && (p.state === 'running' || PL.follow)) at = Math.round(barOf(A, p.at));
   // A bar chosen: while it is still ahead.
   else if (PL.at != null && PL.at >= nearest(out)) at = PL.at;
-  else {
-    // Not before the phrase after the next bar; as set, else as late as fits.
-    const lo = phraseOf(barNow(out) + 1) + 8;
-    at = Math.max(PL.at ?? phraseOf(Math.floor(A.barsIn) + 1 - Math.max(len, 1)), lo);
-  }
+  else at = PL.at != null ? Math.max(PL.at, soonest(out)) : latestAt(A, out, len);
   const B = PL.pick != null ? (peeks.get(PL.pick)?.track ?? null) : decks[to];
   // Running, B plays from where the engine started it.
   const entry = PL.pick != null ? PL.entry : p?.state === 'running' && B?.gridOk ? Math.round(barOf(B, p.entry)) : (cueBar(to) ?? 1);
   return { out, to, A, B, peek: PL.pick != null, state: p ? p.state : 'plan', kind, tr: kind === 'custom' ? tr : null, len, at, entry, inOk: !!B?.gridOk };
 }
+
+// Not before the phrase after the next bar.
+const soonest = (out: DeckId) => phraseOf(barNow(out) + 1) + 8;
+/** The bar a plan `len` bars long starts on when none is chosen: as late as A lets it play out. */
+export const latestAt = (A: Track, out: DeckId, len: number) => Math.max(phraseOf(Math.floor(A.barsIn) + 1 - Math.max(len, 1)), soonest(out));
 
 /** Worth showing: a deck to mix into, a pick to bring in, or the engine's plan. */
 export function planUseful(): boolean {

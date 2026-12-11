@@ -1,12 +1,12 @@
 <script lang="ts">
   // Now: the track playing, big, with its sections and how long it has left;
-  // what comes next on the other deck; and the mix into it: how, and when
-  // (MIX on the section A reaches, NOW on the next bar).
-  import { other } from '../lib/protocol';
+  // what comes next on the other deck; and the mix into it: where A goes
+  // out and B comes in (their sections), how, and MIX (NOW: the next bar).
+  import { DECKS, other } from '../lib/protocol';
   import { S, pos, send } from '../lib/live.svelte';
-  import { KINDS, PL, planSend, planShown, setKind, setLen } from '../lib/plan.svelte';
+  import { KINDS, PL, latestAt, planSend, planShown, setAt, setKind, setLen } from '../lib/plan.svelte';
   import { TR, lensOf, trOf } from '../lib/transitions.svelte';
-  import { nextGo } from '../lib/next.svelte';
+  import { choose, nextGo } from '../lib/next.svelte';
   import { barBeat, barNow, decks, LABEL_INK, peeks, secOf } from '../lib/track.svelte';
   import { tick } from '../lib/ui.svelte';
   import { bpmClass, bpmOff, clamp, keyColor, keyMatch, mmss } from '../lib/util';
@@ -51,6 +51,27 @@
   });
 
   const last = $derived(spent(to) ? deckName(to)[1] : '');
+
+  // Where A can go out: its sections still ahead, and as late as the mix fits.
+  type Spot = { bar: number; name: string };
+  const outs = $derived.by((): Spot[] => {
+    if (!P || running) return [];
+    const A = P.A, min = Math.floor(barNow(out)) + 2, end = Math.floor(A.barsIn);
+    const list: Spot[] = (A.pads ?? []).filter((x) => x.bar >= min && x.bar <= end).map((x) => ({ bar: x.bar, name: x.name || 'bar' }));
+    const late = latestAt(A, out, P.kind === 'cut' ? 0 : P.len);
+    for (const [bar, name] of [[late, 'latest'], [P.at, 'bar']] as const) if (!list.some((x) => x.bar === bar)) list.push({ bar, name });
+    return list.sort((a, b) => a.bar - b.bar);
+  });
+  // Where B can come in: its sections, else every 16 bars.
+  const ins = $derived.by((): Spot[] => {
+    const B = P?.B;
+    if (!B?.gridOk || running) return [];
+    const end = Math.floor(B.barsIn);
+    const pads = B.pads?.length ? B.pads : Array.from({ length: Math.min(8, Math.ceil(end / 16)) }, (_, k) => ({ bar: 1 + 16 * k, name: '' }));
+    return pads.filter((x) => x.bar <= end).map((x) => ({ bar: x.bar, name: x.name || 'bar' }));
+  });
+  const inId = $derived(PL.pick ?? S()?.library?.decks[DECKS.indexOf(to)] ?? null);
+  const comeIn = (bar: number) => inId != null && choose(out, inId, bar);
   const lens = $derived(PL.kind === 'custom' ? lensOf(trOf(PL.tr) ?? { bars: PL.len }) : (KINDS.find((k) => k.id === PL.kind)?.lens ?? []));
   const how = $derived(PL.kind === 'cut' ? 'cut' : `${PL.kind === 'custom' ? (trOf(PL.tr)?.name ?? 'custom') : PL.kind} · ${PL.len} bars`);
 
@@ -105,7 +126,7 @@
 {#if now}
   <section class="pn-next" class:armed class:running>
     <div class="pn-label">
-      <span class="deck-tag">{to.toUpperCase()}</span>Next{#if next && 'entry' in next && next.entry}<em>from {next.entry}</em>{/if}
+      <span class="deck-tag">{to.toUpperCase()}</span>Next
     </div>
     {#if next && 'wait' in next}
       <p class="pn-wait">{next.wait}</p>
@@ -117,19 +138,32 @@
         {#if next.cam}<span class:ok={next.keyOk}>{next.cam}</span>{/if}
       </div>
 
-      <div class="pn-kinds" role="group" aria-label="Transition">
+      {#if outs.length}
+        <div class="pn-row" role="group" aria-label="Where {out.toUpperCase()} goes out">
+          <span>{out.toUpperCase()} out</span>
+          {#each outs as x (x.bar)}
+            <button class="pn-spot" class:on={P?.at === x.bar} disabled={!ko?.playing} onclick={() => setAt(x.bar)} style:--sec={LABEL_INK[x.name] ?? null}>{x.name}<b>{x.bar}</b></button>
+          {/each}
+        </div>
+      {/if}
+      {#if ins.length}
+        <div class="pn-row" role="group" aria-label="Where {to.toUpperCase()} comes in">
+          <span>{to.toUpperCase()} in</span>
+          {#each ins as x (x.bar)}
+            <button class="pn-spot" class:on={P?.entry === x.bar} onclick={() => comeIn(x.bar)} style:--sec={LABEL_INK[x.name] ?? null}>{x.name}<b>{x.bar}</b></button>
+          {/each}
+        </div>
+      {/if}
+      <div class="pn-row pn-kinds" role="group" aria-label="Transition">
         {#each KINDS as k}
           <button class:on={PL.kind === k.id} disabled={running} onclick={() => setKind(k.id)}><Icon name={k.id} />{k.id}</button>
         {/each}
         {#each TR.list as x (x.id)}
           <button class:on={PL.kind === 'custom' && PL.tr === x.id} disabled={running} onclick={() => setKind('custom', x.id)}><Icon name="lanes" />{x.name || 'untitled'}</button>
         {/each}
+        {#if lens.length}<i></i>{/if}
+        {#each lens as v}<button class="pn-len" class:on={PL.len === v} disabled={running} onclick={() => setLen(v)}>{v === 1 ? '1 bar' : `${v} bars`}</button>{/each}
       </div>
-      {#if lens.length}
-        <div class="pn-lens" role="group" aria-label="Length">
-          {#each lens as v}<button class:on={PL.len === v} disabled={running} onclick={() => setLen(v)}>{v === 1 ? '1 bar' : `${v} bars`}</button>{/each}
-        </div>
-      {/if}
 
       <div class="pn-go">
         {#if !ko?.playing && !running}
