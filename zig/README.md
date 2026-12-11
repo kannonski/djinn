@@ -641,7 +641,8 @@ background) and as each track is embedded. What a journey needs of the
 whole library (energies, their ranks, the moods' spreads) is kept until
 anything changes.
 
-`GET /api/journey?i=ID[&n=5][&go=hold|lift|peak|ease|switch][&key=any|mix][&vocals=vocal|inst][&fresh=new|known][&not=ID,…]`
+`GET /api/journey?i=ID[&n=5][&go=hold|lift|peak|ease|switch][&key=any|mix][&vocals=vocal|inst][&fresh=new|known][&tempo=near][&not=ID,…]`
+(`tempo=near`: only tracks within 4 bpm of ID's, half or double time too)
 answers `{root, picks}`, each a row `[id, name, bpm, camelot, energy 1-10 (0
 unknown), style, title, artist, year, label, vocal (null unknown),
 "dark"/"bright"/"", mood or ""]`; journal line `M id voice bright dance happy

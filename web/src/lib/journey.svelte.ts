@@ -17,11 +17,12 @@ export const GOS: [Go, string, string][] = [
 ];
 /** What the next track should also be: [param, label, [value, face]]. */
 export const ALSO: [string, string, [string, string][]][] = [
+  ['tempo', 'Tempo', [['any', 'any'], ['near', '±4']]],
   ['key', 'Key', [['any', 'any'], ['mix', 'mix']]],
   ['vocals', 'Vocals', [['any', 'any'], ['inst', 'inst'], ['vocal', 'vocal']]],
   ['fresh', 'Fresh', [['any', 'any'], ['new', 'new'], ['known', 'played']]],
 ];
-const COURSE0: Record<string, string> = { go: 'hold', key: 'any', vocals: 'any', fresh: 'any', style: '' };
+const COURSE0: Record<string, string> = { go: 'hold', tempo: 'any', key: 'any', vocals: 'any', fresh: 'any', style: '' };
 const ok = (c: Record<string, string>) =>
   Object.fromEntries(
     Object.entries(c).filter(([p, v]) =>

@@ -3524,6 +3524,7 @@ pub const Library = struct {
         key: KeyMove = .any,
         vocals: Vocals = .any,
         fresh: Fresh = .any,
+        tempo: Tempo = .any,
         /// Only tracks with this style among theirs (`styleId`).
         style: u16 = no_style,
         /// Tracks played (in a history) before: for `fresh`.
@@ -3537,6 +3538,9 @@ pub const Library = struct {
     pub const KeyMove = enum { any, mix };
     pub const Fresh = enum { any, new, known };
     pub const Vocals = enum { any, vocal, inst };
+    /// `near`: within `near_bpm` of the track playing, half or double time too.
+    pub const Tempo = enum { any, near };
+    pub const near_bpm = 4;
 
     /// What DJs weigh going from one track to the next, in logits, fitted on
     /// 2,021 transitions of 151 real mixes (README, Journey): sound most,
@@ -3651,6 +3655,8 @@ pub const Library = struct {
             if (course.only) |o| if (id >= o.bit_length or !o.isSet(id)) continue;
             const off = bpmOff(tempoAt(t, id, 0), rbpm);
             if (@abs(off) > 0.12) continue;
+            // 4 bpm itself is near: in f32, 120 against 124 comes out a hair over.
+            if (course.tempo == .near and @abs(off) * rbpm > near_bpm + 0.01) continue;
             const embedded = f & Flag.embedded != 0 and id < map_n;
             const sim: f32 = if (!embedded) 0 else if (near) |*nr| nr.of(l, id) orelse lk.of(l.embedding(id)) else lk.of(l.embedding(id));
             // The label's likeness, as the sound's till the best are scored again.
@@ -4909,6 +4915,31 @@ test "style likeness: the cosine of the best three's scores" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.614), Library.styleCos(ts, 0, 1), 1e-3);
     try std.testing.expectEqual(@as(f32, 0), Library.styleCos(ts, 0, 3));
     try std.testing.expectEqual(Library.unknown_style, Library.styleCos(ts, 0, 2));
+}
+
+test "a journey kept near the tempo: within 4 bpm, half time too" {
+    var t = try TestLib.init(&.{ "music/Ref.mp3", "music/Up2.mp3", "music/Up3.mp3", "music/Up5.mp3", "music/Down4.mp3", "music/Half.mp3" });
+    defer t.deinit();
+    const l = try t.open();
+    defer l.deinit();
+    try l.scan();
+    var ids: [6]u32 = undefined;
+    for (&ids, [_][]const u8{ "Ref", "Up2", "Up3", "Up5", "Down4", "Half" }, [_]f32{ 124, 126, 127.5, 129, 120, 62.5 }) |*x, n, bpm| {
+        x.* = for (0..l.len()) |i| {
+            if (std.mem.eql(u8, l.name(@intCast(i)), n)) break @intCast(i);
+        } else unreachable;
+        l.setAnalysis(x.*, bpm, camelotCode("8A"));
+    }
+    var out: std.ArrayList(u32) = .empty;
+    defer out.deinit(std.testing.allocator);
+    try l.journeyIds(&out, ids[0], .{}, &.{}, 10);
+    try std.testing.expect(std.mem.indexOfScalar(u32, out.items, ids[3]) != null);
+    out.clearRetainingCapacity();
+    try l.journeyIds(&out, ids[0], .{ .tempo = .near }, &.{}, 10);
+    std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
+    var want = [_]u32{ ids[1], ids[2], ids[4], ids[5] };
+    std.mem.sort(u32, &want, {}, std.sort.asc(u32));
+    try std.testing.expectEqualSlices(u32, &want, out.items);
 }
 
 test "views: words, keys and styles filter, columns sort, the knobs walk them" {

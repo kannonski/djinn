@@ -1572,7 +1572,7 @@ pub const Server = struct {
         if (i >= lib.len()) return text(req, .bad_request, "no such track");
         const n = std.fmt.parseInt(usize, queryParam(query, "n") orelse "5", 10) catch return text(req, .bad_request, "n?");
         var course: Library.Course = .{};
-        inline for (.{ "go", "key", "vocals", "fresh" }) |name| if (queryParam(query, name)) |v| {
+        inline for (.{ "go", "key", "vocals", "fresh", "tempo" }) |name| if (queryParam(query, name)) |v| {
             @field(course, name) = std.meta.stringToEnum(@TypeOf(@field(course, name)), v) orelse return text(req, .bad_request, name ++ "?");
         };
         if (queryParam(query, "style")) |raw| if (raw.len > 0) {
