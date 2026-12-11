@@ -119,13 +119,15 @@
   });
 
   const ms = $derived(Math.round(off));
+  // Three digits always, the sign too, so the readout keeps its width as it moves.
+  const msText = $derived(`${ms > 0 ? '+' : ms < 0 ? '−' : '±'}${String(Math.min(999, Math.abs(ms))).padStart(3, '0')} ms`);
 </script>
 
 {#if both}
   <span class="tphase {ui.phase}" class:ok={Math.abs(ms) <= OK_MS}>
     <canvas bind:this={cv}></canvas>
     <span class="pv" class:ok={Math.abs(ms) <= OK_MS}
-      >B <b>{ms > 0 ? '+' : ms < 0 ? '−' : ''}{Math.abs(ms)} ms</b>{#if ui.phase === 'needle'}&nbsp;{ms > 0 ? 'behind A' : ms < 0 ? 'ahead of A' : ''}{/if}</span
+      >B <b>{msText}</b>{#if ui.phase === 'needle'}<i>{ms > 0 ? 'behind A' : ms < 0 ? 'ahead of A' : 'with A'}</i>{/if}</span
     >
   </span>
 {/if}

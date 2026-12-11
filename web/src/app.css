@@ -34,11 +34,12 @@ body {
 .tspark polyline { fill: none; stroke: var(--acc); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; opacity: .85; }
 .tspark circle { fill: var(--acc); }
 .tphase { display: flex; align-items: center; gap: .8rem; height: 30px; padding: 0 .8rem 0 .55rem; border-radius: 8px; background: var(--well); border: 1px solid var(--line); flex: 0 1 auto; min-width: 0; }
-.tphase canvas { display: block; height: 24px; width: min(330px, 36vw); }
+.tphase canvas { display: block; flex: none; height: 24px; width: min(330px, 36vw); }
 .tphase.boxes canvas { width: min(190px, 30vw); }
 .tphase.needle canvas { width: min(230px, 32vw); }
 .tphase .pv { font-size: .74rem; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.tphase .pv b { color: var(--acc); }
+.tphase .pv b { display: inline-block; min-width: 7ch; text-align: right; color: var(--acc); }
+.tphase .pv i { display: inline-block; min-width: 10ch; margin-left: .4em; font-style: normal; }
 @media (max-width: 600px) { .tphase { padding: 0 .4rem; } .tphase canvas, .tphase.boxes canvas, .tphase.needle canvas { width: 22vw; } .tphase .pv { display: none; } .tphase.ok { border-color: #34d39977; } }
 .tphase .pv.ok b { color: var(--cue); }
 .tclock { font-size: .95rem; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: .02em; padding: 0 .3rem; }
