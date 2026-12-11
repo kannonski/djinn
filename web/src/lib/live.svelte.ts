@@ -2,13 +2,13 @@
 // its tracks as they come, and commands back.
 import type { Command, DeckId, State } from './protocol';
 
-const BUILD = document.querySelector<HTMLMetaElement>('meta[name="djinn-build"]')?.content ?? '__BUILD__';
+const BUILD = document.querySelector<HTMLMetaElement>('meta[name="seyir-build"]')?.content ?? '__BUILD__';
 
 export const live = $state({
   connected: false,
   /** Bumped on each (re)connection: what was fetched may be stale. */
   epoch: 0,
-  /** This browser may drive djinn: its own computer's, or a phone paired with it. */
+  /** This browser may drive seyir: its own computer's, or a phone paired with it. */
   paired: true,
   /** Why the last pairing failed. */
   pairErr: '',
@@ -63,7 +63,7 @@ export async function connect() {
   };
 }
 
-// The code in the address djinn's QR code opens is tried first.
+// The code in the address seyir's QR code opens is tried first.
 async function pairedNow(): Promise<boolean> {
   const q = new URLSearchParams(location.search), code = q.get('pair');
   if (code) {
@@ -75,10 +75,10 @@ async function pairedNow(): Promise<boolean> {
   return r.ok && (await r.json()).paired;
 }
 
-/** Pairs this browser with the code djinn shows; false, and `live.pairErr` says why. */
+/** Pairs this browser with the code seyir shows; false, and `live.pairErr` says why. */
 export async function pair(code: string): Promise<boolean> {
   const r = await fetch('/api/pair', { method: 'POST', body: JSON.stringify({ code }) }).catch(() => null);
-  live.pairErr = r?.ok ? '' : r ? await r.text() : 'djinn did not answer';
+  live.pairErr = r?.ok ? '' : r ? await r.text() : 'seyir did not answer';
   return !!r?.ok;
 }
 
@@ -86,8 +86,8 @@ export const send = (c: Command) => ws?.readyState === 1 && ws.send(JSON.stringi
 
 // A page older than the engine reloads, once per engine build.
 function reloadIfStale(s: State) {
-  if (s.build && !BUILD.startsWith('__') && s.build !== BUILD && sessionStorage.getItem('djinn-build') !== s.build) {
-    sessionStorage.setItem('djinn-build', s.build);
+  if (s.build && !BUILD.startsWith('__') && s.build !== BUILD && sessionStorage.getItem('seyir-build') !== s.build) {
+    sessionStorage.setItem('seyir-build', s.build);
     location.reload();
   }
 }

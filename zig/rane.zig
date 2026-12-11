@@ -5,13 +5,13 @@
 //! Serato DJ Pro's, read off the wire; see README.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const midi = @import("midi.zig");
 const Server = @import("server.zig").Server;
 const sectioncache = @import("sectioncache.zig");
 const Library = @import("library.zig").Library;
-const Engine = djinn.engine.Engine;
-const Platter = djinn.platter.Platter;
+const Engine = seyir.engine.Engine;
+const Platter = seyir.platter.Platter;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.rane);
@@ -68,10 +68,10 @@ const mode_hot_cue = 0;
 const mode_sections = 13;
 const mode_stems = 12;
 /// Stems mode, pads 1-4 and their colours (as the page draws them, COL).
-const pad_stems = [4]djinn.engine.Stem{ .vocals, .other, .bass, .drums };
+const pad_stems = [4]seyir.engine.Stem{ .vocals, .other, .bass, .drums };
 const stem_colours = [4]u8{ 0x36, 0x0E, 0x17, 0x3D };
 /// Pads 5-8.
-const pad_presets = [4]djinn.engine.StemPreset{ .acapella, .instrumental, .beat, .all };
+const pad_presets = [4]seyir.engine.StemPreset{ .acapella, .instrumental, .beat, .all };
 const dim = 0x40;
 
 /// Pad `n` of any page.
@@ -80,7 +80,7 @@ fn padSlot(n: u8) ?u3 {
     return null;
 }
 
-fn stemPadColour(k: *const djinn.engine.Deck, slot: u3, preset: ?djinn.engine.StemPreset) u8 {
+fn stemPadColour(k: *const seyir.engine.Deck, slot: u3, preset: ?seyir.engine.StemPreset) u8 {
     if (slot < 4) {
         const on = k.stems[@intFromEnum(pad_stems[slot])].load(.monotonic) > 0.5;
         return stem_colours[slot] | @as(u8, if (on) 0 else dim);
@@ -99,7 +99,7 @@ pub const Rane = struct {
     /// Set to hand the Rane back and stop.
     quit: std.atomic.Value(bool) = .init(false),
     /// Messages for the controller's thread from CoreMIDI's.
-    inbox: djinn.ring.Ring([3]u8, 1024) = .{},
+    inbox: seyir.ring.Ring([3]u8, 1024) = .{},
     /// The rate each motor turns its platter at, 0 when off (f64 bits): read
     /// on CoreMIDI's thread.
     target: [2]std.atomic.Value(u64) = @splat(.init(0)),
@@ -132,13 +132,13 @@ pub const Rane = struct {
     display: ?[20]u8 = null,
     batch: Batch = .{},
     tick: u64 = 0,
-    /// The FX section drives djinn's rack (HW/SW at 127, taken for SW);
+    /// The FX section drives seyir's rack (HW/SW at 127, taken for SW);
     /// null until the Rane says.
     fx_sw: ?bool = null,
-    arm_held: [djinn.rack.slots]bool = @splat(false),
+    arm_held: [seyir.rack.slots]bool = @splat(false),
     /// PARAMETER turned while ARM was held: the slot's effect changed, so
     /// letting go does not arm it.
-    arm_turned: [djinn.rack.slots]bool = @splat(false),
+    arm_turned: [seyir.rack.slots]bool = @splat(false),
     paddle: [2]bool = .{ false, false },
     /// DEPTH, applied a tick later: a paddle move sends it too, as 64.
     depth: ?u7 = null,
@@ -277,7 +277,7 @@ pub const Rane = struct {
                 } else switch (m[1]) {
                     mode_stems => r.server.pad_mode[d].store(if (r.server.pad_mode[d].load(.monotonic) == .stems) .cues else .stems, .monotonic),
                     mode_sections => r.server.pad_mode[d].store(.sections, .monotonic),
-                    // HOT CUE, and the modes djinn has not: the pads cue.
+                    // HOT CUE, and the modes seyir has not: the pads cue.
                     mode_hot_cue, 7, 11 => r.server.pad_mode[d].store(.cues, .monotonic),
                     63 => e.loop(d, r.loop_beats[d]),
                     52 => r.resizeLoop(d, 0.5),
@@ -294,7 +294,7 @@ pub const Rane = struct {
                 r.server.rack.engage(r.io, &e.decks, d, down);
             },
             fx_ch => if (note and r.fx_sw == true) switch (m[1]) {
-                0...djinn.rack.slots - 1 => r.armButton(m[1], down),
+                0...seyir.rack.slots - 1 => r.armButton(m[1], down),
                 joystick_n, joystick_s => if (down) r.server.rack.stepBeats(r.io, &e.decks, null, if (m[1] == joystick_n) 1 else -1),
                 else => {},
             },
@@ -343,8 +343,8 @@ pub const Rane = struct {
     fn fxMode(r: *Rane, sw: bool) void {
         if (r.fx_sw == sw) return;
         r.fx_sw = sw;
-        log.info("FX: {s} (HW/SW at {d})", .{ if (sw) "djinn's" else "the Rane's own", @as(u8, if (sw) 127 else 0) });
-        @memset(r.leds[fx_ch][0..djinn.rack.slots], -1);
+        log.info("FX: {s} (HW/SW at {d})", .{ if (sw) "seyir's" else "the Rane's own", @as(u8, if (sw) 127 else 0) });
+        @memset(r.leds[fx_ch][0..seyir.rack.slots], -1);
         if (!sw) r.releasePaddles();
     }
 
@@ -493,9 +493,9 @@ pub const Rane = struct {
                 defer e.lock.unlock(r.io);
                 if (e.loaded[d]) |t| {
                     has = true;
-                    for (&hot, &t.marks.hot) |*h, *m| h.* = m.load(.monotonic) != djinn.engine.unset;
+                    for (&hot, &t.marks.hot) |*h, *m| h.* = m.load(.monotonic) != seyir.engine.unset;
                     n_pads = r.server.padsLocked(d, &pads).len;
-                    const cue = t.marks.cue.load(.monotonic) >> djinn.engine.fp_shift;
+                    const cue = t.marks.cue.load(.monotonic) >> seyir.engine.fp_shift;
                     at_cue = @abs(@as(i64, @intCast(k.frame())) - @as(i64, @intCast(cue))) < t.sample_rate / 50;
                     looping = t.marks.looping.load(.monotonic);
                     bpm[d] = t.analysis.bpm * rate;

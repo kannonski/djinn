@@ -2,10 +2,10 @@
 //! callback timing to catch dropouts on backends that don't report them.
 
 const std = @import("std");
-const djinn = @import("djinn");
-const Engine = djinn.engine.Engine;
-const Proc = djinn.engine.Proc;
-const Meter = djinn.engine.Meter;
+const seyir = @import("seyir");
+const Engine = seyir.engine.Engine;
+const Proc = seyir.engine.Proc;
+const Meter = seyir.engine.Meter;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -39,18 +39,18 @@ pub const Info = extern struct {
     }
 };
 
-extern fn djinn_out_follow() void;
-extern fn djinn_out_list(cb: ListFn, user: ?*anyopaque) c_int;
-extern fn djinn_out_open(cfg: *const Config, render: RenderFn, user: ?*anyopaque, out: **Handle) c_int;
-extern fn djinn_out_info_get(o: *Handle, info: *Info) void;
-extern fn djinn_out_start(o: *Handle) c_int;
-extern fn djinn_out_close(o: *Handle) void;
-extern fn djinn_out_underruns(o: *Handle) u64;
-extern fn djinn_out_sched(o: *Handle, policy: *c_int, priority: *c_int) c_int;
-extern fn djinn_out_error(r: c_int) [*:0]const u8;
+extern fn seyir_out_follow() void;
+extern fn seyir_out_list(cb: ListFn, user: ?*anyopaque) c_int;
+extern fn seyir_out_open(cfg: *const Config, render: RenderFn, user: ?*anyopaque, out: **Handle) c_int;
+extern fn seyir_out_info_get(o: *Handle, info: *Info) void;
+extern fn seyir_out_start(o: *Handle) c_int;
+extern fn seyir_out_close(o: *Handle) void;
+extern fn seyir_out_underruns(o: *Handle) u64;
+extern fn seyir_out_sched(o: *Handle, policy: *c_int, priority: *c_int) c_int;
+extern fn seyir_out_error(r: c_int) [*:0]const u8;
 
 pub fn errorText(r: c_int) []const u8 {
-    return std.mem.span(djinn_out_error(r));
+    return std.mem.span(seyir_out_error(r));
 }
 
 pub const Device = struct { name: []const u8, default: bool };
@@ -58,7 +58,7 @@ pub const Device = struct { name: []const u8, default: bool };
 /// Calls `f(ctx, device)` for each playback device.
 /// Devices plugged in after launch show in `list` from now on, app or not.
 pub fn follow() void {
-    djinn_out_follow();
+    seyir_out_follow();
 }
 
 /// A playback device's name contains `name`, ignoring case.
@@ -82,7 +82,7 @@ pub fn list(ctx: anytype, comptime f: fn (@TypeOf(ctx), Device) void) c_int {
             f(c.*, .{ .name = std.mem.span(name), .default = is_default != 0 });
         }
     };
-    return djinn_out_list(S.cb, @constCast(@ptrCast(&ctx)));
+    return seyir_out_list(S.cb, @constCast(@ptrCast(&ctx)));
 }
 
 pub const Stats = struct {
@@ -126,7 +126,7 @@ pub const Output = struct {
         o.* = .{ .gpa = gpa, .io = io, .engine = engine, .cfg = cfg, .proc = undefined };
         if (cfg.device) |d| o.cfg.device = o.keepDevice(std.mem.span(d));
         const h = try o.openHandle(o.cfg);
-        errdefer djinn_out_close(h);
+        errdefer seyir_out_close(h);
         o.proc = try Proc.create(gpa, o.info.sample_rate);
         engine.sample_rate.store(o.info.sample_rate, .monotonic);
         return o;
@@ -141,13 +141,13 @@ pub const Output = struct {
 
     fn openHandle(o: *Output, cfg: Config) !*Handle {
         var h: *Handle = undefined;
-        const r = djinn_out_open(&cfg, render, o, &h);
+        const r = seyir_out_open(&cfg, render, o, &h);
         if (r != 0) {
             std.log.err("audio output{s}{s}: {s}", .{ if (cfg.device != null) " " else "", if (cfg.device) |d| std.mem.span(d) else "", errorText(r) });
             return error.AudioOutput;
         }
         o.handle = h;
-        djinn_out_info_get(h, &o.info);
+        seyir_out_info_get(h, &o.info);
         const name = std.mem.span(o.info.name);
         o.name_len = @min(name.len, o.name_buf.len);
         @memcpy(o.name_buf[0..o.name_len], name[0..o.name_len]);
@@ -162,7 +162,7 @@ pub const Output = struct {
     }
 
     fn startLocked(o: *Output) !void {
-        const r = djinn_out_start(o.handle orelse return error.AudioOutput);
+        const r = seyir_out_start(o.handle orelse return error.AudioOutput);
         if (r != 0) {
             std.log.err("audio output: {s}", .{errorText(r)});
             return error.AudioOutput;
@@ -176,7 +176,7 @@ pub const Output = struct {
     pub fn switchDevice(o: *Output, device: ?[]const u8, period: u32) !void {
         o.lock.lockUncancelable(o.io);
         defer o.lock.unlock(o.io);
-        if (o.handle) |h| djinn_out_close(h);
+        if (o.handle) |h| seyir_out_close(h);
         o.handle = null;
         var cfg = o.cfg;
         cfg.device = if (device) |d| o.keepDevice(d) else null;
@@ -203,7 +203,7 @@ pub const Output = struct {
 
     /// Stops the device, then frees the engine's tracks and the Proc.
     pub fn close(o: *Output) void {
-        if (o.handle) |h| djinn_out_close(h);
+        if (o.handle) |h| seyir_out_close(h);
         o.engine.deinit(o.proc);
         o.proc.destroy(o.gpa);
         o.gpa.destroy(o);
@@ -214,7 +214,7 @@ pub const Output = struct {
         defer o.lock.unlock(o.io);
         return .{
             .callbacks = o.callbacks.load(.monotonic),
-            .underruns = if (o.handle) |h| djinn_out_underruns(h) else 0,
+            .underruns = if (o.handle) |h| seyir_out_underruns(h) else 0,
             .late = o.late.load(.monotonic),
             .max_load = o.max_load.take(),
             .max_gap_ms = o.max_gap_ms.take(),
@@ -227,7 +227,7 @@ pub const Output = struct {
         defer o.lock.unlock(o.io);
         var p: c_int = 0;
         var prio: c_int = 0;
-        if (djinn_out_sched(o.handle orelse return null, &p, &prio) == 0) return null;
+        if (seyir_out_sched(o.handle orelse return null, &p, &prio) == 0) return null;
         return .{ .policy = p, .priority = prio };
     }
 

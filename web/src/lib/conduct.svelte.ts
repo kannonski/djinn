@@ -1,4 +1,4 @@
-// The phone conducts: djinn plays the set, the phone says what comes next and
+// The phone conducts: seyir plays the set, the phone says what comes next and
 // when to mix. The deck playing is now, the other is next; a track picked from
 // the journey or the library is lined up on the next deck.
 import { DECKS, other, type DeckId } from './protocol';

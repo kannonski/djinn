@@ -1,5 +1,5 @@
 //! Load-time sample-rate conversion: rubato 0.16 `SincFixedIn` with the
-//! parameters djinn uses (sinc_len 128, cutoff 0.95, linear interpolation
+//! parameters seyir uses (sinc_len 128, cutoff 0.95, linear interpolation
 //! between 128 oversampled sincs, Blackman-Harris² window). Channels run
 //! concurrently.
 
@@ -404,7 +404,7 @@ fn resampleChannel(gpa: Allocator, sinc: *const Sinc, src: []const f32, channels
     const expected = dst.len / channels;
     const out_max = Channel.outputMax(ratio);
     // No delay to trim: the first output is centred on the first input frame
-    // (djinn trimmed rubato's output_delay too, which put tracks early by it).
+    // (seyir trimmed rubato's output_delay too, which put tracks early by it).
     const raw = try gpa.alloc(f32, expected + 2 * out_max);
     defer gpa.free(raw);
 

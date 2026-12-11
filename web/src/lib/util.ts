@@ -70,7 +70,8 @@ export const styles = (s: string | undefined): Style[] =>
 /** A value kept in localStorage, read once; storage may be missing. */
 export function stored<T>(key: string, fallback: T, parse: (s: string) => T = (s) => JSON.parse(s) as T): T {
   try {
-    const v = localStorage.getItem(key);
+    // Or as djinn kept it, before the rename.
+    const v = localStorage.getItem(key) ?? localStorage.getItem(key.replace(/^seyir/, 'djinn'));
     return v == null ? fallback : parse(v);
   } catch {
     return fallback;

@@ -1,4 +1,4 @@
-//! FFmpeg 9.1's sources for the decoders and demuxers djinn hands it (see
+//! FFmpeg 9.1's sources for the decoders and demuxers seyir hands it (see
 //! zig/bundle/ffmpeg/config.h for the configure line they come from).
 
 pub const libs = .{

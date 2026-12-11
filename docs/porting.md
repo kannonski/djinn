@@ -1,6 +1,6 @@
-# Porting djinn to Linux and Windows
+# Porting seyir to Linux and Windows
 
-djinn is played on macOS today. The host builds for Linux and Windows and CI
+seyir is played on macOS today. The host builds for Linux and Windows and CI
 builds it for both on every push, so a port is about filling in what is
 missing, not untangling it. This page lists what is missing and where it
 goes.
@@ -10,9 +10,9 @@ goes.
 From any computer, as Zig cross-compiles:
 
 ```sh
-zig build -Dtarget=x86_64-linux-gnu      # zig-out/bin/djinn
+zig build -Dtarget=x86_64-linux-gnu      # zig-out/bin/seyir
 zig build -Dtarget=aarch64-linux-gnu     # a Raspberry Pi 4 or 5, 64-bit
-zig build -Dtarget=x86_64-windows-gnu    # zig-out/bin/djinn.exe
+zig build -Dtarget=x86_64-windows-gnu    # zig-out/bin/seyir.exe
 ```
 
 On the OS itself, `zig build test` and `zig build run`. `zig build play` plays
@@ -50,10 +50,10 @@ asks (four times a second). Another app holding the controller's input
 open an input at a time. The structs' layout is checked at compile time
 against Windows' headers. To try it without a controller, loopMIDI makes a
 virtual port, and a mapping whose `match` is its name (docs/controllers.md)
-opens it; MIDI-OX shows what djinn sends.
+opens it; MIDI-OX shows what seyir sends.
 
 On Linux, `zig/midi/alsa.zig` is ALSA's sequencer, loaded with `dlopen` as
-miniaudio loads ALSA (djinn builds without its headers, and starts without
+miniaudio loads ALSA (seyir builds without its headers, and starts without
 libasound, controllers then unseen). A port's name is its client's and its
 own, as `aseqdump -l` lists them; `Watch` hears the sequencer's
 announcements, so a controller plugged in joins at once. Its test sends
@@ -70,10 +70,10 @@ OS: on Linux with MLX for the CPU built in, unless `-Dmlx=PREFIX` links an
 mlx-c instead (one built for CUDA, say); on Windows with ONNX Runtime alone.
 Every tool takes `--backend` and `--threads`; `auto`, the default, is the
 engine its own model ran fastest on here: where more than one can run it,
-the tool times each once and keeps the pick in `~/.cache/djinn/<tool>-engine`
+the tool times each once and keeps the pick in `~/.cache/seyir/<tool>-engine`
 (`zig/stems/engine.zig`). On an 8-core x86 box, beats and styles went to ONNX
-Runtime, moods and allin1 to MLX; `djinn-sections --split` splits on
-djinn-stems' pick. The host reads `djinn-stems --engine`'s speed and the memory at
+Runtime, moods and allin1 to MLX; `seyir-sections --split` splits on
+seyir-stems' pick. The host reads `seyir-stems --engine`'s speed and the memory at
 start (`zig/spec.zig`): at 3× playback and 16 GB everything runs while a deck
 plays, with 8 GB stems and beats only, below that the models run only while
 no deck plays. Analysis made ahead is used on any computer.
@@ -82,7 +82,7 @@ no deck plays. Analysis made ahead is used on any computer.
 
 The Linux tools take the same weights as the Mac, nothing exported, and
 OpenBLAS at run time (`libopenblas0` on Debian and Ubuntu, or another CBLAS
-named by `DJINN_BLAS`). `zig/bundle/mlx_cpu/blas.c` loads it at first use,
+named by `SEYIR_BLAS`). `zig/bundle/mlx_cpu/blas.c` loads it at first use,
 names its kernels from CPUID (OpenBLAS reads some virtual CPUs wrong and
 crashes) and keeps it to one thread; `OPENBLAS_CORETYPE` and
 `OPENBLAS_NUM_THREADS` win. On the CPU, SCNet runs in float32 (most CPUs
@@ -120,11 +120,11 @@ highest this CPU runs.
 #### ONNX Runtime
 
 ONNX Runtime is Microsoft's build (its releases, or the `onnxruntime` wheel's
-library): beside the tool, in `~/.cache/djinn/onnxruntime/`, or named by
-`DJINN_ORT`. djinn sets `ORT_DISABLE_TELEMETRY`: 1.32's builds
+library): beside the tool, in `~/.cache/seyir/onnxruntime/`, or named by
+`SEYIR_ORT`. seyir sets `ORT_DISABLE_TELEMETRY`: 1.32's builds
 send usage events otherwise.
 
-The graphs it runs, in `~/.cache/djinn`:
+The graphs it runs, in `~/.cache/seyir`:
 
 | Graph | Made by | From |
 |---|---|---|
@@ -134,18 +134,18 @@ The graphs it runs, in `~/.cache/djinn`:
 | `effnet/*.onnx` | Essentia's, as they are | |
 | `scnet_roformer.onnx` | `scripts/onnx/scnet.py` | the SCNet Roformer `.ckpt` and a clone of MSST |
 
-The CPU front ends (spectrograms) are djinn's, the same as on MLX. On the
+The CPU front ends (spectrograms) are seyir's, the same as on MLX. On the
 CPU the results are MLX's: beats identical on 30 tracks in 30, sections
 identical (with TF32 off), the top five styles identical on 12 in 12, moods
 within 0.001.
 
 `scripts/fetch-weights.sh --onnx` gets them all on Linux: the weights from
 their authors, Microsoft's ONNX Runtime (checked against its SHA-256) in
-`~/.cache/djinn/onnxruntime/`, and the graphs made from the weights by the
+`~/.cache/seyir/onnxruntime/`, and the graphs made from the weights by the
 scripts above, with uv and git (torch is about 1 GB, once).
 
 On the CPU, the models would take the cores the sound needs. When
-djinn-stems' pick runs on the CPU (`--engine` ends with ", on the CPU": ONNX
+seyir-stems' pick runs on the CPU (`--engine` ends with ", on the CPU": ONNX
 Runtime's, or MLX built for it), stems and beats at most run while a deck
 plays (`zig/spec.zig`), ONNX Runtime on half the cores (`--threads`; MLX
 on the CPU keeps to one already): live stems always, beats when they start
@@ -154,23 +154,23 @@ for the decks to stop, as on an 8 GB Mac.
 
 #### On a server
 
-`djinn --analyse DIR` opens no device and serves no page: it finds what the
+`seyir --analyse DIR` opens no device and serves no page: it finds what the
 decks would find ahead for the library in `DIR` (tags, bpm and key, styles
-and moods, beats and sections), keeps it in `DIR/.djinn` and stops. It walks
+and moods, beats and sections), keeps it in `DIR/.seyir` and stops. It walks
 the folder each time it starts, so run it again (from cron, say) for new
 tracks. `scripts/image.sh IMAGE:TAG` builds and pushes it as a Linux x86-64
-image: djinn, the tools once a CPU level, ONNX Runtime and OpenBLAS, no
-weights; `/opt/djinn/fetch-weights.sh` gets them, and the ONNX Runtime
-graphs above, put in `~/.cache/djinn` by hand, make each tool pick its
+image: seyir, the tools once a CPU level, ONNX Runtime and OpenBLAS, no
+weights; `/opt/seyir/fetch-weights.sh` gets them, and the ONNX Runtime
+graphs above, put in `~/.cache/seyir` by hand, make each tool pick its
 fastest engine.
 
-`djinn --serve DIR` keeps it analysed instead of stopping, and serves it to
-the djinns that add it as a source (docs/domain.md, Library): `GET /v1` (its
+`seyir --serve DIR` keeps it analysed instead of stopping, and serves it to
+every seyir that adds it as a source (docs/domain.md, Library): `GET /v1` (its
 name, whether tracks may be downloaded), `GET /v1/sync` (its journal from an
 offset, with the embeddings, beats and sections its lines speak of, as
 `zig/pack.zig` parts; it waits for news up to `wait` seconds), `GET
 /v1/audio?id=N` (with ranges) and `POST /v1/rescan`. All but `/healthz` want
-`Authorization: Bearer $DJINN_TOKEN` when it is set. On Linux it watches the
+`Authorization: Bearer $SEYIR_TOKEN` when it is set. On Linux it watches the
 folder (inotify), and walks it a few seconds after audio files land or
 leave; elsewhere, and in case a watch was lost, every `--rescan` minutes.
 What a walk adds is followed at once, even while older tracks are analysed.
@@ -182,12 +182,12 @@ What a walk adds is followed at once, even while older tracks are analysed.
 - `platform.onQuit` does nothing (`SetConsoleCtrlHandler`).
 - `platform.hostName` and `lan.zig` give no name or LAN address, so the
   phone's QR code needs one (`GetComputerNameExW`, `GetAdaptersAddresses`).
-- The config folder is `%APPDATA%\djinn`; the caches still follow `HOME`
+- The config folder is `%APPDATA%\seyir`; the caches still follow `HOME`
   or `USERPROFILE`.
 
 ### One binary on Linux
 
-`zig build bundle` makes `zig-out/bundle/djinn` on Linux as on a Mac: the
+`zig build bundle` makes `zig-out/bundle/seyir` on Linux as on a Mac: the
 host, the five tools as its subcommands, their weights, MLX for the CPU,
 FFmpeg's decoders and OpenBLAS, all in; it needs glibc and nothing else
 (libasound, there on any desktop, for sound and MIDI). It runs every model
@@ -208,7 +208,7 @@ on MLX unless ONNX Runtime is there too.
 
 ### An app
 
-On macOS, djinn.app runs without a Terminal and keeps an item in the menu bar
+On macOS, seyir.app runs without a Terminal and keeps an item in the menu bar
 (`zig/app.zig`). Linux and Windows run the host from a terminal and open
 `http://localhost:8080` in a browser; a tray icon or a desktop file would be
 welcome.

@@ -224,9 +224,9 @@ pub fn Compiled(comptime Payload: type, comptime f: fn (*Payload, *Ctx, Array) E
 }
 
 /// The models run on MLX's CPU backend: with no GPU MLX can use (its Linux
-/// build here), or DJINN_DEVICE=cpu.
+/// build here), or SEYIR_DEVICE=cpu.
 pub fn onCpu() bool {
-    if (std.c.getenv("DJINN_DEVICE")) |v| if (std.mem.eql(u8, std.mem.span(v), "cpu")) return true;
+    if (std.c.getenv("SEYIR_DEVICE")) |v| if (std.mem.eql(u8, std.mem.span(v), "cpu")) return true;
     const gpu = mlx_device_new_type(1, 0);
     defer _ = mlx_device_free(gpu);
     var avail = false;

@@ -29,7 +29,7 @@
 
 <div class="ph">
   <header class="ph-top">
-    {#if !gig && !on}<span class="ph-brand"><img src="/icon.svg" alt="" />djinn</span>{/if}
+    {#if !gig && !on}<span class="ph-brand"><img src="/icon.svg" alt="" />seyir</span>{/if}
     {#if gig}<b class="ph-gig">{gig}</b>{/if}
     {#if on}<span class="ph-night"><b>{nightPlayed()}</b> · {NIGHT.energy.length} {NIGHT.energy.length === 1 ? 'track' : 'tracks'}</span>{/if}
     <span class="tgap"></span>

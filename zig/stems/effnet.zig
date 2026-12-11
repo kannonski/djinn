@@ -9,7 +9,7 @@
 //! dropped.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const mlx = @import("mlx.zig");
 const store = @import("store.zig");
 const onnx = @import("onnx.zig");
@@ -119,7 +119,7 @@ pub const MelBank = struct {
 /// The log-mel frames of `mono` (16 kHz), frame-major: frameCount × 96. With
 /// `max_patches` (0: all frames), only those its patches read; the rest zero.
 pub fn melFrames(gpa: Allocator, mono: []const f32, max_patches: usize) ![]f32 {
-    var fft = try djinn.fft.Real.init(gpa, frame_size);
+    var fft = try seyir.fft.Real.init(gpa, frame_size);
     defer fft.deinit(gpa);
     const bank = MelBank.init();
     var window: [frame_size]f32 = undefined;

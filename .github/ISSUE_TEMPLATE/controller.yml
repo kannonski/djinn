@@ -1,5 +1,5 @@
 name: Controller
-description: A MIDI controller you'd like djinn to know, or a mapping that doesn't work.
+description: A MIDI controller you'd like seyir to know, or a mapping that doesn't work.
 labels: [controller]
 body:
   - type: input

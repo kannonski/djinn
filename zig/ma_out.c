@@ -17,8 +17,8 @@
 #include <sched.h>
 #endif
 
-typedef void (*djinn_render_fn)(void* user, float* out, ma_uint32 frames, ma_uint32 channels);
-typedef void (*djinn_list_fn)(void* user, const char* name, int is_default);
+typedef void (*seyir_render_fn)(void* user, float* out, ma_uint32 frames, ma_uint32 channels);
+typedef void (*seyir_list_fn)(void* user, const char* name, int is_default);
 
 typedef struct {
     const char* device; // case-insensitive substring, NULL for the default
@@ -28,7 +28,7 @@ typedef struct {
     ma_uint32 periods; // 0: miniaudio's (3)
     int exclusive;
     int verbose;
-} djinn_out_config;
+} seyir_out_config;
 
 typedef struct {
     const char* name;
@@ -40,22 +40,22 @@ typedef struct {
     ma_uint32 device_channels;
     ma_uint32 period_frames;
     ma_uint32 periods;
-} djinn_out_info;
+} seyir_out_info;
 
 typedef struct {
     ma_context ctx;
     ma_device dev;
-    djinn_render_fn render;
+    seyir_render_fn render;
     void* user;
     int verbose;
     atomic_uint_fast64_t underruns;
     atomic_int sched_known;
     int sched_policy;
     int sched_priority;
-} djinn_out;
+} seyir_out;
 
 static void on_log(void* user, ma_uint32 level, const char* msg) {
-    djinn_out* o = user;
+    seyir_out* o = user;
     // miniaudio's ALSA backend recovers from an underrun silently and only
     // leaves this debug message behind.
     if (level == MA_LOG_LEVEL_DEBUG && strncmp(msg, "EPIPE (write)", 13) == 0) {
@@ -69,7 +69,7 @@ static void on_log(void* user, ma_uint32 level, const char* msg) {
 
 static void on_data(ma_device* dev, void* output, const void* input, ma_uint32 frames) {
     (void)input;
-    djinn_out* o = dev->pUserData;
+    seyir_out* o = dev->pUserData;
 #if defined(__linux__)
     if (!atomic_load_explicit(&o->sched_known, memory_order_relaxed)) {
         struct sched_param sp;
@@ -80,10 +80,10 @@ static void on_data(ma_device* dev, void* output, const void* input, ma_uint32 f
     o->render(o->user, output, frames, dev->playback.channels);
 }
 
-static ma_result context_init(djinn_out* o) {
+static ma_result context_init(seyir_out* o) {
     ma_context_config cc = ma_context_config_init();
     // Falls back to normal priority without telling when rtprio is not allowed;
-    // djinn_out_sched reports what the thread got.
+    // seyir_out_sched reports what the thread got.
     cc.threadPriority = ma_thread_priority_realtime;
 #if defined(__linux__)
     ma_backend backends[] = {ma_backend_alsa}; // PulseAudio comes first otherwise
@@ -107,7 +107,7 @@ static int contains_ci(const char* hay, const char* needle) {
 
 // The HAL hears of devices plugged in on the main thread's run loop unless
 // told otherwise, and only an app runs one there: on its own thread instead.
-void djinn_out_follow(void) {
+void seyir_out_follow(void) {
 #if defined(__APPLE__)
     CFRunLoopRef none = NULL;
     AudioObjectPropertyAddress a = { kAudioHardwarePropertyRunLoop, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
@@ -115,8 +115,8 @@ void djinn_out_follow(void) {
 #endif
 }
 
-int djinn_out_list(djinn_list_fn cb, void* user) {
-    djinn_out* o = calloc(1, sizeof *o);
+int seyir_out_list(seyir_list_fn cb, void* user) {
+    seyir_out* o = calloc(1, sizeof *o);
     if (!o) return MA_OUT_OF_MEMORY;
     ma_result r = context_init(o);
     if (r == MA_SUCCESS) {
@@ -131,8 +131,8 @@ int djinn_out_list(djinn_list_fn cb, void* user) {
     return r;
 }
 
-int djinn_out_open(const djinn_out_config* cfg, djinn_render_fn render, void* user, djinn_out** out) {
-    djinn_out* o = calloc(1, sizeof *o);
+int seyir_out_open(const seyir_out_config* cfg, seyir_render_fn render, void* user, seyir_out** out) {
+    seyir_out* o = calloc(1, sizeof *o);
     if (!o) return MA_OUT_OF_MEMORY;
     o->render = render;
     o->user = user;
@@ -184,7 +184,7 @@ fail:
     return r;
 }
 
-void djinn_out_info_get(djinn_out* o, djinn_out_info* info) {
+void seyir_out_info_get(seyir_out* o, seyir_out_info* info) {
     info->name = o->dev.playback.name;
     info->backend = ma_get_backend_name(o->ctx.backend);
     info->format = ma_get_format_name(o->dev.playback.internalFormat);
@@ -196,22 +196,22 @@ void djinn_out_info_get(djinn_out* o, djinn_out_info* info) {
     info->periods = o->dev.playback.internalPeriods;
 }
 
-int djinn_out_start(djinn_out* o) { return ma_device_start(&o->dev); }
+int seyir_out_start(seyir_out* o) { return ma_device_start(&o->dev); }
 
-void djinn_out_close(djinn_out* o) {
+void seyir_out_close(seyir_out* o) {
     ma_device_uninit(&o->dev);
     ma_context_uninit(&o->ctx);
     free(o);
 }
 
-ma_uint64 djinn_out_underruns(djinn_out* o) { return atomic_load_explicit(&o->underruns, memory_order_relaxed); }
+ma_uint64 seyir_out_underruns(seyir_out* o) { return atomic_load_explicit(&o->underruns, memory_order_relaxed); }
 
 // 1 with the audio thread's policy and priority once known (Linux only).
-int djinn_out_sched(djinn_out* o, int* policy, int* priority) {
+int seyir_out_sched(seyir_out* o, int* policy, int* priority) {
     if (!atomic_load_explicit(&o->sched_known, memory_order_acquire)) return 0;
     *policy = o->sched_policy;
     *priority = o->sched_priority;
     return 1;
 }
 
-const char* djinn_out_error(int r) { return ma_result_description(r); }
+const char* seyir_out_error(int r) { return ma_result_description(r); }

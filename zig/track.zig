@@ -22,7 +22,7 @@ pub const Decoded = struct {
     }
 };
 
-/// Beats found elsewhere (djinn-beats) for a track, given its audio and its
+/// Beats found elsewhere (seyir-beats) for a track, given its audio and its
 /// id; null keeps the analysis' own. Owned by the caller.
 pub const BeatSource = struct {
     ctx: *anyopaque,

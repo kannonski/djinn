@@ -1,4 +1,4 @@
-// What djinn sends and takes (zig/server.zig): the state over /ws at 30 Hz,
+// What seyir sends and takes (zig/server.zig): the state over /ws at 30 Hz,
 // the commands back, and the JSON of each GET the page asks for.
 
 export type DeckId = 'a' | 'b';
@@ -147,7 +147,7 @@ export interface State {
   record: RecordState;
 }
 
-/** The set recorded into ~/Music/djinn Recordings: the master as heard, with
+/** The set recorded into ~/Music/seyir Recordings: the master as heard, with
  * a tracklist. Not `can` while the decks go to a mixer in hardware. */
 export interface RecordState {
   can: boolean;
@@ -161,14 +161,14 @@ export interface RecordState {
   failed: string | null;
 }
 
-/** Which models run while a deck plays. Where djinn-stems splits `need`
+/** Which models run while a deck plays. Where seyir-stems splits `need`
  * times faster than playback: stems and beats with `light_gb` of memory,
  * sections, styles and moods too with `need_gb`. The rest runs only while
  * nothing plays; what is already analysed is used everywhere. */
 export interface Computer {
   tier: 'measuring' | 'live' | 'stems' | 'offline';
   speed: number | null;
-  /** The engine djinn-stems picked: mlx, cuda, directml, coreml or cpu. */
+  /** The engine seyir-stems picked: mlx, cuda, directml, coreml or cpu. */
   engine: string;
   memory_gb: number;
   need: number;

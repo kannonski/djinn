@@ -1,11 +1,11 @@
 //! Stems for the host: each track's drums, bass and vocals kept on disk under
-//! the hash of its audio, once djinn-stems has split them (stemstream.zig).
+//! the hash of its audio, once seyir-stems has split them (stemstream.zig).
 //! The rest of a track is everything else, so a fourth stem is not kept.
 //! Files hold 44.1 kHz stereo, 16-bit, scaled to the loudest sample.
 
 const std = @import("std");
 const builtin = @import("builtin");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.stems);
@@ -51,7 +51,7 @@ pub const Set = struct {
 
 pub const Cache = struct {
     dir: Io.Dir,
-    /// djinn-stems, as found next to the host or on PATH.
+    /// seyir-stems, as found next to the host or on PATH.
     tool: []const []const u8,
     /// The oldest files go beyond this.
     max_bytes: u64 = 20 << 30,

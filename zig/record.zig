@@ -9,7 +9,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 /// Where recordings go, in the home's Music folder; the library leaves it out.
-pub const folder = "djinn Recordings";
+pub const folder = "seyir Recordings";
 
 /// The audio thread's side: the master's frames into a ring the writer
 /// drains. Never waits: a full ring drops the frames, counted.

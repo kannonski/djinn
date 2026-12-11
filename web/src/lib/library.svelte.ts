@@ -120,7 +120,7 @@ export function reference() {
 export const TREE = $state({
   lists: [] as List[],
   keeps: true,
-  shut: stored<Record<string, boolean>>('djinn.shut', { history: true }),
+  shut: stored<Record<string, boolean>>('seyir.shut', { history: true }),
   /** A list being named. */
   edit: null as { kind: string; id: number | null } | null,
   /** A list asked to delete: tapped once more, it goes. */
@@ -159,7 +159,7 @@ function treeFetch() {
 
 export function toggleFolder(kind: string) {
   TREE.shut[kind] = !TREE.shut[kind];
-  store('djinn.shut', JSON.stringify(TREE.shut));
+  store('seyir.shut', JSON.stringify(TREE.shut));
 }
 export function showList(id: number | null) {
   if (LIB.list === id && LIB.src == null && !LIB.plan) return;

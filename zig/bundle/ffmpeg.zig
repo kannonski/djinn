@@ -1,20 +1,20 @@
 //! FFmpeg's libraries for the bundle, as configure would build them (its
 //! output is in ffmpeg/, the sources it picks in ffmpeg_sources.zig; on
 //! Linux ffmpeg/linux-*/config.h and ffmpeg_sources_linux.zig), and av.c,
-//! djinn's way into them (av_aac.c into the AAC decoder's state).
+//! seyir's way into them (av_aac.c into the AAC decoder's state).
 
 const std = @import("std");
 const sources = @import("ffmpeg_sources.zig");
 const linux = @import("ffmpeg_sources_linux.zig");
 
-/// Its math, called djinn_libm_* here and taken from the system's libm by av.c.
+/// Its math, called seyir_libm_* here and taken from the system's libm by av.c.
 pub const libm = [_][]const u8{ "atan", "atanf", "atan2", "atan2f", "cbrt", "cbrtf", "cos", "cosh", "exp", "exp2", "exp2f", "fmod", "frexp", "hypot", "ldexpf", "log", "log10", "log2f", "pow", "powf", "sin", "sinf", "sinh", "tan", "tanh" };
 
 const defines = [_][]const u8{ "-D_ISOC11_SOURCE", "-D_FILE_OFFSET_BITS=64", "-D_LARGEFILE_SOURCE", "-DPIC", "-fPIC" };
 const base_flags = defines ++ [_][]const u8{ "-DHAVE_AV_CONFIG_H", "-std=c17", "-fno-common", "-fomit-frame-pointer", "-pthread", "-O3", "-fno-math-errno", "-fno-signed-zeros", "-mstack-alignment=16", "-w" };
 const c_flags = base_flags ++ renames: {
     var out: [libm.len][]const u8 = undefined;
-    for (libm, &out) |f, *o| o.* = "-D" ++ f ++ "=djinn_libm_" ++ f;
+    for (libm, &out) |f, *o| o.* = "-D" ++ f ++ "=seyir_libm_" ++ f;
     break :renames out;
 };
 

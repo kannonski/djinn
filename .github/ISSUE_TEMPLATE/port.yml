@@ -1,5 +1,5 @@
 name: Port
-description: djinn on Linux or Windows: what works, what doesn't.
+description: seyir on Linux or Windows: what works, what doesn't.
 labels: [port]
 body:
   - type: dropdown

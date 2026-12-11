@@ -1,6 +1,6 @@
-//! ONNX Runtime through its C API, opened at run time: djinn builds without
+//! ONNX Runtime through its C API, opened at run time: seyir builds without
 //! it, and runs a model on whatever this build of it can run on, the CPU or a
-//! GPU. Only the calls djinn makes, by their place in OrtApi, which ONNX
+//! GPU. Only the calls seyir makes, by their place in OrtApi, which ONNX
 //! Runtime only appends to.
 
 const std = @import("std");
@@ -113,8 +113,8 @@ pub const Provider = enum {
     }
 };
 
-/// Where ONNX Runtime may be, first found wins: $DJINN_ORT, beside the
-/// executable, ~/.cache/djinn, then the system's own.
+/// Where ONNX Runtime may be, first found wins: $SEYIR_ORT, beside the
+/// executable, ~/.cache/seyir, then the system's own.
 const lib_name = switch (builtin.os.tag) {
     .macos => "libonnxruntime.dylib",
     .windows => "onnxruntime.dll",
@@ -177,7 +177,7 @@ pub const Runtime = struct {
         // unless this is set before the environment is made.
         setEnv("ORT_DISABLE_TELEMETRY", "1");
         var env: ?*Env = null;
-        try r.check(r.call(T.CreateEnv, at.CreateEnv)(log_warning, "djinn", &env));
+        try r.check(r.call(T.CreateEnv, at.CreateEnv)(log_warning, "seyir", &env));
         r.env = env.?;
         errdefer r.call(T.Release(Env), at.ReleaseEnv)(r.env);
         try r.check(r.call(T.DisableTelemetryEvents, at.DisableTelemetryEvents)(r.env));
@@ -218,7 +218,7 @@ pub const Runtime = struct {
 };
 
 fn openLib(gpa: std.mem.Allocator, io: std.Io, home: ?[]const u8) !Lib {
-    if (std.c.getenv("DJINN_ORT")) |p| return Lib.open(std.mem.span(p)) catch error.NoOnnxRuntime;
+    if (std.c.getenv("SEYIR_ORT")) |p| return Lib.open(std.mem.span(p)) catch error.NoOnnxRuntime;
     if (std.process.executableDirPathAlloc(io, gpa)) |dir| {
         defer gpa.free(dir);
         const p = try std.fs.path.join(gpa, &.{ dir, lib_name });
@@ -226,7 +226,7 @@ fn openLib(gpa: std.mem.Allocator, io: std.Io, home: ?[]const u8) !Lib {
         if (Lib.open(p)) |l| return l else |_| {}
     } else |_| {}
     if (home) |h| {
-        const p = try std.fs.path.join(gpa, &.{ h, ".cache", "djinn", "onnxruntime", lib_name });
+        const p = try std.fs.path.join(gpa, &.{ h, ".cache", "seyir", "onnxruntime", lib_name });
         defer gpa.free(p);
         if (Lib.open(p)) |l| return l else |_| {}
     }

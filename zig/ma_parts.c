@@ -8,16 +8,16 @@ typedef struct {
     int kind; // 0 WAV, 1 FLAC, 2 MP3, as ma_decoder tries them
     ma_uint32 points;
     ma_dr_mp3_seek_point* seek;
-} djinn_parts;
+} seyir_parts;
 
 typedef struct {
     int kind;
     ma_dr_wav wav;
     ma_dr_flac* flac;
     ma_dr_mp3 mp3;
-} djinn_part;
+} seyir_part;
 
-static int part_init(djinn_part* p, const djinn_parts* f) {
+static int part_init(seyir_part* p, const seyir_parts* f) {
     p->kind = f->kind;
     switch (f->kind) {
     case 0: return ma_dr_wav_init_memory(&p->wav, f->data, f->len, NULL) ? 0 : -1;
@@ -29,7 +29,7 @@ static int part_init(djinn_part* p, const djinn_parts* f) {
     }
 }
 
-static void part_uninit(djinn_part* p) {
+static void part_uninit(seyir_part* p) {
     switch (p->kind) {
     case 0: ma_dr_wav_uninit(&p->wav); break;
     case 1: ma_dr_flac_close(p->flac); break;
@@ -38,9 +38,9 @@ static void part_uninit(djinn_part* p) {
 }
 
 // Up to `want` parts of `frames` frames: where each starts, in `starts`.
-int djinn_parts_open(const void* data, size_t len, ma_uint64 frames, ma_uint32 want, djinn_parts** out, ma_uint64* starts, ma_uint32* n) {
-    djinn_parts* f = calloc(1, sizeof *f);
-    djinn_part p;
+int seyir_parts_open(const void* data, size_t len, ma_uint64 frames, ma_uint32 want, seyir_parts** out, ma_uint64* starts, ma_uint32* n) {
+    seyir_parts* f = calloc(1, sizeof *f);
+    seyir_part p;
     if (!f) return MA_OUT_OF_MEMORY;
     f->data = data;
     f->len = len;
@@ -68,13 +68,13 @@ int djinn_parts_open(const void* data, size_t len, ma_uint64 frames, ma_uint32 w
     return MA_SUCCESS;
 }
 
-void djinn_parts_close(djinn_parts* f) {
+void seyir_parts_close(seyir_parts* f) {
     free(f->seek);
     free(f);
 }
 
-int djinn_part_open(const djinn_parts* f, ma_uint64 at, djinn_part** out) {
-    djinn_part* p = malloc(sizeof *p);
+int seyir_part_open(const seyir_parts* f, ma_uint64 at, seyir_part** out) {
+    seyir_part* p = malloc(sizeof *p);
     if (!p) return MA_OUT_OF_MEMORY;
     if (part_init(p, f) != 0) {
         free(p);
@@ -90,7 +90,7 @@ int djinn_part_open(const djinn_parts* f, ma_uint64 at, djinn_part** out) {
     return MA_SUCCESS;
 }
 
-ma_uint64 djinn_part_read(djinn_part* p, float* out, ma_uint64 frames) {
+ma_uint64 seyir_part_read(seyir_part* p, float* out, ma_uint64 frames) {
     switch (p->kind) {
     case 0: return ma_dr_wav_read_pcm_frames_f32(&p->wav, frames, out);
     case 1: return ma_dr_flac_read_pcm_frames_f32(p->flac, frames, out);
@@ -98,7 +98,7 @@ ma_uint64 djinn_part_read(djinn_part* p, float* out, ma_uint64 frames) {
     }
 }
 
-void djinn_part_close(djinn_part* p) {
+void seyir_part_close(seyir_part* p) {
     part_uninit(p);
     free(p);
 }

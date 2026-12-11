@@ -110,7 +110,7 @@ pub const Analysis = struct {
     /// track's drift and `bpm` is the average.
     steady: bool,
     beats: []f32,
-    /// Indices into `beats` of the bars' first beats, when djinn-beats found
+    /// Indices into `beats` of the bars' first beats, when seyir-beats found
     /// them (`useBeats`); empty otherwise.
     downbeats: []u32 = &.{},
     /// Beats a bar, 3 or 4, as `downbeats` mostly have it.
@@ -130,7 +130,7 @@ pub const Analysis = struct {
         a.bands.deinit(gpa);
     }
 
-    /// Takes djinn-beats' beats and downbeats (Beat This!) instead of its
+    /// Takes seyir-beats' beats and downbeats (Beat This!) instead of its
     /// own. Steady by `drifts`' test, the beats become a constant
     /// grid over the whole track, fitted with each beat numbered by whole
     /// periods so that one missed in a break does not bend it, and the bars

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# djinn --analyse as a Linux x86-64 container image, built and pushed:
-#   scripts/image.sh ghcr.io/OWNER/djinn:TAG
+# seyir --analyse as a Linux x86-64 container image, built and pushed:
+#   scripts/image.sh ghcr.io/OWNER/seyir:TAG
 # The host, the five tools once a CPU level, ONNX Runtime and OpenBLAS; no
-# weights: fetch-weights.sh, in the image, puts them in $HOME/.cache/djinn.
+# weights: fetch-weights.sh, in the image, puts them in $HOME/.cache/seyir.
 set -euo pipefail
 image="${1:?usage: scripts/image.sh IMAGE:TAG}"
 ort=1.32.0

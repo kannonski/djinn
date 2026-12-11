@@ -37,7 +37,7 @@ def el(e):
     raise ValueError(t)
 out = []
 for n in NAMES:
-    svg = urllib.request.urlopen(urllib.request.Request(URL.format(n), headers={'User-Agent': 'djinn-icons'}), timeout=15).read().decode()
+    svg = urllib.request.urlopen(urllib.request.Request(URL.format(n), headers={'User-Agent': 'seyir-icons'}), timeout=15).read().decode()
     root = ET.fromstring(re.sub(r'<!--.*?-->', '', svg, flags=re.S))
     out.append((n, ''.join(el(e) for e in root)))
 for n, d in out: print(f"  '{n}': '{d}',")

@@ -31,7 +31,7 @@
   let over = $state(false);
 
   // ═══ the beat counter: a dot per beat of the meter, the one playing lit,
-  // red through djinn's odd bars; a tap makes that beat bar 1 from there.
+  // red through seyir's odd bars; a tap makes that beat bar 1 from there.
   const counter = $derived.by(() => {
     void tick.n;
     if (!k?.loaded || !t?.gridOk) return null;

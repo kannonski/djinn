@@ -2,8 +2,8 @@
 //! synthesized fixtures.
 
 const std = @import("std");
-const djinn = @import("djinn");
-const engine = djinn.engine;
+const seyir = @import("seyir");
+const engine = seyir.engine;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -114,7 +114,7 @@ fn gen(c: Ctx) !void {
         if (c.dir.access(c.io, name, .{})) |_| continue else |_| {}
         const samples = try synth(c.gpa, t.rate, t.channels, t.secs, t.bpm, t.root);
         defer c.gpa.free(samples);
-        const bytes = try djinn.wav.encodeF32(c.gpa, samples, t.channels, t.rate);
+        const bytes = try seyir.wav.encodeF32(c.gpa, samples, t.channels, t.rate);
         defer c.gpa.free(bytes);
         try c.dir.writeFile(c.io, .{ .sub_path = name, .data = bytes });
     }
@@ -156,9 +156,9 @@ fn loadWav(c: Ctx, name: []const u8, rate: u32) !*engine.Track {
     var path_buf: [64]u8 = undefined;
     const bytes = try c.dir.readFileAlloc(c.io, try std.fmt.bufPrint(&path_buf, "{s}.wav", .{name}), c.gpa, .unlimited);
     defer c.gpa.free(bytes);
-    var decoded = try djinn.wav.decode(c.gpa, bytes);
+    var decoded = try seyir.wav.decode(c.gpa, bytes);
     defer decoded.deinit(c.gpa);
-    return djinn.track.build(c.gpa, c.io, decoded, 0, name, rate, null);
+    return seyir.track.build(c.gpa, c.io, decoded, 0, name, rate, null);
 }
 
 /// Plays the scenario; returns render ns per frame.
@@ -265,7 +265,7 @@ fn stemEcho(c: Ctx, keylock: bool, echo: bool) !f64 {
 
 /// Each effect on both decks, both playing: render ns per frame over none.
 fn fxCosts(c: Ctx) !void {
-    const fx = djinn.fx;
+    const fx = seyir.fx;
     var e: engine.Engine = .init(c.gpa, c.io);
     const proc = try engine.Proc.create(c.gpa, sr);
     defer proc.destroy(c.gpa);

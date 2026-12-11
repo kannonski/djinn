@@ -1,7 +1,7 @@
-//! Beats and downbeats found by djinn-beats (Beat This!), in seconds, and
+//! Beats and downbeats found by seyir-beats (Beat This!), in seconds, and
 //! the small file it keeps them in: "djbeats2", the number of beats and of
 //! downbeats (u32), then the times (f64), little-endian. "djbeats1" were
-//! found from audio djinn resampled itself, with MLX's TF32 products: those
+//! found from audio seyir resampled itself, with MLX's TF32 products: those
 //! are found again.
 
 const std = @import("std");
@@ -14,7 +14,7 @@ const old_magic = "djbeats1";
 pub const NetBeats = struct {
     beats: []f64,
     downbeats: []f64,
-    /// allin1's downbeats, once djinn-sections found the track's sections:
+    /// allin1's downbeats, once seyir-sections found the track's sections:
     /// they pick bar 1 (`Analysis.useBeats`).
     peaks: []Peak = &.{},
 

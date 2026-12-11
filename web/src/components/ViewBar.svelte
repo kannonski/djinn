@@ -1,5 +1,5 @@
 <script lang="ts">
-  // On top: tonight's set, the time, the link to djinn, the layout (a press
+  // On top: tonight's set, the time, the link to seyir, the layout (a press
   // goes to the next), full screen and the settings.
   import { S, live } from '../lib/live.svelte';
   import { cycleLayout, LAYOUT_NAME, LAYOUTS, setDig, ui, type Layout } from '../lib/ui.svelte';

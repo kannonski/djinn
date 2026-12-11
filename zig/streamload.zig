@@ -7,16 +7,16 @@
 //! its beats, tempo, key and waveform.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const Server = @import("server.zig").Server;
 const Stream = @import("stemstream.zig").Stream;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const Track = djinn.engine.Track;
-const Picker = djinn.resample.Picker;
-const Saved = djinn.marks.Saved;
-const nearMark = djinn.marks.nearMark;
-const fp_shift = djinn.engine.fp_shift;
+const Track = seyir.engine.Track;
+const Picker = seyir.resample.Picker;
+const Saved = seyir.marks.Saved;
+const nearMark = seyir.marks.nearMark;
+const fp_shift = seyir.engine.fp_shift;
 const log = std.log.scoped(.server);
 
 /// Frames decoded before the deck gets the track: 1.5 s at 44.1 kHz.
@@ -43,7 +43,7 @@ pub const Src = struct { lib: []const u8, file: ?[]const u8 = null, bytes: ?[]co
 /// cannot be streamed, to be decoded whole.
 pub fn load(s: *Server, d: u1, gen: u64, from: Src) !bool {
     const t0 = Io.Timestamp.now(s.io, .awake);
-    var src = (if (from.bytes) |b| djinn.decode.Stream.openMemory(b) else try djinn.decode.Stream.open(s.gpa, s.io, from.file.?)) orelse return false;
+    var src = (if (from.bytes) |b| seyir.decode.Stream.openMemory(b) else try seyir.decode.Stream.open(s.gpa, s.io, from.file.?)) orelse return false;
     defer src.close();
     var l: Loader = .{
         .s = s,
@@ -63,13 +63,13 @@ const Loader = struct {
     s: *Server,
     d: u1,
     gen: u64,
-    src: *djinn.decode.Stream,
+    src: *seyir.decode.Stream,
     ch: usize,
     /// All of it as decoded, interleaved; never moved while read.
     decoded: std.ArrayList(f32) = .empty,
     /// Of `decoded[0..hashed]`: once all in, the id files were kept under
     /// before (marks.decodedId).
-    hash: djinn.xxh3.Stream,
+    hash: seyir.xxh3.Stream,
     /// marks.trackId of its file; 0 when it could not be read.
     file_id: u64 = 0,
     hashed: usize = 0,
@@ -105,7 +105,7 @@ const Loader = struct {
     fn run(l: *Loader, name: []const u8, from: Src) !void {
         const s = l.s;
         const gpa = s.gpa;
-        l.file_id = (if (from.bytes) |b| djinn.marks.trackIdOf(s.io, b) else djinn.marks.trackId(s.io, from.file.?)) catch 0;
+        l.file_id = (if (from.bytes) |b| seyir.marks.trackIdOf(s.io, b) else seyir.marks.trackId(s.io, from.file.?)) catch 0;
         try l.decoded.ensureTotalCapacity(gpa, (l.src.frames + 1024) * l.ch);
         var end = try l.decode(first);
         while (true) {
@@ -133,7 +133,7 @@ const Loader = struct {
         // The library's tempo and key of the same audio: shown until the
         // analysis is in, which then skips the key network.
         const known = if (s.library) |lib| lib.analysisOf(from.lib) else null;
-        const key = if (known) |k| if (k.camelot) |c| djinn.analysis.keyOfCamelot(c) else null else null;
+        const key = if (known) |k| if (k.camelot) |c| seyir.analysis.keyOfCamelot(c) else null else null;
         if (known) |k| s.hint(l.d, l.t.?, k.bpm, key);
         log.info("deck {c}: {s} in {d:.1} ms", .{ @as(u8, 'a') + l.d, name, ms(l.t0, s.io) });
         if (!end and l.src.src != .ffmpeg and l.src.frames >= parallel_min) {
@@ -175,7 +175,7 @@ const Loader = struct {
     fn make(l: *Loader, name: []const u8, rate: u32) !void {
         const gpa = l.s.gpa;
         const n: usize = @intFromFloat(@round(@as(f64, @floatFromInt(l.src.frames)) * @as(f64, @floatFromInt(rate)) / @as(f64, @floatFromInt(l.src.sample_rate))));
-        const t = try djinn.track.silent(gpa, name, n, rate, l.src.sample_rate);
+        const t = try seyir.track.silent(gpa, name, n, rate, l.src.sample_rate);
         l.t = t;
         l.serial = serials.fetchAdd(1, .monotonic) + 1;
         t.serial = l.serial;
@@ -312,18 +312,18 @@ const Loader = struct {
         defer if (read) |b| gpa.free(b);
         const bytes = from.bytes orelse read.?;
         const cpus = std.Thread.getCpuCount() catch 4;
-        var p = djinn.decode.Parts.open(l.src, bytes, l.src.frames, cpus) orelse return false;
+        var p = seyir.decode.Parts.open(l.src, bytes, l.src.frames, cpus) orelse return false;
         defer p.close();
         try l.decodeParts(name, &p);
         var hashing = io.async(hashOn, .{ &l.hash, l.decoded.items[l.hashed..] });
         defer hashing.await(io);
         l.hashed = l.decoded.items.len;
-        try l.makeParts(@min(cpus, djinn.decode.Parts.max));
+        try l.makeParts(@min(cpus, seyir.decode.Parts.max));
         return true;
     }
 
     const Job = struct {
-        from: union(enum) { stream: *djinn.decode.Stream, part: djinn.decode.Parts.Part, none },
+        from: union(enum) { stream: *seyir.decode.Stream, part: seyir.decode.Parts.Part, none },
         ch: usize,
         /// Its frames, in `decoded`.
         out: []f32,
@@ -379,12 +379,12 @@ const Loader = struct {
 
     /// All the rest into `decoded`, the parts after the first one that does
     /// not line up decoded on from the part before.
-    fn decodeParts(l: *Loader, name: []const u8, p: *const djinn.decode.Parts) !void {
+    fn decodeParts(l: *Loader, name: []const u8, p: *const seyir.decode.Parts) !void {
         const io = l.s.io;
         const gpa = l.s.gpa;
         const ch = l.ch;
         const in = l.decoded.items.len / ch;
-        var from: [djinn.decode.Parts.max + 1]usize = undefined;
+        var from: [seyir.decode.Parts.max + 1]usize = undefined;
         from[0] = in;
         var n: usize = 1;
         for (p.starts[0..p.n]) |a| if (a > from[n - 1] and a < l.decoded.capacity / ch) {
@@ -394,8 +394,8 @@ const Loader = struct {
         const past = try gpa.alloc(f32, n * overlap * ch);
         defer gpa.free(past);
         const room = l.decoded.allocatedSlice();
-        var jobs: [djinn.decode.Parts.max + 1]Job = undefined;
-        var tasks: [djinn.decode.Parts.max + 1]Io.Future(void) = undefined;
+        var jobs: [seyir.decode.Parts.max + 1]Job = undefined;
+        var tasks: [seyir.decode.Parts.max + 1]Io.Future(void) = undefined;
         for (0..n) |k| {
             const z = if (k + 1 < n) from[k + 1] else room.len / ch;
             jobs[k] = .{
@@ -442,8 +442,8 @@ const Loader = struct {
         const a = l.done;
         const z = l.frames;
         if (z <= a) return;
-        var sound: [djinn.decode.Parts.max]?usize = @splat(null);
-        var tasks: [djinn.decode.Parts.max]Io.Future(MakeError!void) = undefined;
+        var sound: [seyir.decode.Parts.max]?usize = @splat(null);
+        var tasks: [seyir.decode.Parts.max]Io.Future(MakeError!void) = undefined;
         for (0..k) |i| tasks[i] = io.async(makePart, .{ l, a + (z - a) * i / k, a + (z - a) * (i + 1) / k, &sound[i] });
         var err: MakeError!void = {};
         for (tasks[0..k]) |*t| t.await(io) catch |x| {
@@ -500,7 +500,7 @@ const Loader = struct {
     }
 
     /// It is all in: its marks, stems and analysis.
-    fn finish(l: *Loader, key: ?djinn.analysis.KeyResult) !void {
+    fn finish(l: *Loader, key: ?seyir.analysis.KeyResult) !void {
         const s = l.s;
         const gpa = s.gpa;
         const e = s.engine;
@@ -512,14 +512,14 @@ const Loader = struct {
         // As long as the track, which is as long as the header said.
         const n = @as(usize, @intCast(l.src.frames)) * l.ch;
         if (l.decoded.items.len < n) try l.decoded.appendNTimes(gpa, 0, n - l.decoded.items.len);
-        const decoded: djinn.track.Decoded = .{ .samples = l.decoded.items[0..n], .channels = @intCast(l.ch), .sample_rate = l.src.sample_rate };
-        var analysing = s.io.async(djinn.track.analyse, .{ gpa, s.io, decoded, id, if (s.beats) |*c| c.source() else null, key });
+        const decoded: seyir.track.Decoded = .{ .samples = l.decoded.items[0..n], .channels = @intCast(l.ch), .sample_rate = l.src.sample_rate };
+        var analysing = s.io.async(seyir.track.analyse, .{ gpa, s.io, decoded, id, if (s.beats) |*c| c.source() else null, key });
         var taken = false;
         defer if (!taken) if (analysing.cancel(s.io)) |a| {
             var x = a;
             x.deinit(gpa);
         } else |_| {};
-        const saved: ?Saved = if (s.marks_dir) |dir| djinn.marks.load(gpa, s.io, dir, id) else null;
+        const saved: ?Saved = if (s.marks_dir) |dir| seyir.marks.load(gpa, s.io, dir, id) else null;
         const cue_secs = blk: {
             e.lock.lockUncancelable(e.io);
             defer e.lock.unlock(e.io);
@@ -546,7 +546,7 @@ const Loader = struct {
         e.lock.lockUncancelable(e.io);
         defer e.lock.unlock(e.io);
         if (!l.ours()) return error.Replaced;
-        try djinn.track.publish(gpa, t, &a);
+        try seyir.track.publish(gpa, t, &a);
         s.shown(l.d);
         log.info("deck {c}: all in in {d:.0} ms, analysed in {d:.0} ms{s}", .{ @as(u8, 'a') + l.d, in_ms, ms(l.t0, s.io), if (key != null) " (key from the library)" else "" });
     }
@@ -589,7 +589,7 @@ const Scratch = struct {
     }
 };
 
-fn hashOn(h: *djinn.xxh3.Stream, x: []const f32) void {
+fn hashOn(h: *seyir.xxh3.Stream, x: []const f32) void {
     h.update(std.mem.sliceAsBytes(x));
 }
 

@@ -3,11 +3,11 @@
 //! scnet.zig does it on MLX.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const ort = @import("ort.zig");
 const scnet = @import("scnet.zig");
 const store = @import("store.zig");
-const fft = djinn.fft;
+const fft = seyir.fft;
 const Complex = fft.Complex;
 const Allocator = std.mem.Allocator;
 

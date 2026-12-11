@@ -1,4 +1,4 @@
-//! djinn-styles: music styles with MAEST on the GPU (MLX), or on ONNX Runtime
+//! seyir-styles: music styles with MAEST on the GPU (MLX), or on ONNX Runtime
 //! (engine.zig). One line per file:
 //! path, the top styles with their scores ("Category---Style:score",
 //! semicolon-separated: some labels have commas), with --embed the track's
@@ -6,7 +6,7 @@
 //! milliseconds.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const mlx = @import("mlx.zig");
 const maest = @import("maest.zig");
 const maest_ort = @import("maest_ort.zig");
@@ -27,22 +27,22 @@ const weights_dir = "maest-519l";
 const weights_url = "https://huggingface.co/mtg-upf/discogs-maest-30s-pw-129e-519l/resolve/main";
 
 const usage =
-    \\usage: djinn-styles [options] FILE...
+    \\usage: seyir-styles [options] FILE...
     \\
     \\  --weights DIR    MAEST's model.safetensors and config.json, and
     \\                   model.onnx for ONNX Runtime (scripts/onnx/maest.py)
-    \\                   (default: ~/.cache/djinn/maest-519l)
+    \\                   (default: ~/.cache/seyir/maest-519l)
     \\  --batch N        30 s windows per forward pass, 1 to 64 (default: 4,
     \\                   1 on ONNX Runtime: 1.2 GB a window on the CPU)
     \\  --windows N      at most N windows a track, spread over it (default: 16)
     \\  --top N          styles printed a track (default: 5)
     \\  --embed          also print each track's embedding (2304 float16,
     \\                   little-endian, base64), for tracks that sound alike
-    \\  --moods N        also print what djinn-moods --patches N would for each
+    \\  --moods N        also print what seyir-moods --patches N would for each
     \\                   track, space-separated ("-": no EffNet models; empty:
     \\                   shorter than a patch)
     \\  --label          with --moods, then the label model's embedding as
-    \\                   djinn-moods --label prints it (empty without it)
+    \\                   seyir-moods --label prints it (empty without it)
     \\  --dump DIR       also write each file's spectrogram windows, their
     \\                   logits and their embeddings to DIR/<name>.f32
 ++ engine.backends_usage;
@@ -104,7 +104,7 @@ pub fn main(init: std.process.Init) !void {
     const timer: Timer = .{ .gpa = gpa, .io = io, .arena = arena, .home = home, .threads = threads };
     const picked = if (weights == null) engine.choose(gpa, io, arena, home, "styles", backend, &timer) else engine.resolve(io, arena, home, backend);
     if (which) {
-        // For --moods this program times EffNet too, kept apart from djinn-moods'.
+        // For --moods this program times EffNet too, kept apart from seyir-moods'.
         if (moods.weightsDir(init, arena, null)) |d| _ = moods.pick(gpa, io, arena, home, d, backend, threads) else |_| {}
         try w.print("engine {t}\n", .{picked});
         return w.flush();
@@ -202,7 +202,7 @@ pub fn main(init: std.process.Init) !void {
 /// MAEST on `b`, from `weights` or where it is kept; `rt` for ONNX Runtime's.
 fn load(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, home: ?[]const u8, weights: ?[]const u8, b: engine.Backend, rt: ?*ort.Runtime, threads: u32) !Net {
     if (engine.provider(b)) |p| {
-        const dir = weights orelse try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home orelse "~", weights_dir });
+        const dir = weights orelse try std.fmt.allocPrint(arena, "{s}/.cache/seyir/{s}", .{ home orelse "~", weights_dir });
         const graph = if (weights) |d| try std.fs.path.join(arena, &.{ d, maest_ort.file }) else try engine.graph(io, arena, home, weights_dir ++ "/" ++ maest_ort.file);
         return .{ .ort = maest_ort.Model.load(gpa, io, rt.?, dir, graph, p, threads) catch |err| {
             std.debug.print("loading {s}: {t}\n", .{ graph, err });
@@ -210,13 +210,13 @@ fn load(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, home: ?[]const
         } };
     }
     if (comptime !engine.has_mlx) {
-        std.debug.print("This djinn-styles is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+        std.debug.print("This seyir-styles is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
         return error.NoMlx;
     }
     const dir = weights orelse safetensorsDir(io, arena, home) orelse {
         std.debug.print("No MAEST weights found. The authors' are 348 MB:\n", .{});
         for ([_][]const u8{ "config.json", "model.safetensors" }) |f|
-            std.debug.print("  curl -fL --create-dirs -o ~/.cache/djinn/{s}/{s} {s}/{s}\n", .{ weights_dir, f, weights_url, f });
+            std.debug.print("  curl -fL --create-dirs -o ~/.cache/seyir/{s}/{s} {s}/{s}\n", .{ weights_dir, f, weights_url, f });
         return error.NoWeights;
     };
     mlx.init();
@@ -228,10 +228,10 @@ fn load(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, home: ?[]const
     } };
 }
 
-/// MAEST's weights for MLX: built in, or in ~/.cache/djinn.
+/// MAEST's weights for MLX: built in, or in ~/.cache/seyir.
 fn safetensorsDir(io: Io, arena: std.mem.Allocator, home: ?[]const u8) ?[]const u8 {
     if (store.embedded(weights_dir ++ "/model.safetensors") != null) return store.builtin ++ weights_dir;
-    const p = std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home orelse return null, weights_dir }) catch return null;
+    const p = std.fmt.allocPrint(arena, "{s}/.cache/seyir/{s}", .{ home orelse return null, weights_dir }) catch return null;
     return if (engine.exists(io, std.fs.path.join(arena, &.{ p, "model.safetensors" }) catch return null)) p else null;
 }
 
@@ -244,7 +244,7 @@ const Timer = struct {
     threads: u32,
 
     pub fn can(t: *const Timer, b: engine.Backend) bool {
-        if (engine.provider(b) != null) return engine.exists(t.io, std.fmt.allocPrint(t.arena, "{s}/.cache/djinn/{s}/{s}", .{ t.home orelse return false, weights_dir, maest_ort.file }) catch return false);
+        if (engine.provider(b) != null) return engine.exists(t.io, std.fmt.allocPrint(t.arena, "{s}/.cache/seyir/{s}/{s}", .{ t.home orelse return false, weights_dir, maest_ort.file }) catch return false);
         return safetensorsDir(t.io, t.arena, t.home) != null;
     }
 

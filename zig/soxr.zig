@@ -4,7 +4,7 @@
 
 const std = @import("std");
 
-extern fn djinn_soxr_hq(in_rate: f64, out_rate: f64, in: [*]const f32, ilen: usize, out: [*]f32, olen: usize, odone: *usize) ?[*:0]const u8;
+extern fn seyir_soxr_hq(in_rate: f64, out_rate: f64, in: [*]const f32, ilen: usize, out: [*]f32, olen: usize, odone: *usize) ?[*:0]const u8;
 
 pub fn resampleMono(gpa: std.mem.Allocator, x: []const f32, from: u32, to: u32) ![]f32 {
     if (from == to) return gpa.dupe(f32, x);
@@ -12,7 +12,7 @@ pub fn resampleMono(gpa: std.mem.Allocator, x: []const f32, from: u32, to: u32) 
     const out = try gpa.alloc(f32, olen);
     errdefer gpa.free(out);
     var done: usize = 0;
-    if (djinn_soxr_hq(@floatFromInt(from), @floatFromInt(to), x.ptr, x.len, out.ptr, out.len, &done)) |err| {
+    if (seyir_soxr_hq(@floatFromInt(from), @floatFromInt(to), x.ptr, x.len, out.ptr, out.len, &done)) |err| {
         std.log.err("soxr: {s}", .{err});
         return error.ResampleFailed;
     }

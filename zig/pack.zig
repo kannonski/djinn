@@ -1,4 +1,4 @@
-//! What a server sends a djinn that follows its library (`djinn --serve`,
+//! What a server sends a seyir that follows its library (`seyir --serve`,
 //! GET /v1/sync): a piece of its journal and the files its lines speak of,
 //! as parts one after another: a kind (`Kind`), a name (u8 length, then its
 //! bytes) and the data (u32 length, little-endian, then its bytes).
@@ -12,9 +12,9 @@ pub const Kind = enum(u8) {
     embedding = 'E',
     /// A track's label embedding, named by its id on the server.
     label = 'L',
-    /// A file of .djinn/beats, by its name there.
+    /// A file of .seyir/beats, by its name there.
     beats = 'B',
-    /// A file of .djinn/sections, by its name there.
+    /// A file of .seyir/sections, by its name there.
     sections = 'C',
     _,
 };

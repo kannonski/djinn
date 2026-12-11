@@ -1,4 +1,4 @@
-//! Stems onto the decks as they are split. djinn-stems --serve keeps the
+//! Stems onto the decks as they are split. seyir-stems --serve keeps the
 //! model loaded and sends a track's stems piece by piece, those at the deck's
 //! cue first (then at its playhead, wherever it goes); the decks holding the
 //! track get each block of stems, at their rate, once the frames around it
@@ -6,16 +6,16 @@
 //! cache go onto the decks the same way, from the cue out.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const stemcache = @import("stemcache.zig");
 const config = @import("config.zig");
 const Spec = @import("spec.zig").Spec;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const Engine = djinn.engine.Engine;
-const Stems = djinn.engine.Stems;
-const Track = djinn.engine.Track;
-const Picker = djinn.resample.Picker;
+const Engine = seyir.engine.Engine;
+const Stems = seyir.engine.Stems;
+const Track = seyir.engine.Track;
+const Picker = seyir.resample.Picker;
 const log = std.log.scoped(.stems);
 
 const rate = stemcache.rate;
@@ -44,11 +44,11 @@ pub const Stream = struct {
     wake: Io.Condition = .init,
     jobs: std.ArrayList(*Job) = .empty,
     decks: [2]Deck = @splat(.{}),
-    /// djinn-stems is not running.
+    /// seyir-stems is not running.
     gone: bool = false,
     /// The target the filler served last, so that the decks take turns.
     turn: usize = 0,
-    /// Splits asked of djinn-stems so far: each its own id there, so that
+    /// Splits asked of seyir-stems so far: each its own id there, so that
     /// what comes for a track forgotten never lands on the same one asked
     /// again.
     asked: u64 = 0,
@@ -65,7 +65,7 @@ pub const Stream = struct {
         return .{ .gpa = gpa, .io = io, .engine = engine, .cache = cache, .tool = tool };
     }
 
-    /// Starts the filler, then djinn-stems once this computer is known to
+    /// Starts the filler, then seyir-stems once this computer is known to
     /// split fast enough: stems from the cache work without it.
     pub fn start(s: *Stream) void {
         s.tasks.concurrent(s.io, filler, .{s}) catch return log.warn("no stems: no thread", .{});
@@ -142,7 +142,7 @@ pub const Stream = struct {
     /// Deck `d` is getting track `id`, `decoded`, in its load `gen`, and
     /// wants its stems from `from` seconds on. Call before building the
     /// track, then `attach`; a later load's call wins.
-    pub fn want(s: *Stream, d: u1, gen: u64, id: u64, decoded: djinn.track.Decoded, from: f64) void {
+    pub fn want(s: *Stream, d: u1, gen: u64, id: u64, decoded: seyir.track.Decoded, from: f64) void {
         const from44: usize = @intFromFloat(@max(from, 0) * rate);
         const t0 = Io.Timestamp.now(s.io, .awake);
         {
@@ -153,7 +153,7 @@ pub const Stream = struct {
             s.decks[d] = .{ .gen = gen, .id = id, .state = .splitting, .from = from44, .t0 = t0 };
             if (s.find(id) != null) return;
         }
-        // Read without the lock: the filler and djinn-stems' pieces go on.
+        // Read without the lock: the filler and seyir-stems' pieces go on.
         const cached = s.cache.load(s.gpa, s.io, id) catch |err| blk: {
             log.warn("stems cache: {t}", .{err});
             break :blk null;
@@ -253,7 +253,7 @@ pub const Stream = struct {
                 x.from = at;
             };
             s.wake.signal(s.io);
-            // djinn-stems hears of it when the frames there are not in and it
+            // seyir-stems hears of it when the frames there are not in and it
             // was told of another place.
             const near = 2 * rate;
             if (!j.split or j.all_in or j.has(at -| near, at + 3 * near) or (at + near >= j.asked and at <= j.asked + near)) break :blk null;
@@ -275,7 +275,7 @@ pub const Stream = struct {
         return null;
     }
 
-    /// With the lock: the job djinn-stems knows as `req`.
+    /// With the lock: the job seyir-stems knows as `req`.
     fn findReq(s: *Stream, req: u64) ?*Job {
         for (s.jobs.items) |j| if (j.split and j.req == req) return j;
         return null;
@@ -292,9 +292,9 @@ pub const Stream = struct {
         s.wake.signal(s.io);
     }
 
-    // djinn-stems
+    // seyir-stems
 
-    fn request(s: *Stream, req: u64, d: djinn.track.Decoded, from: usize) !void {
+    fn request(s: *Stream, req: u64, d: seyir.track.Decoded, from: usize) !void {
         s.write_lock.lockUncancelable(s.io);
         defer s.write_lock.unlock(s.io);
         const w = &(if (s.stdin) |*x| x else return error.NoSplitter).interface;
@@ -322,8 +322,8 @@ pub const Stream = struct {
         var buf: [1 << 16]u8 = undefined;
         var out = s.child.?.stdout.?.readerStreaming(s.io, &buf);
         s.read(&out.interface) catch |err| switch (err) {
-            error.EndOfStream => log.warn("djinn-stems quit", .{}),
-            else => log.warn("djinn-stems: {t}", .{err}),
+            error.EndOfStream => log.warn("seyir-stems quit", .{}),
+            else => log.warn("seyir-stems: {t}", .{err}),
         };
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
@@ -336,7 +336,7 @@ pub const Stream = struct {
 
     fn read(s: *Stream, r: *Io.Reader) !void {
         if (try r.takeByte() != 'R') return error.BadReply;
-        log.info("djinn-stems ready", .{});
+        log.info("seyir-stems ready", .{});
         var piece: std.ArrayList(f32) = .empty;
         defer piece.deinit(s.gpa);
         while (true) {
@@ -396,7 +396,7 @@ pub const Stream = struct {
             }
             s.lock.unlock(s.io);
             defer s.lock.lockUncancelable(s.io);
-            // Without the lock: a write may wait on djinn-stems.
+            // Without the lock: a write may wait on seyir-stems.
             for (scratch.forget.items) |req| s.message('C', req, null) catch {};
             scratch.forget.clearRetainingCapacity();
             const work = next orelse continue;
@@ -562,21 +562,21 @@ const Job = struct {
     in: [3][]i16,
     /// The frames in so far: sorted, apart.
     got: std.ArrayList([2]usize) = .empty,
-    /// From djinn-stems, else from the cache.
+    /// From seyir-stems, else from the cache.
     split: bool,
-    /// Its id in djinn-stems, if split.
+    /// Its id in seyir-stems, if split.
     req: u64 = 0,
     all_in: bool = false,
     failed: bool = false,
     kept: bool = false,
-    /// Where djinn-stems was last told to start.
+    /// Where seyir-stems was last told to start.
     asked: usize = 0,
     targets: std.ArrayList(*Target) = .empty,
     t0: Io.Timestamp = .zero,
 
-    fn toSplit(gpa: Allocator, id: u64, d: djinn.track.Decoded) !*Job {
+    fn toSplit(gpa: Allocator, id: u64, d: seyir.track.Decoded) !*Job {
         const frames = d.samples.len / d.channels;
-        // As djinn-stems resamples it.
+        // As seyir-stems resamples it.
         const n: usize = if (d.sample_rate == rate) frames else @intFromFloat(@round(@as(f64, @floatFromInt(frames)) * rate / @as(f64, @floatFromInt(d.sample_rate))));
         var peak: f32 = 0;
         for (d.samples) |v| peak = @max(peak, @abs(v));
@@ -766,7 +766,7 @@ const Target = struct {
 /// Blocks being made, outside every lock.
 const Scratch = struct {
     list: [batch]usize = undefined,
-    /// Splits for djinn-stems to forget, told once the lock is let go.
+    /// Splits for seyir-stems to forget, told once the lock is let go.
     forget: std.ArrayList(u64) = .empty,
     out: std.ArrayList(i16) = .empty,
     src: [3]std.ArrayList(f32) = @splat(.empty),

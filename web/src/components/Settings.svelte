@@ -21,7 +21,7 @@
   let part = $state('plat');
   type Place = { path: string; name: string; where: string; tracks: number | null; here: boolean; on: boolean };
   let places = $state<Place[]>([]);
-  /** The folder djinn is starting again on. */
+  /** The folder seyir is starting again on. */
   let switching = $state<string | null>(null);
   let adding = $state(false);
   const srvState = (x: Server) =>
@@ -69,7 +69,7 @@
     if (ui.settings) loadPlaces(), sourcesFetch(), loadImport();
   });
 
-  // From Serato and rekordbox: only what djinn has no say on yet.
+  // From Serato and rekordbox: only what seyir has no say on yet.
   type Report = { crates: number; added: number; tracks: number; hot: number; cues: number; loops: number; bar_ones: number; missing: number };
   let serato = $state<{ dir: string; crates: number }[]>([]);
   let importing = $state<'serato' | 'rekordbox' | null>(null);
@@ -205,7 +205,7 @@
     ['cfx', 'CFX · Filter', 'lit: the knob filters the deck · blinks while filtering'],
     ['bar', 'Shift + Param ◂ ▸', 'bar 1 a beat earlier, later'],
     ['mixer', 'EQ · Faders · Crossfader', 'in the Rane'],
-    ['fx', 'HW / SW FX', 'SW: the FX section plays djinn’s rack'],
+    ['fx', 'HW / SW FX', 'SW: the FX section plays seyir’s rack'],
     ['fx', 'FX 1–6 · Paddles', 'arm a slot · the armed effects on the deck'],
     ['fx', 'Hold FX + Parameter', 'that slot’s next favourite'],
     ['fx', 'Depth · Joystick ▴ ▾', 'the armed effects’ amount · beats'],
@@ -352,7 +352,7 @@
             <b>Bar 1 from their beat grids</b><span class="sval">{grid ? 'on' : 'off'}</span>
           </button>
         </div>
-        <small class="shint">Cues, loops and bar 1 only where djinn has none yet; crates of the same name take the tracks they lack.</small>
+        <small class="shint">Cues, loops and bar 1 only where seyir has none yet; crates of the same name take the tracks they lack.</small>
         {#if imported}<p class="simp">{imported}</p>{/if}
         <h3>Analysis{#if L?.scanning}<span class="spill">scanning</span>{/if}</h3>
         {#if C}
@@ -503,20 +503,20 @@
                 <button class="sforget" onclick={() => forget(x.id)}>Forget</button>
               </div>
             {:else}
-              <p class="snote">None yet: only this computer drives djinn.</p>
+              <p class="snote">None yet: only this computer drives seyir.</p>
             {/each}
           </div>
         {:else if info?.address}
           <div class="sphone">
             <b>{info.address.replace(/^http:\/\//, '')}</b>
-            <small>Phones are paired in Settings on djinn's own computer.</small>
+            <small>Phones are paired in Settings on seyir's own computer.</small>
           </div>
         {/if}
       {/if}
     </div>{/key}
     <div class="sfoot">
       <span class="vled" class:on={live.connected}></span>
-      {S() ? `djinn ${S()!.version} · ${S()!.build}` : '…'}
+      {S() ? `seyir ${S()!.version} · ${S()!.build}` : '…'}
     </div>
   </aside>
 {/if}

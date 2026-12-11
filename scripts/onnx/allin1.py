@@ -1,9 +1,9 @@
-"""All-In-One's folds as ONNX graphs for djinn-sections on ONNX Runtime.
+"""All-In-One's folds as ONNX graphs for seyir-sections on ONNX Runtime.
 
 The model in plain torch, with the checkpoints' module names; NATTEN's
 neighbourhood attention (0.17) written two ways: by index, the reference, and
 as nine shifts of the keys under an additive mask, which exports. The masks
-are inputs, made by djinn (allin1_ort.zig), so one graph takes any length:
+are inputs, made by seyir (allin1_ort.zig), so one graph takes any length:
   spec  (1, 4, T, 81)     the stems' spectrograms: bass, drums, other, vocals
   mask0 … mask10          (2, L_i, 9): block i's two time attentions, dilation
                           2^i and 2^(i+1), over L_i = max(T, 10 * 2^i) frames
@@ -161,7 +161,7 @@ class Layer(nn.Module):
             if masks is None:
                 h = F.pad(h, (0, 0, 0, max(0, self.window - T)))
             else:
-                # Up to the masks' length, which djinn makes max(T, window).
+                # Up to the masks' length, which seyir makes max(T, window).
                 zeros = (masks[0, T:, :1] * 0)[None].expand(h.shape[0], -1, DIM)
                 h = torch.cat([h, zeros], 1)
         outs = []
@@ -191,7 +191,7 @@ class Block(nn.Module):
 
 
 class AllInOne(nn.Module):
-    """One fold; `outs` from its checkpoint, its heads as djinn's allin1.zig joins them."""
+    """One fold; `outs` from its checkpoint, its heads as seyir's allin1.zig joins them."""
 
     def __init__(self, sd):
         super().__init__()

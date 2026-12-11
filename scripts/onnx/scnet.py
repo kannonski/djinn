@@ -1,5 +1,5 @@
 """SCNet Roformer (MSST's musdb + moises checkpoint) as an ONNX graph for
-djinn-stems on ONNX Runtime, one 8 s segment, the STFT outside:
+seyir-stems on ONNX Runtime, one 8 s segment, the STFT outside:
   spec  (1, 4, 2048, 348)   the mix's spectrum, each channel's re then im, as
                             scnet_ort.zig makes it (Nyquist bin dropped)
   -> masks (1, 12, 2048, 348)  drums, bass, vocals: a complex mask per channel
@@ -8,7 +8,7 @@ pair swap a permutation, so the graph needs no DFT op; RMSNorm drops its
 float32 cast.
 
 usage: scnet.py CHECKPOINT.ckpt MSST_DIR [OUT.onnx]
-       (default OUT: ~/.cache/djinn/scnet_roformer.onnx); MSST_DIR is a clone of
+       (default OUT: ~/.cache/seyir/scnet_roformer.onnx); MSST_DIR is a clone of
        github.com/ZFTurbo/Music-Source-Separation-Training (tested at 0c0ab10);
        needs torch, einops, onnx and onnxruntime.
 """
@@ -97,7 +97,7 @@ def snr(ref, x):
 
 def main():
     ck_path, msst = sys.argv[1], sys.argv[2]
-    out = sys.argv[3] if len(sys.argv) > 3 else os.path.expanduser('~/.cache/djinn/scnet_roformer.onnx')
+    out = sys.argv[3] if len(sys.argv) > 3 else os.path.expanduser('~/.cache/seyir/scnet_roformer.onnx')
     sys.path.insert(0, msst)
     from models.scnet_roformer import scnet_roformer as R
     torch.set_grad_enabled(False)

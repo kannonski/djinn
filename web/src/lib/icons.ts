@@ -1,6 +1,6 @@
 // Every icon the page draws, on a 24-unit grid, drawn with a 2-unit round
 // stroke by <Icon>. Most are Lucide's (ISC, lucide.dev, 0.460), each icon's
-// elements merged into one path; the last few are djinn's own, in its style.
+// elements merged into one path; the last few are seyir's own, in its style.
 export const ICONS = {
   'arrow-right-left': 'M16 3l4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16',
   'arrow-up-from-line': 'M18 9l-6-6-6 6M12 3v14M5 21h14',
@@ -45,7 +45,7 @@ export const ICONS = {
   'volume-2': 'M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298zM16 9a5 5 0 0 1 0 6M19.364 18.364a9 9 0 0 0 0-12.728',
   'wand-sparkles': 'M21.64 3.64l-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72M14 7l3 3M5 6v4M19 14v4M10 2v2M7 8H3M21 16h-4M11 3H9',
   'x': 'M18 6 6 18M6 6l12 12',
-  // djinn's own: the transitions, a drawn transition's lanes, stems.
+  // seyir's own: the transitions, a drawn transition's lanes, stems.
   cut: 'M4 12h5M15 12h5M12 4v16',
   blend: 'M3 17C9 17 15 7 21 7M3 7C9 7 15 17 21 17',
   echo: 'M5 6v12M10 8v8M15 10v4M20 11v2',

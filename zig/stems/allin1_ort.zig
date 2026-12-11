@@ -4,11 +4,11 @@
 //! them on MLX, the folds' outputs averaged as there.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const ort = @import("ort.zig");
 const store = @import("store.zig");
 const a1 = @import("allin1.zig");
-const fft = djinn.fft;
+const fft = seyir.fft;
 const Allocator = std.mem.Allocator;
 
 pub const Model = struct {

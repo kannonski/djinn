@@ -1,6 +1,6 @@
 # Controllers
 
-djinn watches for a controller to be plugged in and plays the decks from it.
+seyir watches for a controller to be plugged in and plays the decks from it.
 Unplugged, the decks pause. One controller plays at a time.
 
 There are two kinds:
@@ -14,13 +14,13 @@ There are two kinds:
 ## Add yours
 
 1. Copy [controllers/_example.json](../controllers/_example.json) to
-   `~/.config/djinn/controllers/<your controller>.json` (on Windows,
-   `%APPDATA%\djinn\controllers\`).
+   `~/.config/seyir/controllers/<your controller>.json` (on Windows,
+   `%APPDATA%\seyir\controllers\`).
 2. Set `match` to a part of its MIDI port's name, as your OS shows it (on
    Linux, as `aseqdump -l` lists it, its client's name first when the port's
    name doesn't start with it).
 3. Find what each control sends (below) and write one input per control.
-4. Restart djinn and plug the controller in. The log says
+4. Restart seyir and plug the controller in. The log says
    `<name>: plays the decks`, or why a file was left out.
 5. When it works, send it as a pull request to [controllers/](../controllers/),
    so it is built in for everyone. Name the file after the controller, in
@@ -54,7 +54,7 @@ Your own files win over the built-in ones, so you can fix one locally first.
 | `match` | A part of the name of its MIDI ports, input and output. |
 | `audio` | Optional: a part of its sound card's name. While it is plugged in, that card is the output; unplugged, the output goes back. |
 | `inputs` | One per control. |
-| `lights` | One per light djinn keeps up. |
+| `lights` | One per light seyir keeps up. |
 
 ### Inputs
 
@@ -63,10 +63,10 @@ the channel in it, and the note or controller number. `90 0B` is note 11 on
 channel 1; `B1 07` is controller 7 on channel 2. A note off (`8n`) and a note
 on at velocity 0 both count as letting go.
 
-`do` is a command, exactly the JSON the page sends djinn over its WebSocket
+`do` is a command, exactly the JSON the page sends seyir over its WebSocket
 (see [Commands](#commands)). How the control fills it in:
 
-| With | The control is | djinn sends `do`… |
+| With | The control is | seyir sends `do`… |
 |---|---|---|
 | nothing | a button | when pressed |
 | `"hold": "on"` | a button held | with `"on": true` when pressed, `"on": false` when let go |
@@ -85,7 +85,7 @@ on at velocity 0 both count as letting go.
 | `when` | The state it shows: `playing`, `sync`, `keylock`, `loop`, `loaded`, `hotcue` (with `"slot"`: 1 to 8), `stem` (with `"stem"`: `vocals`, `drums`, `bass` or `other`). |
 | `on`, `off` | The values sent: 127 and 0 unless said. |
 
-djinn sends every light when the controller is plugged in, then each one that
+seyir sends every light when the controller is plugged in, then each one that
 changes, and turns them off when it lets the controller go.
 
 ### Commands

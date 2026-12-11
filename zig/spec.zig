@@ -1,11 +1,11 @@
-//! What this computer may do while a deck plays. Where djinn-stems splits at
+//! What this computer may do while a deck plays. Where seyir-stems splits at
 //! least `need` times faster than playback, stems and beats run live with
 //! `memory_light` of memory, sections, styles and moods too with
 //! `memory_needed`; the rest only while no deck plays, never live. On the
 //! CPU, stems and beats at most, on `liveThreads` of its cores.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const Io = std.Io;
 const log = std.log.scoped(.spec);
 
@@ -40,11 +40,11 @@ pub const Work = enum { light, heavy };
 pub const ThreadArgs = struct { args: [2][]const u8 = undefined, buf: [10]u8 = undefined };
 
 pub const Spec = struct {
-    engine: *const djinn.engine.Engine,
+    engine: *const seyir.engine.Engine,
     /// Until measured, as offline.
     tier: std.atomic.Value(Tier) = .init(.measuring),
     /// Set before `tier` leaves `.measuring`: how many times faster than
-    /// playback djinn-stems splits, on which engine ("mlx", "cpu", ...),
+    /// playback seyir-stems splits, on which engine ("mlx", "cpu", ...),
     /// and the memory.
     speed: ?f32 = null,
     splitter_buf: [16]u8 = undefined,
@@ -84,7 +84,7 @@ pub const Spec = struct {
         };
     }
 
-    /// djinn-stems (`tool`) picks the engine it splits fastest on, timing
+    /// seyir-stems (`tool`) picks the engine it splits fastest on, timing
     /// them the first time; it keeps the pick, so this is quick after.
     pub fn measure(s: *Spec, gpa: std.mem.Allocator, io: Io, tool: ?[]const []const u8) void {
         s.memory = std.process.totalSystemMemory() catch 0;
@@ -135,6 +135,6 @@ test "what runs while a deck plays" {
     try std.testing.expectEqual(Tier.stems, tierOf(8, 32 * gib, true)); // the same on its CPU
     try std.testing.expectEqual(Tier.offline, tierOf(2.1, 16 * gib, false)); // N100: too slow
     try std.testing.expectEqual(Tier.offline, tierOf(50, 4 * gib, false));
-    try std.testing.expectEqual(Tier.offline, tierOf(null, 64 * gib, false)); // no djinn-stems
+    try std.testing.expectEqual(Tier.offline, tierOf(null, 64 * gib, false)); // no seyir-stems
     try std.testing.expect(liveThreads() >= 1);
 }

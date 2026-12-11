@@ -76,7 +76,7 @@ async function load() {
 
 // Kept again when they change elsewhere; not while this page saves its own.
 onState((s) => {
-  // Once djinn answers: a phone not yet paired is refused.
+  // Once seyir answers: a phone not yet paired is refused.
   if (!sharedAsked) loadShared();
   if (s.transitions === gen) return;
   gen = s.transitions;

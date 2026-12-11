@@ -1,11 +1,11 @@
-//! djinn-stems: split a track into drums, bass, other and vocals with SCNet
+//! seyir-stems: split a track into drums, bass, other and vocals with SCNet
 //! Roformer, on whichever engine splits fastest on this computer: MLX (on an
 //! Apple GPU, or the CPU on Linux), or ONNX Runtime on a GPU it has a provider
 //! for or on the CPU.
 //! Writes DIR/<source>.wav, float32 stereo 44.1 kHz.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const mlx = @import("mlx.zig");
 const scnet = @import("scnet.zig");
 const serve = @import("serve.zig");
@@ -20,13 +20,13 @@ pub const checkpoint = "scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt";
 const checkpoint_url = "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/";
 
 const usage =
-    \\usage: djinn-stems [options] FILE
-    \\       djinn-stems [options] --serve
+    \\usage: seyir-stems [options] FILE
+    \\       seyir-stems [options] --serve
     \\
     \\  --out DIR        output directory (default: stems)
     \\  --weights FILE   MSST's SCNet Roformer checkpoint,
     \\                   scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt (default:
-    \\                   in ~/.cache/djinn)
+    \\                   in ~/.cache/seyir)
     \\  --batch N        segments per forward pass (default: 1)
     \\  --overlap F      fraction of each segment (8 s) shared with the next
     \\                   (default: 0.25)
@@ -43,12 +43,12 @@ const usage =
     \\                   last four on ONNX Runtime; auto (default): the fastest
     \\                   of them here
     \\  --onnx FILE      the network for ONNX Runtime, scnet_roformer.onnx
-    \\                   (scripts/onnx/scnet.py; default: in ~/.cache/djinn)
+    \\                   (scripts/onnx/scnet.py; default: in ~/.cache/seyir)
     \\  --threads N      ONNX Runtime's CPU threads (default: its choice)
     \\  --engine         no FILE: print the engine auto uses and how many times
     \\                   faster than playback it splits, timing every engine
-    \\                   here the first time (kept in ~/.cache/djinn/stems-engine
-    \\                   until djinn-stems changes)
+    \\                   here the first time (kept in ~/.cache/seyir/stems-engine
+    \\                   until seyir-stems changes)
     \\  --calibrate      no FILE: time the engines again (or only --backend B)
     \\
 ;
@@ -170,11 +170,11 @@ pub fn main(init: std.process.Init) !void {
     try w.flush();
 }
 
-/// The checkpoint in ~/.cache/djinn, or how to get it.
+/// The checkpoint in ~/.cache/seyir, or how to get it.
 pub fn found(io: Io, arena: std.mem.Allocator, home: []const u8) ![]const u8 {
-    const p = try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home, checkpoint });
+    const p = try std.fmt.allocPrint(arena, "{s}/.cache/seyir/{s}", .{ home, checkpoint });
     if (Io.Dir.cwd().access(io, p, .{})) |_| return p else |_| {}
-    std.debug.print("No SCNet Roformer checkpoint found. MSST's is 40 MB:\n  curl -fL --create-dirs -o ~/.cache/djinn/{s} {s}{s}\n", .{ checkpoint, checkpoint_url, checkpoint });
+    std.debug.print("No SCNet Roformer checkpoint found. MSST's is 40 MB:\n  curl -fL --create-dirs -o ~/.cache/seyir/{s} {s}{s}\n", .{ checkpoint, checkpoint_url, checkpoint });
     return error.NoWeights;
 }
 
@@ -216,7 +216,7 @@ const Run = struct {
             f.* = try dir.createFileAtomic(io, name, .{ .replace = true });
             out.open += 1;
             fw.* = f.file.writer(io, b);
-            try fw.interface.writeAll(&try djinn.wav.headerF32(2, scnet.sample_rate, stereo.len / 2));
+            try fw.interface.writeAll(&try seyir.wav.headerF32(2, scnet.sample_rate, stereo.len / 2));
         }
         mlx.resetPeakMemory();
         if (r.from) |from| {
@@ -316,7 +316,7 @@ const Engines = struct {
         if (!e.looked.rt) {
             e.looked.rt = true;
             e.rt = ort.Runtime.open(e.gpa, e.io, e.home) catch |err| blk: {
-                std.debug.print("No ONNX Runtime found ({t}): put its library beside djinn-stems or in ~/.cache/djinn/onnxruntime/, or set DJINN_ORT.\n", .{err});
+                std.debug.print("No ONNX Runtime found ({t}): put its library beside seyir-stems or in ~/.cache/seyir/onnxruntime/, or set SEYIR_ORT.\n", .{err});
                 break :blk null;
             };
         }
@@ -327,7 +327,7 @@ const Engines = struct {
     fn network(e: *Engines) ?[]const u8 {
         if (!e.looked.net) {
             e.looked.net = true;
-            const p = e.onnx orelse std.fmt.allocPrint(e.arena, "{s}/.cache/djinn/{s}", .{ e.home orelse "~", scnet_ort.file }) catch return null;
+            const p = e.onnx orelse std.fmt.allocPrint(e.arena, "{s}/.cache/seyir/{s}", .{ e.home orelse "~", scnet_ort.file }) catch return null;
             if (Io.Dir.cwd().access(e.io, p, .{})) |_| e.net = p else |_| std.debug.print("No SCNet network for ONNX Runtime at {s}: it is not distributed yet (docs/porting.md).\n", .{p});
         }
         return e.net;
@@ -383,7 +383,7 @@ const Engines = struct {
         return pick;
     }
 
-    /// djinn-stems' pick, kept as every tool keeps its own (engine.zig).
+    /// seyir-stems' pick, kept as every tool keeps its own (engine.zig).
     fn kept(e: *Engines) ?Pick {
         const p = engine.readKept(e.io, e.arena, engine.keptAt(e.io, e.arena, e.home, "stems") orelse return null) orelse return null;
         return .{ .backend = p.backend, .each = p.each };
@@ -424,7 +424,7 @@ fn writeStems(gpa: std.mem.Allocator, io: Io, out_dir: []const u8, stereo: []con
         f.* = try dir.createFileAtomic(io, name, .{ .replace = true });
         out.open += 1;
         fw.* = f.file.writer(io, b);
-        try fw.interface.writeAll(&try djinn.wav.headerF32(2, scnet.sample_rate, stereo.len / 2));
+        try fw.interface.writeAll(&try seyir.wav.headerF32(2, scnet.sample_rate, stereo.len / 2));
     }
     try anyOrder(gpa, seg, stereo, from, overlap, &out);
     for (&out.files, &out.writers) |*f, *fw| {
@@ -436,7 +436,7 @@ fn writeStems(gpa: std.mem.Allocator, io: Io, out_dir: []const u8, stereo: []con
 /// Decodes `path` to interleaved stereo at the model's rate, without copies
 /// when the file already is.
 fn decodeStereo44k(gpa: std.mem.Allocator, io: Io, path: []const u8) ![]f32 {
-    const d = try djinn.decode.file(gpa, io, path);
+    const d = try seyir.decode.file(gpa, io, path);
     var st = d.samples;
     if (d.channels != 2) {
         defer gpa.free(d.samples);
@@ -449,7 +449,7 @@ fn decodeStereo44k(gpa: std.mem.Allocator, io: Io, path: []const u8) ![]f32 {
     }
     if (d.sample_rate == scnet.sample_rate) return st;
     defer gpa.free(st);
-    return djinn.resample.resampleStereo(gpa, io, st, d.sample_rate, scnet.sample_rate);
+    return seyir.resample.resampleStereo(gpa, io, st, d.sample_rate, scnet.sample_rate);
 }
 
 fn secs(a: Io.Timestamp, b: Io.Timestamp) f64 {

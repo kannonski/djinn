@@ -6,7 +6,7 @@ import type { Track } from './track.svelte';
 // Frequency: lows red, mids green, highs blue, added up as light (white
 // where all three are loud). Stems: drums inside, then bass, the rest and
 // vocals; a stem turned off stays, grey.
-/** Bars djinn is unsure of, and the DJ's bar 1s. */
+/** Bars seyir is unsure of, and the DJ's bar 1s. */
 export const DOUBT = '#ff6b5c', ONE = '#ffb020', LOOP = '#34d399';
 /** zig/rane.zig cue_colours, brighter: a hot cue's pad and its marks. */
 export const CUE_INK = ['#ff5c5c', '#ff9f40', '#4f8cff', '#ffd84a', '#34d399', '#ff5ccf', '#3ddbe8', '#a78bfa'];

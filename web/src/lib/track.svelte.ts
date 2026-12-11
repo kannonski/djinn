@@ -79,7 +79,7 @@ export class Track {
     return list.sort((x, y) => x.bar - y.bar);
   });
 
-  /** djinn's bars not of the meter, in seconds. */
+  /** seyir's bars not of the meter, in seconds. */
   oddBars = $derived.by(() => {
     const dn = this.downs, m = this.meter, n = (this.beats?.length || 0) - 1, list: [number, number][] = [];
     if (!this.gridOk) return list;

@@ -1,4 +1,4 @@
-// Zig port of the djinn engine, beside the Rust crates. See zig/README.md.
+// Zig port of the seyir engine, beside the Rust crates. See zig/README.md.
 
 const std = @import("std");
 const bundle_ffmpeg = @import("zig/bundle/ffmpeg.zig");
@@ -9,35 +9,35 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const djinn = b.addModule("djinn", .{
+    const seyir = b.addModule("seyir", .{
         .root_source_file = b.path("zig/root.zig"),
         .target = target,
         .optimize = optimize,
     });
-    addPffft(b, djinn);
-    addSoxr(b, djinn);
-    addMiniaudio(b, djinn);
-    addConfig(b, djinn, false);
+    addPffft(b, seyir);
+    addSoxr(b, seyir);
+    addMiniaudio(b, seyir);
+    addConfig(b, seyir, false);
 
     const test_step = b.step("test", "Run the unit tests");
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = djinn })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = seyir })).step);
     // The weight readers, MAEST's windows and EffNet's front end are plain Zig; the rest of zig/stems needs MLX.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/torch.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/safetensors.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/maest.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/allin1.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/onnx.zig"), .target = target }) })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet.zig"), .target = target, .imports = &.{.{ .name = "djinn", .module = djinn }} }) })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet_ort.zig"), .target = target, .imports = &.{.{ .name = "djinn", .module = djinn }} }) })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet.zig"), .target = target, .imports = &.{.{ .name = "seyir", .module = seyir }} }) })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet_ort.zig"), .target = target, .imports = &.{.{ .name = "seyir", .module = seyir }} }) })).step);
 
     const fast = fastModule(b, target);
     const bench = b.addExecutable(.{
-        .name = "djinn-bench",
+        .name = "seyir-bench",
         .root_module = b.createModule(.{
             .root_source_file = b.path("zig/bench.zig"),
             .target = target,
             .optimize = .ReleaseFast,
-            .imports = &.{.{ .name = "djinn", .module = fast }},
+            .imports = &.{.{ .name = "seyir", .module = fast }},
         }),
     });
     const run = b.addRunArtifact(bench);
@@ -47,28 +47,28 @@ pub fn build(b: *std.Build) void {
     b.step("bench", "Time track loading and mixing").dependOn(&run.step);
 
     const mixcheck = b.addExecutable(.{
-        .name = "djinn-mixcheck",
+        .name = "seyir-mixcheck",
         .root_module = b.createModule(.{
             .root_source_file = b.path("zig/mixcheck.zig"),
             .target = target,
             .optimize = .ReleaseFast,
-            .imports = &.{.{ .name = "djinn", .module = fast }},
+            .imports = &.{.{ .name = "seyir", .module = fast }},
         }),
     });
-    b.step("mixcheck", "Build zig-out/bin/djinn-mixcheck: an armed mix from A to B rendered offline").dependOn(&b.addInstallArtifact(mixcheck, .{}).step);
+    b.step("mixcheck", "Build zig-out/bin/seyir-mixcheck: an armed mix from A to B rendered offline").dependOn(&b.addInstallArtifact(mixcheck, .{}).step);
 
-    const play = b.addExecutable(.{ .name = "djinn-play", .root_module = appModule(b, "zig/play.zig", target, fast) });
+    const play = b.addExecutable(.{ .name = "seyir-play", .root_module = appModule(b, "zig/play.zig", target, fast) });
     b.installArtifact(play);
     const run_play = b.addRunArtifact(play);
     run_play.addPassthruArgs();
     b.step("play", "Play a file: zig build play -- [options] FILE").dependOn(&run_play.step);
 
-    const eval = b.addExecutable(.{ .name = "djinn-eval", .root_module = appModule(b, "zig/eval.zig", target, fast) });
-    b.step("eval", "Build djinn-eval (analysis of files as TSV)").dependOn(&b.addInstallArtifact(eval, .{}).step);
+    const eval = b.addExecutable(.{ .name = "seyir-eval", .root_module = appModule(b, "zig/eval.zig", target, fast) });
+    b.step("eval", "Build seyir-eval (analysis of files as TSV)").dependOn(&b.addInstallArtifact(eval, .{}).step);
 
     const host_mod = appModule(b, "zig/main.zig", target, fast);
     addHost(b, host_mod);
-    const host = b.addExecutable(.{ .name = "djinn", .root_module = host_mod });
+    const host = b.addExecutable(.{ .name = "seyir", .root_module = host_mod });
     b.installArtifact(host);
     const run_host = b.addRunArtifact(host);
     run_host.addPassthruArgs();
@@ -79,7 +79,7 @@ pub fn build(b: *std.Build) void {
     // GPU with an mlx-c built for CUDA) and on ONNX Runtime everywhere
     // (zig/stems/engine.zig).
     const mlx_prefix = b.option([]const u8, "mlx", "mlx-c install prefix (default /opt/homebrew on macOS; on Linux one built for CUDA, say, else MLX for the CPU is built here; on Windows, ONNX Runtime alone without it)");
-    const levels = b.option(bool, "levels", "x86-64 Linux: the tools once a CPU level, in bin/x86-64-v2, -v3 and -v4; djinn starts the highest this CPU runs") orelse false;
+    const levels = b.option(bool, "levels", "x86-64 Linux: the tools once a CPU level, in bin/x86-64-v2, -v3 and -v4; seyir starts the highest this CPU runs") orelse false;
     const tools_step = b.step("tools", "Build the five analysis tools");
     if (levels and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
         for (x86_levels) |l| {
@@ -108,11 +108,11 @@ fn fastModule(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module
 }
 
 const tools = [_]struct { name: []const u8, root: []const u8, step: []const u8, about: []const u8 }{
-    .{ .name = "djinn-stems", .root = "zig/stems/main.zig", .step = "stems", .about = "Build djinn-stems, SCNet Roformer stems" },
-    .{ .name = "djinn-beats", .root = "zig/stems/beats.zig", .step = "beats", .about = "Build djinn-beats, Beat This! beats and downbeats" },
-    .{ .name = "djinn-styles", .root = "zig/stems/styles.zig", .step = "styles", .about = "Build djinn-styles, MAEST music styles" },
-    .{ .name = "djinn-sections", .root = "zig/stems/sections.zig", .step = "sections", .about = "Build djinn-sections, All-In-One song sections" },
-    .{ .name = "djinn-moods", .root = "zig/stems/moods.zig", .step = "moods", .about = "Build djinn-moods, EffNet-Discogs vocals, timbre and moods" },
+    .{ .name = "seyir-stems", .root = "zig/stems/main.zig", .step = "stems", .about = "Build seyir-stems, SCNet Roformer stems" },
+    .{ .name = "seyir-beats", .root = "zig/stems/beats.zig", .step = "beats", .about = "Build seyir-beats, Beat This! beats and downbeats" },
+    .{ .name = "seyir-styles", .root = "zig/stems/styles.zig", .step = "styles", .about = "Build seyir-styles, MAEST music styles" },
+    .{ .name = "seyir-sections", .root = "zig/stems/sections.zig", .step = "sections", .about = "Build seyir-sections, All-In-One song sections" },
+    .{ .name = "seyir-moods", .root = "zig/stems/moods.zig", .step = "moods", .about = "Build seyir-moods, EffNet-Discogs vocals, timbre and moods" },
 };
 
 /// The folders of -Dlevels, as zig/main.zig looks for them.
@@ -123,7 +123,7 @@ const x86_levels = [_]struct { dir: []const u8, model: *const std.Target.Cpu.Mod
 };
 
 /// The five tools for `target`, in `dir` (else bin/, with a step each).
-fn addTools(b: *std.Build, target: std.Build.ResolvedTarget, djinn: *std.Build.Module, mlx_prefix: ?[]const u8, tools_step: *std.Build.Step, dir: ?[]const u8) void {
+fn addTools(b: *std.Build, target: std.Build.ResolvedTarget, seyir: *std.Build.Module, mlx_prefix: ?[]const u8, tools_step: *std.Build.Step, dir: ?[]const u8) void {
     const os = target.result.os.tag;
     const mlx_cpu = if (os == .linux and mlx_prefix == null) mlxCpu(b, target) else null;
     const with_mlx = os == .macos or mlx_prefix != null or mlx_cpu != null;
@@ -135,7 +135,7 @@ fn addTools(b: *std.Build, target: std.Build.ResolvedTarget, djinn: *std.Build.M
             .root_source_file = b.path(t.root),
             .target = target,
             .optimize = .ReleaseFast,
-            .imports = &.{ .{ .name = "djinn", .module = djinn }, .{ .name = "build_options", .module = options.createModule() } },
+            .imports = &.{ .{ .name = "seyir", .module = seyir }, .{ .name = "build_options", .module = options.createModule() } },
             .link_libc = true,
         });
         if (mlx_cpu) |lib| {
@@ -159,7 +159,7 @@ fn mlxCpu(b: *std.Build, target: std.Build.ResolvedTarget) ?*std.Build.Step.Comp
     return bundle_mlx.buildCpu(b, target, .{ .mlx = deps[0].?, .mlx_c = deps[1].?, .json = deps[2].?, .fmt = deps[3].? }, false);
 }
 
-/// One binary, zig-out/bundle/djinn: the host with its tools as subcommands,
+/// One binary, zig-out/bundle/seyir: the host with its tools as subcommands,
 /// their weights, MLX and FFmpeg built in, from source (zig/bundle/). On
 /// Linux, MLX for the CPU, for the CPU it is built for (native unless
 /// -Dcpu), and OpenBLAS linked in from the system's static library.
@@ -169,9 +169,9 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
     var query = native.query;
     if (mac) query.cpu_model = .{ .explicit = &std.Target.aarch64.cpu.apple_m1 };
     const target = b.resolveTargetQuery(query);
-    const step = b.step("bundle", if (mac) "Build djinn as one binary (needs Xcode's Metal compiler)" else "Build djinn as one binary (needs a static OpenBLAS: libopenblas-dev, or openblas-static)");
+    const step = b.step("bundle", if (mac) "Build seyir as one binary (needs Xcode's Metal compiler)" else "Build seyir as one binary (needs a static OpenBLAS: libopenblas-dev, or openblas-static)");
     const home = b.graph.environ_map.get("HOME") orelse "";
-    const weights = b.option([]const u8, "weights", "the tools' weights (default ~/.cache/djinn, then ~/.cache/torch/hub/checkpoints)") orelse b.fmt("{s}/.cache/djinn", .{home});
+    const weights = b.option([]const u8, "weights", "the tools' weights (default ~/.cache/seyir, then ~/.cache/torch/hub/checkpoints)") orelse b.fmt("{s}/.cache/seyir", .{home});
     const openblas_option = if (mac) null else b.option([]const u8, "openblas", "the bundle's static OpenBLAS on Linux (default: the system's libopenblas.a)");
     const ffmpeg_dep = b.lazyDependency("ffmpeg", .{});
     const deps: [5]?*std.Build.Dependency = .{ b.lazyDependency("mlx", .{}), b.lazyDependency("mlx_c", .{}), if (mac) b.lazyDependency("metal_cpp", .{}) else null, b.lazyDependency("json", .{}), b.lazyDependency("fmt", .{}) };
@@ -184,14 +184,14 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
         };
     }
 
-    const djinn = b.createModule(.{ .root_source_file = b.path("zig/root.zig"), .target = target, .optimize = .ReleaseFast });
-    addPffft(b, djinn);
-    addSoxr(b, djinn);
-    addMiniaudio(b, djinn);
-    addConfig(b, djinn, true);
-    djinn.linkLibrary(bundle_ffmpeg.library(b, target, ffmpeg_dep orelse return));
+    const seyir = b.createModule(.{ .root_source_file = b.path("zig/root.zig"), .target = target, .optimize = .ReleaseFast });
+    addPffft(b, seyir);
+    addSoxr(b, seyir);
+    addMiniaudio(b, seyir);
+    addConfig(b, seyir, true);
+    seyir.linkLibrary(bundle_ffmpeg.library(b, target, ffmpeg_dep orelse return));
 
-    const mod = appModule(b, "zig/bundle.zig", target, djinn);
+    const mod = appModule(b, "zig/bundle.zig", target, seyir);
     const bundle_options = b.addOptions();
     bundle_options.addOption(bool, "mlx", true);
     bundle_options.addOption(bool, "mlx_cpu", !mac);
@@ -227,9 +227,9 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
             step.dependOn(&b.addFail(b.fmt("bundle: no {s} in {s} or ~/.cache/torch/hub/checkpoints", .{ name, weights })).step);
             return;
         };
-        a.print("\t.p2align 14\n\t.globl {s}djinn_file_{d}\n{s}djinn_file_{d}:\n\t.incbin \"{s}\"\n\t.globl {s}djinn_file_{d}_end\n{s}djinn_file_{d}_end:\n", .{ sym, i, sym, i, path, sym, i, sym, i }) catch @panic("OOM");
-        z.print("extern const djinn_file_{d}: u8;\nextern const djinn_file_{d}_end: u8;\n", .{ i, i }) catch @panic("OOM");
-        table.writer.print("    .{{ \"{s}\", &djinn_file_{d}, &djinn_file_{d}_end }},\n", .{ name, i, i }) catch @panic("OOM");
+        a.print("\t.p2align 14\n\t.globl {s}seyir_file_{d}\n{s}seyir_file_{d}:\n\t.incbin \"{s}\"\n\t.globl {s}seyir_file_{d}_end\n{s}seyir_file_{d}_end:\n", .{ sym, i, sym, i, path, sym, i, sym, i }) catch @panic("OOM");
+        z.print("extern const seyir_file_{d}: u8;\nextern const seyir_file_{d}_end: u8;\n", .{ i, i }) catch @panic("OOM");
+        table.writer.print("    .{{ \"{s}\", &seyir_file_{d}, &seyir_file_{d}_end }},\n", .{ name, i, i }) catch @panic("OOM");
     }
     z.print(
         \\const files = [_]struct {{ []const u8, *const u8, *const u8 }}{{
@@ -248,7 +248,7 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
     mod.addAssemblyFile(wf.add("weights.S", asm_src.written()));
     mod.addImport("weights", b.createModule(.{ .root_source_file = wf.add("weights.zig", zig_src.written()), .target = target, .optimize = .ReleaseFast }));
 
-    const exe = b.addExecutable(.{ .name = "djinn", .root_module = mod });
+    const exe = b.addExecutable(.{ .name = "seyir", .root_module = mod });
     step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "bundle" } } }).step);
     if (!mac) return;
     mod.linkFramework("AppKit", .{});
@@ -269,28 +269,28 @@ fn staticOpenblas(b: *std.Build, target: std.Build.ResolvedTarget) ?[]const u8 {
     return null;
 }
 
-/// zig-out/djinn.app: the one binary as a Mac app (zig/app.zig), signed ad
+/// zig-out/seyir.app: the one binary as a Mac app (zig/app.zig), signed ad
 /// hoc unless -Dsign names an identity of the keychain's.
 fn addApp(b: *std.Build, exe: *std.Build.Step.Compile) void {
-    const step = b.step("app", "Build djinn.app, the one binary as a Mac app");
-    const sign = b.option([]const u8, "sign", "codesign identity for djinn.app (default: ad hoc)") orelse "-";
-    const contents = "djinn.app/Contents";
+    const step = b.step("app", "Build seyir.app, the one binary as a Mac app");
+    const sign = b.option([]const u8, "sign", "codesign identity for seyir.app (default: ad hoc)") orelse "-";
+    const contents = "seyir.app/Contents";
     const plist = b.addWriteFiles().add("Info.plist", b.fmt(
         \\<?xml version="1.0" encoding="UTF-8"?>
         \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
         \\<plist version="1.0">
         \\<dict>
-        \\  <key>CFBundleName</key><string>djinn</string>
-        \\  <key>CFBundleIdentifier</key><string>com.kannonski.djinn</string>
-        \\  <key>CFBundleExecutable</key><string>djinn</string>
-        \\  <key>CFBundleIconFile</key><string>djinn</string>
+        \\  <key>CFBundleName</key><string>seyir</string>
+        \\  <key>CFBundleIdentifier</key><string>com.kannonski.seyir</string>
+        \\  <key>CFBundleExecutable</key><string>seyir</string>
+        \\  <key>CFBundleIconFile</key><string>seyir</string>
         \\  <key>CFBundlePackageType</key><string>APPL</string>
         \\  <key>CFBundleShortVersionString</key><string>{s}</string>
         \\  <key>CFBundleVersion</key><string>{s}</string>
         \\  <key>LSMinimumSystemVersion</key><string>13.0</string>
         \\  <key>LSUIElement</key><true/>
         \\  <key>NSHighResolutionCapable</key><true/>
-        \\  <key>NSLocalNetworkUsageDescription</key><string>Phones on the network play djinn.</string>
+        \\  <key>NSLocalNetworkUsageDescription</key><string>Phones on the network play seyir.</string>
         \\</dict>
         \\</plist>
         \\
@@ -298,10 +298,10 @@ fn addApp(b: *std.Build, exe: *std.Build.Step.Compile) void {
     const parts = [_]*std.Build.Step{
         &b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = contents ++ "/MacOS" } } }).step,
         &b.addInstallFile(plist, contents ++ "/Info.plist").step,
-        &b.addInstallFile(b.path("zig/app/djinn.icns"), contents ++ "/Resources/djinn.icns").step,
+        &b.addInstallFile(b.path("zig/app/seyir.icns"), contents ++ "/Resources/seyir.icns").step,
     };
     const codesign = b.addSystemCommand(&.{ "codesign", "--force", "--sign", sign });
-    codesign.addDirectoryArg(.{ .relative = .{ .base = .install_prefix, .sub_path = "djinn.app" } });
+    codesign.addDirectoryArg(.{ .relative = .{ .base = .install_prefix, .sub_path = "seyir.app" } });
     codesign.has_side_effects = true;
     for (parts) |p| codesign.step.dependOn(p);
     step.dependOn(&codesign.step);
@@ -423,12 +423,12 @@ fn webDist(b: *std.Build) std.Build.LazyPath {
 
 /// An executable's module, ReleaseFast like the engine it links, with the
 /// audio output.
-fn appModule(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, djinn: *std.Build.Module) *std.Build.Module {
+fn appModule(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, seyir: *std.Build.Module) *std.Build.Module {
     const mod = b.createModule(.{
         .root_source_file = b.path(root),
         .target = target,
         .optimize = .ReleaseFast,
-        .imports = &.{.{ .name = "djinn", .module = djinn }},
+        .imports = &.{.{ .name = "seyir", .module = seyir }},
         .link_libc = true,
     });
     mod.addIncludePath(b.dependency("miniaudio", .{}).path(""));

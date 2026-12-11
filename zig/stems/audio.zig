@@ -1,14 +1,14 @@
 //! A track's audio as the models take it.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 
 /// The channels' mean of interleaved `samples`, at `to` Hz.
 pub fn mono(gpa: std.mem.Allocator, samples: []const f32, channels: usize, rate: u32, to: u32) ![]f32 {
     const m = try average(gpa, samples, channels);
     if (rate == to) return m;
     defer gpa.free(m);
-    return djinn.resample.resampleMono(gpa, m, rate, to);
+    return seyir.resample.resampleMono(gpa, m, rate, to);
 }
 
 /// As `mono`, resampled by soxr at "HQ" as Beat This!'s authors do.
@@ -16,7 +16,7 @@ pub fn monoHq(gpa: std.mem.Allocator, samples: []const f32, channels: usize, rat
     const m = try average(gpa, samples, channels);
     if (rate == to) return m;
     defer gpa.free(m);
-    return djinn.soxr.resampleMono(gpa, m, rate, to);
+    return seyir.soxr.resampleMono(gpa, m, rate, to);
 }
 
 fn average(gpa: std.mem.Allocator, samples: []const f32, channels: usize) ![]f32 {
@@ -31,7 +31,7 @@ fn average(gpa: std.mem.Allocator, samples: []const f32, channels: usize) ![]f32
 
 /// `path` decoded to mono at `to` Hz.
 pub fn file(gpa: std.mem.Allocator, io: std.Io, path: []const u8, to: u32) ![]f32 {
-    var d = try djinn.decode.file(gpa, io, path);
+    var d = try seyir.decode.file(gpa, io, path);
     defer d.deinit(gpa);
     return mono(gpa, d.samples, d.channels, d.sample_rate, to);
 }

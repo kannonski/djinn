@@ -1,8 +1,10 @@
 <img src="web/public/icon.svg" width="96" alt="">
 
-# djinn
+# seyir
 
-A DJ app that listens to your music before you play it. djinn finds each
+*Seyir*, in Turkish music, is the path a melody takes through its makam.
+
+A DJ app that listens to your music before you play it. seyir finds each
 track's beats, bars, sections, key, styles and moods ahead of time, splits
 stems live, and helps you go from one track to the next: it suggests where
 the night can go, lines the mix up on a phrase, and plays the transition you
@@ -37,14 +39,14 @@ page it serves, on the same computer or on a phone on the same Wi-Fi.
 - **Keyboard**: play, cue, sync, hot cues and loops, deck A under the left
   hand and B under the right, on any layout (Settings → Controls, or `?`).
 - **Phone**: pair a phone with the code in Settings → Phones, scanned or
-  typed; only this computer and the phones paired drive djinn. Play from it, and mix a
-  blend, stems or your own transition by hand with one fader: djinn moves
+  typed; only this computer and the phones paired drive seyir. Play from it, and mix a
+  blend, stems or your own transition by hand with one fader: seyir moves
   the volumes, lows, stems and tempo where the transition has them. Skip to
   the next phrase on the beat; a light says whether the levels are right.
 - **Levels**: each track loaded is trimmed to the one playing, or to
   −10 LUFS, and the incoming track's tone matched during a mix.
 - **Recording**: REC records the set to a 24-bit WAV with its tracklist and
-  a cue sheet, in Music/djinn Recordings.
+  a cue sheet, in Music/seyir Recordings.
 
 The journey: where the night goes, and the tracks that take it there from the
 one playing.
@@ -64,7 +66,7 @@ and an effect over part of it.
 | Beat grid and key | yes | yes | yes |
 | Stems, sections, styles, moods (the models) | yes, on the GPU (MLX) | yes, on the CPU (MLX and OpenBLAS built in), or on ONNX Runtime (CUDA) | builds, untested |
 | MIDI controllers | yes | yes (ALSA), untested on a controller | builds (WinMM), untested on a controller |
-| One binary, nothing to download after | djinn.app | `zig build bundle` | — |
+| One binary, nothing to download after | seyir.app | `zig build bundle` | — |
 
 On a Mac with 16 GB everything runs live; with 8 GB stems and beats do,
 sections, styles and moods while no deck plays (Settings → Library shows
@@ -78,7 +80,7 @@ What is missing on Linux and Windows, and where to start:
 You need [Zig 0.17.1](https://ziglang.org/download/) and Node.js 22 or later.
 
 ```sh
-git clone https://github.com/kannonski/djinn && cd djinn
+git clone https://github.com/kannonski/seyir && cd seyir
 (cd web && npm ci)
 zig build run                     # the host, on http://localhost:8080
 zig build test                    # the unit tests
@@ -90,9 +92,9 @@ It plays from `~/Music` until you pick a library folder in Settings;
 With the models, everything in one binary that downloads nothing after:
 
 ```sh
-scripts/fetch-weights.sh          # the models' weights, about 500 MB, into ~/.cache/djinn
-zig build app                     # Mac: zig-out/djinn.app
-zig build bundle                  # Linux: zig-out/bundle/djinn, about 600 MB
+scripts/fetch-weights.sh          # the models' weights, about 500 MB, into ~/.cache/seyir
+zig build app                     # Mac: zig-out/seyir.app
+zig build bundle                  # Linux: zig-out/bundle/seyir, about 600 MB
 ```
 
 On Linux the bundle links OpenBLAS in, so building it needs its static
@@ -111,11 +113,11 @@ goes.
 
 - [docs/controllers.md](docs/controllers.md): add your MIDI controller
 - [docs/porting.md](docs/porting.md): Linux and Windows
-- [docs/domain.md](docs/domain.md): the words djinn uses
+- [docs/domain.md](docs/domain.md): the words seyir uses
 - [zig/README.md](zig/README.md): how the engine works, part by part
 
 ## Licence
 
-MIT for djinn's code ([LICENSE](LICENSE)). The libraries, ported code and
+MIT for seyir's code ([LICENSE](LICENSE)). The libraries, ported code and
 model weights keep their own licences
 ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).

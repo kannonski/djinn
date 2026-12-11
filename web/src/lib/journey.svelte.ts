@@ -31,15 +31,15 @@ const ok = (c: Record<string, string>) =>
   );
 
 export const JY = $state({
-  on: stored('djinn.mode', false, (s) => s === 'journey'),
+  on: stored('seyir.mode', false, (s) => s === 'journey'),
   trail: [] as number[],
-  course: { ...COURSE0, ...ok(stored<Record<string, string>>('djinn.go', {})) },
+  course: { ...COURSE0, ...ok(stored<Record<string, string>>('seyir.go', {})) },
   data: null as JourneyJson | null,
   /** Each track met: its title, and its row. */
   names: {} as Record<number, string>,
   rows: {} as Record<number, JourneyRow>,
   /** Styles picked lately, the last first. */
-  recent: stored<string[]>('djinn.styles', [], (s) => [JSON.parse(s)].flat().filter((x) => typeof x === 'string')),
+  recent: stored<string[]>('seyir.styles', [], (s) => [JSON.parse(s)].flat().filter((x) => typeof x === 'string')),
   /** The library's styles: [label, tracks], the most tracks first. */
   styles: [] as [string, number][],
 });
@@ -56,13 +56,13 @@ export function jyName(r: JourneyRow): [string, string] {
 export function jyShow(on: boolean) {
   JY.on = on;
   LIB.journey = on;
-  store('djinn.mode', on ? 'journey' : 'library');
+  store('seyir.mode', on ? 'journey' : 'library');
   if (on) jyState(true);
 }
 
 export function setCourse(p: string, v: string) {
   JY.course[p] = v;
-  store('djinn.go', JSON.stringify(JY.course));
+  store('seyir.go', JSON.stringify(JY.course));
   jyState();
 }
 
@@ -70,7 +70,7 @@ export function setCourse(p: string, v: string) {
 export function setStyle(label: string) {
   if (label) {
     JY.recent = [label, ...JY.recent.filter((x) => x !== label)].slice(0, 6);
-    store('djinn.styles', JSON.stringify(JY.recent));
+    store('seyir.styles', JSON.stringify(JY.recent));
   }
   setCourse('style', label);
 }

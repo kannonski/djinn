@@ -1,4 +1,4 @@
-//! djinn-moods: vocals, timbre, danceability and moods with EffNet-Discogs
+//! seyir-moods: vocals, timbre, danceability and moods with EffNet-Discogs
 //! and Essentia's classifier heads on the GPU (MLX), or on ONNX Runtime
 //! (engine.zig). One line per file: path,
 //! then per head its positive class's probability averaged over the patches
@@ -6,7 +6,7 @@
 //! the milliseconds from decoding to scores.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const mlx = @import("mlx.zig");
 const effnet = @import("effnet.zig");
 const effnet_ort = @import("effnet_ort.zig");
@@ -20,14 +20,14 @@ const weights_dir = "effnet";
 const models_url = "https://essentia.upf.edu/models";
 
 const usage =
-    \\usage: djinn-moods [options] FILE...
+    \\usage: seyir-moods [options] FILE...
     \\
     \\  prints: path, voice, bright, dance, happy, sad, aggressive, relaxed,
     \\  party (each 0-1), ms (decoding included), tab-separated
     \\
     \\  --weights DIR    discogs-effnet-bsdynamic-1.onnx and the heads
     \\                   <head>-discogs-effnet-1.onnx, each with its .json
-    \\                   (default: ~/.cache/djinn/effnet)
+    \\                   (default: ~/.cache/seyir/effnet)
     \\  --batch N        patches (2 s each) per forward pass, 1 to 256
     \\                   (default: 32; on ONNX Runtime always 64, the label
     \\                   model's)
@@ -153,7 +153,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 /// EffNet's engine for `b`: for auto, the one it ran fastest on here
-/// (engine.choose), djinn-moods' and djinn-styles --moods' alike.
+/// (engine.choose), seyir-moods' and seyir-styles --moods' alike.
 pub fn pick(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, home: ?[]const u8, dir: []const u8, b: engine.Backend, threads: u32) engine.Backend {
     const timer: Timer = .{ .gpa = gpa, .io = io, .home = home, .dir = dir, .threads = threads };
     return engine.choose(gpa, io, arena, home, "moods", b, &timer);
@@ -244,19 +244,19 @@ fn writeDump(gpa: std.mem.Allocator, io: Io, dir: []const u8, base: []const u8, 
     try fw.interface.flush();
 }
 
-/// EffNet's models: in `given`, built in, or in ~/.cache/djinn/effnet.
+/// EffNet's models: in `given`, built in, or in ~/.cache/seyir/effnet.
 pub fn weightsDir(init: std.process.Init, arena: std.mem.Allocator, given: ?[]const u8) ![]const u8 {
     if (given) |d| return d;
     if (store.embedded(weights_dir ++ "/" ++ effnet.net_file ++ ".onnx") != null) return store.builtin ++ weights_dir;
     const home = init.environ_map.get("HOME") orelse return error.NoWeights;
-    const p = try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home, weights_dir });
+    const p = try std.fmt.allocPrint(arena, "{s}/.cache/seyir/{s}", .{ home, weights_dir });
     if (Io.Dir.cwd().access(init.io, try std.fmt.allocPrint(arena, "{s}/{s}.onnx", .{ p, effnet.net_file }), .{})) |_| return p else |_| {}
     std.debug.print("No EffNet-Discogs models found (Essentia's, 22 MB in all):\n", .{});
-    std.debug.print("  curl -fL --create-dirs -o ~/.cache/djinn/{s}/{s}.onnx {s}/feature-extractors/discogs-effnet/{s}.onnx\n", .{ weights_dir, effnet.net_file, models_url, effnet.net_file });
-    for (effnet.heads) |h| std.debug.print("  curl -fL -o ~/.cache/djinn/{s}/{s}-discogs-effnet-1.onnx {s}/classification-heads/{s}/{s}-discogs-effnet-1.onnx\n", .{ weights_dir, h.file, models_url, h.file, h.file });
+    std.debug.print("  curl -fL --create-dirs -o ~/.cache/seyir/{s}/{s}.onnx {s}/feature-extractors/discogs-effnet/{s}.onnx\n", .{ weights_dir, effnet.net_file, models_url, effnet.net_file });
+    for (effnet.heads) |h| std.debug.print("  curl -fL -o ~/.cache/seyir/{s}/{s}-discogs-effnet-1.onnx {s}/classification-heads/{s}/{s}-discogs-effnet-1.onnx\n", .{ weights_dir, h.file, models_url, h.file, h.file });
     std.debug.print("  (and each .json beside its .onnx)\n", .{});
     std.debug.print("And for the journey's picks, the label model (19 MB):\n", .{});
-    std.debug.print("  curl -fL -o ~/.cache/djinn/{s}/{s}.onnx {s}/feature-extractors/discogs-effnet/{s}.onnx\n", .{ weights_dir, effnet.label_file, models_url, effnet.label_file });
+    std.debug.print("  curl -fL -o ~/.cache/seyir/{s}/{s}.onnx {s}/feature-extractors/discogs-effnet/{s}.onnx\n", .{ weights_dir, effnet.label_file, models_url, effnet.label_file });
     return error.NoWeights;
 }
 

@@ -1,4 +1,4 @@
-# djinn's engine
+# seyir's engine
 
 The mixer, decks and realtime render, the analysis, the host serving the
 page, and the tools around the models, part by part. rubato's sinc
@@ -7,29 +7,29 @@ resampler and Signalsmith Stretch (key lock) are ported in.
 ```sh
 zig build test     # unit tests
 zig build bench    # load and mix timings (ReleaseFast)
-zig build          # zig-out/bin/djinn (host) and djinn-play
+zig build          # zig-out/bin/seyir (host) and seyir-play
 zig build run -- --device NAME   # host: open the address it logs on the phone
 zig build -Dtarget=aarch64-linux-gnu   # same for a Raspberry Pi 4 (64-bit OS)
 ```
 
-`zig build bundle` makes `zig-out/bundle/djinn`, the host with its tools,
+`zig build bundle` makes `zig-out/bundle/seyir`, the host with its tools,
 their weights, MLX and FFmpeg in one binary (M1 baseline, about 530 MB);
-`zig build app` puts it in `zig-out/djinn.app` (`-Dsign=IDENTITY` signs it
+`zig build app` puts it in `zig-out/seyir.app` (`-Dsign=IDENTITY` signs it
 with a keychain identity, ad hoc otherwise). Opened from the Finder it
-serves on 8080 without a Terminal, logs to `~/Library/Logs/djinn/djinn.log`,
-opens the browser on itself, and keeps ♪ in the menu bar (Open djinn, Quit
-djinn); opened again, it opens the browser; if a djinn already serves on
+serves on 8080 without a Terminal, logs to `~/Library/Logs/seyir/seyir.log`,
+opens the browser on itself, and keeps ♪ in the menu bar (Open seyir, Quit
+seyir); opened again, it opens the browser; if a seyir already serves on
 8080, it only opens the browser. Install with
-`ditto zig-out/djinn.app /Applications/djinn.app`, and to another Mac with
-`rsync -a zig-out/djinn.app other.local:/Applications/` (one sent by
+`ditto zig-out/seyir.app /Applications/seyir.app`, and to another Mac with
+`rsync -a zig-out/seyir.app other.local:/Applications/` (one sent by
 AirDrop needs Privacy & Security, Open Anyway, once: it is not notarized).
 
-`djinn-play --list-devices`, then `djinn-play [--device NAME] [--period
+`seyir-play --list-devices`, then `seyir-play [--device NAME] [--period
 FRAMES] [--exclusive] track.flac`. It prints the callback's render load, the
 longest gap between callbacks, gaps longer than the device buffer, and on
 Linux the ALSA underrun count and the audio thread's scheduling policy.
 
-`djinn` is the engine host: the control plane (`zig/server.zig`, on
+`seyir` is the engine host: the control plane (`zig/server.zig`, on
 `std.http` and `std.Io`) serves `web/`, embedded in the binary.
 
 It began as a port of a Rust engine, since removed. What it does differently,
@@ -72,7 +72,7 @@ and why:
   file costs its decoded size once. MP4 files go to ffmpeg at once:
   miniaudio would search them for MP3 frames first (13 ms in a 13 MB
   file, 34 ms in 47 MB). NaN and infinite samples decode as silence.
-- Resampling keeps timing: djinn trimmed rubato's `output_delay` from output
+- Resampling keeps timing: seyir trimmed rubato's `output_delay` from output
   that has none, so tracks resampled at load (e.g. 48 kHz files on a
   44.1 kHz device) played early, by 1.3 ms from 48 kHz.
 - Varispeed reads through a 32-tap Kaiser-windowed sinc (`zig/interp.zig`)
@@ -100,7 +100,7 @@ and why:
   it follows tracks that drift. Two steady click tracks stay within 2
   frames, and so does a leader whose tempo swings 3% every 16 beats. It
   plays half or double time when that is closer.
-- When both tracks have bars (djinn-beats), sync lines up bars, not just
+- When both tracks have bars (seyir-beats), sync lines up bars, not just
   beats (`Track.inBar`, `barSpan`): the follower's bar starts on one of the
   leader's, at half or double time too; bars of 3 against bars of 4 line up
   on beats only. Bar 1 moves a beat at a time (`Marks.bar_shift`, kept with
@@ -108,7 +108,7 @@ and why:
   on the Rane, SHIFT + PARAM ◂/▸. The follower then lines up anew; the leader
   never jumps.
 - Why the fix is needed: on 832 transitions from the DJ mixes below whose
-  beats line up, the two tracks' bars line up on 68% with djinn's bars (56%
+  beats line up, the two tracks' bars line up on 68% with seyir's bars (56%
   with madmom's, chance 25%), 84% and 90% for the two tightest DJs, and
   are half a bar apart on 18%: about one track in six has bar 1 wrong.
   Phrases found from section changes line up on only 47% (8 bars), so sync
@@ -150,7 +150,7 @@ and why:
 - The host keeps each track's cue, hot cues and loop between sessions, in a
   JSON file named after a hash of the decoded audio (`zig/marks.zig`), so a
   renamed or retagged file keeps them; changes are saved within half a
-  second. `--marks DIR`, default the library's `.djinn/marks`.
+  second. `--marks DIR`, default the library's `.seyir/marks`.
 - A filter knob per deck is new (command `filter`, -1 to 1): below the
   centre a low-pass closes down to 50 Hz, above it a high-pass opens up to
   10 kHz, 24 dB/octave with a 3.4 dB resonant peak (`mixer.Filter`, two
@@ -212,9 +212,9 @@ and why:
   `bass`, `vocals`, `other` and `value` 0-1; the state says `stems`:
   none, splitting, ready, failed or unavailable). On load the host asks
   for the track's drums, bass and vocals from its cue point on: from its
-  cache (`--stems DIR`, default `~/.cache/djinn/stems`; 16-bit at 44.1 kHz
+  cache (`--stems DIR`, default `~/.cache/seyir/stems`; 16-bit at 44.1 kHz
   under the hash of the audio, the oldest used dropped beyond 20 GB, about
-  200 MB for a 6-minute track), else from `djinn-stems --serve`, which runs
+  200 MB for a 6-minute track), else from `seyir-stems --serve`, which runs
   beside the host with the model loaded (`zig build stems`; macOS) and
   splits the track segment by segment from the cue, then from wherever the
   deck jumps (told at most 250 ms later). The deck gets each 85 ms block at
@@ -222,7 +222,7 @@ and why:
   every block it reads is in, the track whole elsewhere. M5 Pro, 6.6-minute
   MP3: stems at the cue as the track lands on the deck (0.4 s after it is
   decoded), the whole track in 4.9 s; a jump past what is split gets stems
-  there 0.1 s after djinn-stems hears of it. From the cache: at once, whole
+  there 0.1 s after seyir-stems hears of it. From the cache: at once, whole
   in 0.9 s. The deck plays the track plus each stem times its level less the
   level of `other`, which is the track less the three: at
   full levels it plays the file as it is, sample for sample. Stems are
@@ -271,7 +271,7 @@ Zig's own math and the changes above, so outputs differ in the last bits
 - Recording the set (`zig/record.zig`): `record` with `on` (and `name`, the
   file's, which the page makes from the date, the time and tonight's gig)
   writes the master as heard, after its fader and soft clip, to a 24-bit WAV in
-  `~/Music/djinn Recordings/` (`name 2` and on when taken; the library
+  `~/Music/seyir Recordings/` (`name 2` and on when taken; the library
   leaves the folder out). The audio thread copies each block into a 6 s ring
   and never waits; a task drains it every 100 ms. A full ring drops the
   block, and the file gets silence as long, so the tracklist keeps time; the
@@ -288,7 +288,7 @@ Wi-Fi one first, never a VPN's, `zig/lan.zig`), read again each time
 Settings asks. Android browsers don't all resolve `<hostname>.local`, which
 macOS and Avahi answer. Not ported yet: WASM build.
 
-Only the page on this computer and the phones paired with it drive djinn
+Only the page on this computer and the phones paired with it drive seyir
 (`zig/guard.zig`); anyone else on the network gets the page and its pairing
 screen, and a 401 from the control plane. This computer's page is one
 reached over loopback by a loopback name (`localhost`, `127.x`, `[::1]`):
@@ -296,16 +296,16 @@ a site that rebinds its own name to 127.0.0.1 is not. Settings › Phones
 shows a six-digit code, as a QR code of the page's address with it and as
 digits: it pairs one phone, for 3 minutes, and five wrong guesses drop it.
 The phone gets a random token in an `HttpOnly`, `SameSite=Lax` cookie;
-djinn keeps its SHA-256 in `phones` in the config folder. Forgetting a
+seyir keeps its SHA-256 in `phones` in the config folder. Forgetting a
 phone there closes its page within a second. Any request another site's
 page makes (`Sec-Fetch-Site: cross-site`, or an `Origin` not the page's)
 is refused, so a site open in a browser here or on a paired phone can't
-drive djinn either. The page is plain HTTP: on a network you don't trust,
+drive seyir either. The page is plain HTTP: on a network you don't trust,
 a phone's cookie can be read off the air.
 
 ## Library
 
-The host lists the audio files under the library folder and works out each one's tempo and key in the background, and djinn-styles
+The host lists the audio files under the library folder and works out each one's tempo and key in the background, and seyir-styles
 (below) its styles and sound. The web page shows the list under the two decks
 (its mixer is hidden for now): filter by words (of the file's path under the
 folder, case and accents aside), a Camelot key such as `8a` or a style, sort
@@ -315,7 +315,7 @@ within 8% yellow, half and double time included, and a compatible key green.
 Up to three style chips a track, scored 0.2 or more, solid from 0.6, lighter
 from 0.4, outlined below; green when the deck playing has that style too; a
 click on one lists that style's tracks. The list's tempo is the analysis'; a
-loaded deck's comes from djinn-beats and can differ by a few tenths. A Mood
+loaded deck's comes from seyir-beats and can differ by a few tenths. A Mood
 column shows the track's mood (the one of happy, sad, aggressive, relaxed,
 party it stands out on: a standard deviation or more above the library) and
 tone (dark or bright, likewise); hidden on a phone.
@@ -357,12 +357,12 @@ crates, made with "+ gig" / "+ crate", renamed with a double click, deleted
 with × twice. Clicking one lists its tracks, numbered in its order, with the
 same filters and sorts; dragging a row onto one adds it, × on a row takes it
 out. A mouse drags at once; a finger holds still a third of a second first.
-They are kept by path in the library's `.djinn/lists.tsv`, rewritten on each change.
+They are kept by path in the library's `.seyir/lists.tsv`, rewritten on each change.
 A right click on a gig or crate, "Separate stems", keeps its tracks' stems
 ready, those added later too, until "Stop separating stems": one
-djinn-sections at full quality (its sections found from them too, while no
+seyir-sections at full quality (its sections found from them too, while no
 deck plays, the sections ahead waiting meanwhile), or a copy of those the
-decks split already, into the library's `.djinn/stems`, which the decks look
+decks split already, into the library's `.seyir/stems`, which the decks look
 in first and never empty, so they go with the folder to another Mac. The
 row shows how many are done, then the stems sign in green. 4 to 7 s and
 100 to 200 MB a track (M5 Pro).
@@ -387,10 +387,10 @@ cues A-H, the first memory cue as the cue, the hot loop first in the pads
 else the first memory loop, and the first downbeat of the grid. A track is
 matched by its path, else by its file name when only one track in the
 library has it (a collection from another computer). Everything goes only
-where djinn has nothing: a hot cue into its slot if empty, the cue and the
-loop if unset, bar 1 (as `bar_one`, snapped to djinn's beats) only with
+where seyir has nothing: a hot cue into its slot if empty, the cue and the
+loop if unset, bar 1 (as `bar_one`, snapped to seyir's beats) only with
 `grid=1` and if no bar 1 is set, since an analysed grid there is no better
-than djinn's own; a crate of the same name takes the tracks it lacks. A
+than seyir's own; a crate of the same name takes the tracks it lacks. A
 deck's track takes its marks at once. Importing again brings in only
 what is new. The answer counts crates, tracks added to them, tracks
 marked, each kind of mark, and tracks not in the library.
@@ -414,14 +414,19 @@ start. 6 to 21 ms on the pilot's 2,763 tracks.
 
 The folder is picked in Settings, Library: the one open, the ones opened
 before with their tracks then, `~/Music`, "not connected" for a disk that
-isn't, and "Other folder…" (a folder dialog on the Mac djinn runs on). They
-are kept in `~/.config/djinn/libraries` (`$XDG_CONFIG_HOME/djinn/libraries`),
-the open one first; `~/Music` until one is picked. The output device picked
+isn't, and "Other folder…" (a folder dialog on the Mac seyir runs on). They
+are kept in `~/.config/seyir/libraries` (`$XDG_CONFIG_HOME/seyir/libraries`),
+the open one first; `~/Music` until one is picked. seyir was called djinn:
+on first start it renames `~/.config/djinn`, `~/.cache/djinn` and
+`~/.local/share/djinn` to seyir's, and a library's `.djinn` folder to
+`.seyir` when the library is opened, so nothing is found or split again
+(`zig/moved.zig`). A server not updated yet still sends `x-djinn-*` headers,
+which followers read, and `DJINN_TOKEN` is still read for `--serve`. The output device picked
 in Settings, Audio is kept beside them (`device`) and opened at launch
 unless `--device` says otherwise, or the Rane is plugged in; the system's
 default when it is not plugged in. The waveform, the picks' look, the phase
 meter's look and the section open are kept by each browser. Picking another is refused
-while a deck plays; djinn then lets everything go (marks saved, the
+while a deck plays; seyir then lets everything go (marks saved, the
 controller handed back, its tools stopped), starts again in place on the new
 folder, and the page reloads once it is back, in about a second.
 
@@ -429,13 +434,13 @@ Under the folders, a card per analysis (BPM & key, Sounds like, Styles,
 Beats, Sections) shows how far it is; a tap stops or starts it (Sounds like
 and Styles are one run). Stopping ends its tool within a track (the styles'
 at once, their unanswered tracks asked again later), so its memory comes
-back; the passes stopped are kept in `~/.config/djinn/analysis` for the next
+back; the passes stopped are kept in `~/.config/seyir/analysis` for the next
 launch.
 
 Under them, the BPM the library shows, 68-135 at first (an octave, as
 Rekordbox's and Serato's ranges): a tempo found outside is shown halved or
 doubled into it, in the list, its sort and `bpm:` filter, the track drawer
-and the picks (`~/.config/djinn/bpm`). Beat This reads 9% of the T7's
+and the picks (`~/.config/seyir/bpm`). Beat This reads 9% of the T7's
 tracks at 140 or more, nearly all soul, funk, pop and hip hop at double
 time; about 40 are really that fast (drum and bass, dubstep, jungle,
 trance). The decks keep the tempo found; sync already matches half and
@@ -460,7 +465,7 @@ track on the other deck, or a pick): × with an armed plan. With a mouse,
 Above the waves, the top line: tonight's gig (the gig whose name has today's day/month, such as
 "Rex 19/12"), how long tonight's history has run and its tracks, the energy
 of each (1-10, as journey rows show it), the phase meter while both decks
-have a track, the clock, the link to djinn, the layout, full screen (where the browser
+have a track, the clock, the link to seyir, the layout, full screen (where the browser
 has it) and the settings. The phase meter shows B's beats against A's, with
 how many ms B's come after (+) or before (−) A's, green within 10 ms; as
 rows of beats scrolling past now (bars taller), the bar's beats as boxes, or
@@ -502,16 +507,16 @@ Right-click or a long press edits the sections: a name (club or song
 labels; the one lit again unnames it), merge with the one before or after,
 split at the playhead, or back to the analysis. The edits (`sections` with
 `list`, each start in seconds and a label; no list undoes them) are kept
-with the track in `<library>/.djinn/sections/<id>.mine`, read before those
+with the track in `<library>/.seyir/sections/<id>.mine`, read before those
 found, so they travel to the gig Mac. There is no pitch fader on the page: tempo comes
 from sync, a plan or the Rane.
 
 Made for hundreds of thousands of tracks (`zig/library.zig`):
 
-- A library keeps itself in a `.djinn` folder at its root, so it goes where
+- A library keeps itself in a `.seyir` folder at its root, so it goes where
   the music goes: analyse on one Mac, copy the folder to a drive, play from
   it on another, nothing to do again. In it: `library.journal`, `library.f16`,
-  `lists.tsv`, `marks/` and `beats/` (stems stay in `~/.cache/djinn/stems`,
+  `lists.tsv`, `marks/` and `beats/` (stems stay in `~/.cache/seyir/stems`,
   some 145 MB a track). Paths in it are relative to the root.
 - What is learnt is appended to the journal, a line a fact (a track, its
   tempo and key, its styles, a hash of its audio), and each embedding
@@ -522,13 +527,13 @@ Made for hundreds of thousands of tracks (`zig/library.zig`):
   file's date, kept in the journal) have them read again. A
   new file whose audio (tags left out, `tags.audioHash`) is a missing
   track's is that track moved, renamed or retagged: it keeps its analysis
-  and its place in gigs and crates. A second djinn on the same library only
+  and its place in gigs and crates. A second seyir on the same library only
   reads it.
-- A library may also follow servers (`djinn --serve`, docs/domain.md,
+- A library may also follow servers (`seyir --serve`, docs/domain.md,
   Library; `zig/follow.zig`): added in Settings → Library or with the + on
-  Library in the tree, kept in `.djinn/sources.tsv` (name, address,
+  Library in the tree, kept in `.seyir/sources.tsv` (name, address,
   password, shown). Each server's journal is read on from where the home
-  left it (`.djinn/sources/<name>.journal`, its copy so far) and made the
+  left it (`.seyir/sources/<name>.journal`, its copy so far) and made the
   home's: its tracks join as stream tracks, `//<server>/<path there>`, each
   line told with the home's ids; its embeddings go to `library.f16` at
   those ids, its beats and sections, named by the audio, to `beats/` and
@@ -540,18 +545,18 @@ Made for hundreds of thousands of tracks (`zig/library.zig`):
 - A stream track loads whole (GET /v1/audio, `Sources.fetch`), the deck
   showing how far it is; a fetch with nothing for 15 s, or another load on
   the deck, ends it. Where the server allows downloads, it is then kept in
-  `~/.cache/djinn/audio` by its audio's hash (`zig/audiocache.zig`), the
+  `~/.cache/seyir/audio` by its audio's hash (`zig/audiocache.zig`), the
   least recently played going past 20 GB; else it decodes from memory, and
   a later load fetches it again. A server that does not answer greys out
   its tracks but those in the cache, and the page cannot load them.
 - "Download" on a gig or crate (lists.tsv `D`, Library.wantDownloads)
-  keeps its servers' tracks in the home's `.djinn/downloads`, by their
+  keeps its servers' tracks in the home's `.seyir/downloads`, by their
   audio's hash, one at a time: from the cache if it has them, else from
   servers that answer and allow it (`Sources.download`). They then play
   without the server (☁✓, `Reach.downloaded`) and travel with the home.
   "Remove download", a list deleted or a track taken out lets go of those
   no other list wants; a file whose hash no server track has stays.
-- The first start of a library takes what `~/.cache/djinn` (where djinn
+- The first start of a library takes what `~/.cache/seyir` (where seyir
   kept every library's before) knows of its tracks, with their embeddings,
   lists, marks and beats, and leaves it as it was. On the 314 tracks of
   ~/Music: all adopted; a copy elsewhere, with two files moved, started with
@@ -559,7 +564,7 @@ Made for hundreds of thousands of tracks (`zig/library.zig`):
 - Up to six analyses at a time (half the cores), two while a deck plays;
   the rows a page shows go first. On an M5 Pro, 314 tracks in 60 s (0.95 GB
   at the peak); styles and moods take about 0.55 s a track on the GPU, from
-  one decoding (0.95 s as two runs), and a second djinn-styles at once gains
+  one decoding (0.95 s as two runs), and a second seyir-styles at once gains
   nothing. A first pass over 300 000 tracks: some 16 h for tempo and key,
   2 days for styles and moods.
 - The engine filters and sorts; the page holds only the rows it shows,
@@ -606,7 +611,7 @@ remembered by the browser.
 Picks are within 12% of the tempo (half and double time too), never on a deck,
 in tonight's history or already on the trail. The tempo is where the mix
 happens: the track's end against each pick's start, the median tempo over 8
-beats of the last and first 64 of djinn-beats' beats (each put on the
+beats of the last and first 64 of seyir-beats' beats (each put on the
 track's own octave first, so a stretch counted at half time does not pull it
 off). On the 13,456 tracks of a 14,256-track library with enough beats, 14%
 start and 11% end more than 2% off their one tempo, and 13% end more than 4%
@@ -632,9 +637,9 @@ version of the same song (same artist, same title before brackets) sinks, and
 the same artist twice running a little.
 
 Energy is a track's tempo (folded into 80-160) and its aggressiveness
-(djinn-moods), each as z-scores over the library, summed and standardized
+(seyir-moods), each as z-scores over the library, summed and standardized
 again; a track not mooded yet counts as averagely aggressive. Shown 1-10 by
-tenths of the library. Of the measures djinn has, these two are the ones the
+tenths of the library. Of the measures seyir has, these two are the ones the
 pilot's DJs keep steadiest from a track to the next (the median step 0.48 of
 a random next track's) and raise most over a set (Spearman with the place in
 the mix +0.17). The index before, the DJ-mix study's (tempo, onset strength,
@@ -652,8 +657,8 @@ The 12%: 12.7% of the DJs' next tracks are more than 8% off (8.1% more than
 12%), and with key lock on such a jump keeps the key; the tempo's weight
 keeps 97% of Hold's picks within 8% all the same.
 
-Vocals, tone, danceability and moods come from djinn-moods' model (see
-below), which djinn-styles runs in the background on the audio it has
+Vocals, tone, danceability and moods come from seyir-moods' model (see
+below), which seyir-styles runs in the background on the audio it has
 decoded for the styles, 64 patches a track. Its probabilities sit where the library puts them (on
 `~/Music`, brightness 0.40-0.48 for 80% of the tracks, danceability above 0.9
 for 75%), so tone, danceability and moods move in the library's standard
@@ -720,7 +725,7 @@ sad aggressive relaxed party`.
 ## Controller mode (macOS)
 
 `zig/controllers.zig` watches for a controller and plays the decks from the
-one plugged in, unless djinn runs with `--no-controllers` (`--no-rane`): a
+one plugged in, unless seyir runs with `--no-controllers` (`--no-rane`): a
 native one in code (the Rane, below) or a mapping, a JSON file in
 controllers/ or the config dir's controllers/ (`zig/mapping.zig`,
 docs/controllers.md) whose messages become the page's commands and whose
@@ -728,8 +733,8 @@ lights follow the decks. MIDI goes through `zig/midi.zig`, one backend per
 OS in zig/midi/; only CoreMIDI is written (docs/porting.md).
 
 A Rane ONE MKII plays the decks while it is plugged in (`zig/rane.zig`).
-Plugged in, before or after djinn
-starts, its sound card becomes the output (128-frame periods) and djinn takes
+Plugged in, before or after seyir
+starts, its sound card becomes the output (128-frame periods) and seyir takes
 control of it; unplugged, the decks pause and the output goes back to the one
 before. Quitting hands it back, from the menu bar as well. A process only
 hears of a MIDI device plugged in after it started through a client with a
@@ -785,7 +790,7 @@ driver: the controller is class compliant (USB audio, 14 in and 10 out at
 - STEMS (pad mode) turns the pads into the deck's stems, as the page's
   STEMS does: 1-4 vocals, melody, bass, drums, each off or back on (dim when
   off), 5-8 acapella, instrumental, beat (drums and bass), all. HOT CUE, or
-  any pad mode djinn has not, goes back to cues. The Rane sends its pads on
+  any pad mode seyir has not, goes back to cues. The Rane sends its pads on
   the page its pad mode picks (20, 28, 80, 90, 100 and on): all are read,
   all are lit, as Serato does.
 - Each deck's browse knob moves the library's cursor through the rows the
@@ -802,7 +807,7 @@ driver: the controller is class compliant (USB audio, 14 in and 10 out at
   so the Rane's mixer gets it filtered.
 - HW/SW FX (note 41 on channel 16, a state: 127 or 0, also in the dump the
   Rane sends on connecting): at 127, taken for SW, the FX section plays the
-  rack; at 0 it is the Rane's own and djinn leaves it alone, letting go of
+  rack; at 0 it is the Rane's own and seyir leaves it alone, letting go of
   what the paddles held. The log says which. FX 1-6 (notes 0-5 on channel
   15) arm a slot when let go, lit while armed; turning PARAMETER (CC 3 on
   16, relative) while one is held changes its effect instead. The paddles
@@ -814,9 +819,9 @@ driver: the controller is class compliant (USB audio, 14 in and 10 out at
 
 ## Analysis
 
-`zig build eval` builds `djinn-eval FILE...`, which prints each file's
+`zig build eval` builds `seyir-eval FILE...`, which prints each file's
 analysis as TSV (`DJ_BEATS=DIR` also writes its beats, bars, and beats
-moved onto the kicks; `DJ_NET=DIR` takes djinn-beats' from DIR). Scored against
+moved onto the kicks; `DJ_NET=DIR` takes seyir-beats' from DIR). Scored against
 madmom on 400 house and disco tracks from DJ mixes; madmom is a reference,
 not ground truth, and its models (CC BY-NC-SA) are not used here.
 
@@ -860,25 +865,25 @@ not ground truth, and its models (CC BY-NC-SA) are not used here.
 
 ## Stems (macOS)
 
-`djinn-stems` splits a track into drums, bass, other and vocals with SCNet
+`seyir-stems` splits a track into drums, bass, other and vocals with SCNet
 Roformer (SCNet, Tong et al. 2024, with RoPE transformers in place of its
 LSTMs, as ZFTurbo's Music-Source-Separation-Training trains it on MUSDB18-HQ
 and MoisesDB) on the GPU, through Apple's MLX C API (`zig/stems/`). It needs
 `brew install mlx-c` and MSST's checkpoint (40 MB, float16), read as is
 (`zig/stems/torch.zig` reads torch.save's zip and pickle), in
-`~/.cache/djinn`:
+`~/.cache/seyir`:
 
 ```sh
 f=scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt
-curl -fL --create-dirs -o ~/.cache/djinn/$f \
+curl -fL --create-dirs -o ~/.cache/seyir/$f \
   https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/$f
 ```
 
 ```sh
-zig build stems                        # zig-out/bin/djinn-stems
-djinn-stems [--out DIR] track.mp3      # DIR/<source>.wav, float32 stereo 44.1 kHz
-djinn-stems --from 200 track.mp3       # segment by segment from 200 s, as served
-djinn-stems --serve                    # for the host: tracks in, pieces out (serve.zig)
+zig build stems                        # zig-out/bin/seyir-stems
+seyir-stems [--out DIR] track.mp3      # DIR/<source>.wav, float32 stereo 44.1 kHz
+seyir-stems --from 200 track.mp3       # segment by segment from 200 s, as served
+seyir-stems --serve                    # for the host: tracks in, pieces out (serve.zig)
 ```
 
 Served, a track is split one 8 s segment at a time in the order its host
@@ -909,7 +914,7 @@ after 0.1 s and all of them after 2.1 s. Idle, it holds 0.1 GB.
   reflected. `--overlap` is 0.25: MSST's 0.5 is a third slower (68x) for
   stems 20 to 30 dB below the signal apart; 0.125 would be 119x.
 
-`djinn-sections --split` splits each track this way, then finds its sections
+`seyir-sections --split` splits each track this way, then finds its sections
 with allin1: 4.3 s a track on club tracks (32 tracks of 5 minutes in 138 s,
 103 s of it splitting), 5.1 s where three in four are songs, 1.8 GB resident.
 Raveform's two folds run first; a club track takes its sections from them, so
@@ -950,20 +955,20 @@ signal; float16 from float32 by 49-57 dB.
 
 ## Beats and downbeats (macOS)
 
-`djinn-beats` finds beats and downbeats with Beat This! (Foscarin, Schlüter
+`seyir-beats` finds beats and downbeats with Beat This! (Foscarin, Schlüter
 and Widmer 2024, CPJKU, MIT) on the GPU through MLX (`zig/stems/beatthis.zig`),
 reading the authors' checkpoint as is. The host runs it on each track it
 loads, alongside the analysis, and keeps the result under `--beats`
-(default the library's `.djinn/beats`), so only a track's first load waits for it,
-about 0.9 s longer: for its grid, as the deck plays it already. Without djinn-beats or its weights, or when it fails,
+(default the library's `.seyir/beats`), so only a track's first load waits for it,
+about 0.9 s longer: for its grid, as the deck plays it already. Without seyir-beats or its weights, or when it fails,
 the analysis' beats are used and there are no bars.
 
 ```sh
-curl -fL --create-dirs -o ~/.cache/djinn/beat_this-final0.ckpt \
+curl -fL --create-dirs -o ~/.cache/seyir/beat_this-final0.ckpt \
   https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt
-zig build beats                        # zig-out/bin/djinn-beats
-djinn-beats track.mp3 ...              # path, beats, downbeats (s), ms
-djinn-beats --out-dir DIR track.mp3 …  # DIR/<name>.beats (--out FILE for one track)
+zig build beats                        # zig-out/bin/seyir-beats
+seyir-beats track.mp3 ...              # path, beats, downbeats (s), ms
+seyir-beats --out-dir DIR track.mp3 …  # DIR/<name>.beats (--out FILE for one track)
 ```
 
 - `Analysis.useBeats` makes them the track's beats. They become a constant
@@ -990,11 +995,11 @@ djinn-beats --out-dir DIR track.mp3 …  # DIR/<name>.beats (--out FILE for one 
 - Same resampling to 22050 Hz (libsoxr at "HQ" as python-soxr runs it,
   built from source: `zig/soxr.zig`), spectrogram, model, 30 s chunking and
   peak picking as the authors' `File2Beats` (no DBN), and float32 matrix
-  products: djinn-beats turns off TF32, MLX's default on M5, which moves
+  products: seyir-beats turns off TF32, MLX's default on M5, which moves
   logits by up to 0.2. On 32 tracks, from the same decoded audio, the grid
   (`useBeats`: tempo, bars, the beats on the kicks) is the authors' on all
-  32; with djinn's own resampler it was on 2, with TF32 on 17. From the
-  files, djinn's MP3 decoder (miniaudio) and theirs (libsndfile's mpg123)
+  32; with seyir's own resampler it was on 2, with TF32 on 17. From the
+  files, seyir's MP3 decoder (miniaudio) and theirs (libsndfile's mpg123)
   differ by a little: 25 grids the same, 3 more but for the tempo's fourth
   decimal, and 4 a bar or a beat apart, tracks that move with any change
   (float16 too). Beats found before (`djbeats1`, journal `B` lines without
@@ -1013,7 +1018,7 @@ djinn-beats --out-dir DIR track.mp3 …  # DIR/<name>.beats (--out FILE for one 
 
 ## Styles (macOS)
 
-`djinn-styles` scores 519 Discogs styles ("Electronic---Dub Techno") with
+`seyir-styles` scores 519 Discogs styles ("Electronic---Dub Techno") with
 MAEST (Alonso-Jiménez et al. 2023, MTG) on the GPU through MLX
 (`zig/stems/maest.zig`), reading the authors' Hugging Face export as is
 (`zig/stems/safetensors.zig`). A track's styles are each style's sigmoid
@@ -1022,13 +1027,13 @@ over the library in the background, 64 tracks a run so the weights load once.
 
 ```sh
 for f in config.json model.safetensors; do
-  curl -fL --create-dirs -o ~/.cache/djinn/maest-519l/$f \
+  curl -fL --create-dirs -o ~/.cache/seyir/maest-519l/$f \
     https://huggingface.co/mtg-upf/discogs-maest-30s-pw-129e-519l/resolve/main/$f
 done                                   # 348 MB
-zig build styles                       # zig-out/bin/djinn-styles
-djinn-styles track.mp3 ...             # path, Category---Style:score;… (top 5), ms
-djinn-styles --embed track.mp3 ...     # also its embedding, base64 float16
-djinn-styles --moods 64 track.mp3 ...  # also what djinn-moods --patches 64 gives
+zig build styles                       # zig-out/bin/seyir-styles
+seyir-styles track.mp3 ...             # path, Category---Style:score;… (top 5), ms
+seyir-styles --embed track.mp3 ...     # also its embedding, base64 float16
+seyir-styles --moods 64 track.mp3 ...  # also what seyir-moods --patches 64 gives
 ```
 
 - Same front end as the authors' feature extractor (16 kHz, 96 Slaney mel
@@ -1055,11 +1060,11 @@ djinn-styles --moods 64 track.mp3 ...  # also what djinn-moods --patches 64 give
   among the tracks that mix (21 ms for 300 000). Measured by how many of a track's
   five nearest come from its own release (chance 0.056): 0.50 for this, 0.47
   for the last layer's patch mean, 0.45 for the classifier's input, 0.35 for
-  the 519 style scores; 0.499 from djinn-styles, as from transformers.
+  the 519 style scores; 0.499 from seyir-styles, as from transformers.
 
 ## Vocals, timbre and moods (macOS)
 
-`djinn-moods` runs Essentia's EffNet-Discogs (an EfficientNet-B0 trained on
+`seyir-moods` runs Essentia's EffNet-Discogs (an EfficientNet-B0 trained on
 400 Discogs styles, MTG) and eight of Essentia's classifier heads on its
 1280-d embedding, on the GPU through MLX (`zig/stems/effnet.zig`). It reads
 Essentia's ONNX exports as they are: `zig/stems/onnx.zig` parses the
@@ -1072,18 +1077,18 @@ frames, 2 s, every 62 frames), all of them as Essentia does unless
 base=https://essentia.upf.edu/models
 m=discogs-effnet-bsdynamic-1
 for e in onnx json; do
-  curl -fL --create-dirs -o ~/.cache/djinn/effnet/$m.$e $base/feature-extractors/discogs-effnet/$m.$e
+  curl -fL --create-dirs -o ~/.cache/seyir/effnet/$m.$e $base/feature-extractors/discogs-effnet/$m.$e
 done
 for h in voice_instrumental timbre danceability mood_happy mood_sad mood_aggressive mood_relaxed mood_party; do
   for e in onnx json; do
-    curl -fL -o ~/.cache/djinn/effnet/$h-discogs-effnet-1.$e $base/classification-heads/$h/$h-discogs-effnet-1.$e
+    curl -fL -o ~/.cache/seyir/effnet/$h-discogs-effnet-1.$e $base/classification-heads/$h/$h-discogs-effnet-1.$e
   done
 done                                   # 22 MB
-zig build moods                        # zig-out/bin/djinn-moods
-djinn-moods track.mp3 ...              # path, voice, bright, dance, happy, sad,
+zig build moods                        # zig-out/bin/seyir-moods
+seyir-moods track.mp3 ...              # path, voice, bright, dance, happy, sad,
                                        # aggressive, relaxed, party, ms (tabs)
-djinn-moods --patches 64 track.mp3 ... # at most 64 patches a track
-djinn-moods --embed track.mp3 ...      # also the embedding, base64 float16
+seyir-moods --patches 64 track.mp3 ... # at most 64 patches a track
+seyir-moods --embed track.mp3 ...      # also the embedding, base64 float16
 ```
 
 The journey also takes Essentia's Discogs label model
@@ -1092,18 +1097,18 @@ contrastively so that tracks of one record label sit together), run on the
 same patches in the same pass: `--label` prints its 1280-d embedding (before
 the 512-d projection) after the moods, base64 float16, empty without the
 model. `zig/stems/onnx.zig` folds its zero Pads into the convolutions and
-reads its Reshape as a Flatten. djinn keeps them in `labels.f16` beside
+reads its Reshape as a Flatten. seyir keeps them in `labels.f16` beside
 `library.f16` (journal `N id`); tracks with moods but no label have their
 moods found again once, with it. On the pilot's transitions, of Essentia's
 three contrastive models (artist, label, both), the artist and both models
 pick best alone (13.3% and 13.8% in the top 12, MAEST 10.8%), but added to
-djinn's score the label model gains most (12.4% to 13.8%, McNemar p=0.007,
+seyir's score the label model gains most (12.4% to 13.8%, McNemar p=0.007,
 69 transitions won and 40 lost); two together gain no more.
 
 ```sh
 m=discogs_label_embeddings-effnet-bs64-1
-curl -fL -o ~/.cache/djinn/effnet/$m.onnx $base/feature-extractors/discogs-effnet/$m.onnx  # 19 MB
-djinn-moods --label track.mp3 ...      # also the label embedding
+curl -fL -o ~/.cache/seyir/effnet/$m.onnx $base/feature-extractors/discogs-effnet/$m.onnx  # 19 MB
+seyir-moods --label track.mp3 ...      # also the label embedding
 ```
 
 - Columns are each head's positive class, found by name in its .json:

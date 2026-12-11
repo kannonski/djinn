@@ -1,14 +1,14 @@
-//! Who may drive djinn: the page on this computer, and the phones paired with
+//! Who may drive seyir: the page on this computer, and the phones paired with
 //! a code it shows (Settings → Phones). Anyone else on the network gets the
 //! page and the pairing, nothing more. A phone is known by a token in a
-//! cookie; djinn keeps only its hash, in `phones` in the config folder.
+//! cookie; seyir keeps only its hash, in `phones` in the config folder.
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const IpAddress = Io.net.IpAddress;
 
-pub const cookie = "djinn";
+pub const cookie = "seyir";
 /// Seconds a code shown may be typed.
 const code_secs = 180;
 /// Wrong codes before the one shown is dropped: 5 guesses in a million.
@@ -62,7 +62,7 @@ pub const Phone = struct {
 pub const Guard = struct {
     gpa: Allocator,
     io: Io,
-    /// The config folder; null: phones stay paired only while djinn runs.
+    /// The config folder; null: phones stay paired only while seyir runs.
     dir: ?[]const u8,
     lock: Io.Mutex = .init,
     phones: std.ArrayList(Phone) = .empty,
@@ -318,11 +318,11 @@ test "a phone pairs with the code shown, once, and is forgotten" {
     try testing.expectError(error.NoCode, g.pair(&code, null));
 
     var buf: [128]u8 = undefined;
-    const c = try std.fmt.bufPrint(&buf, "theme=dark; djinn={s}", .{&tok});
+    const c = try std.fmt.bufPrint(&buf, "theme=dark; seyir={s}", .{&tok});
     const from: From = .{ .peer = phone, .host = "192.168.1.5:8080", .origin = "http://192.168.1.5:8080", .cookie = c };
     try testing.expect(g.who(from).? == .phone);
     try testing.expectEqualStrings("iPhone", g.phones.items[0].name);
-    try testing.expectEqual(Who.none, g.who(.{ .peer = phone, .host = "192.168.1.5:8080", .cookie = "djinn=00" }).?);
+    try testing.expectEqual(Who.none, g.who(.{ .peer = phone, .host = "192.168.1.5:8080", .cookie = "seyir=00" }).?);
     // Its cookie on another site's page is no use.
     try testing.expectEqual(null, g.who(.{ .peer = phone, .host = "192.168.1.5:8080", .origin = "http://evil.example", .cookie = c }));
 

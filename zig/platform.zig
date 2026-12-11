@@ -1,6 +1,6 @@
 //! What differs between macOS, Linux and Windows outside audio and MIDI
 //! (miniaudio and midi/ hold those): mapping a file, ending a child process,
-//! the computer's name, quitting on Ctrl-C. Porting djinn starts here.
+//! the computer's name, quitting on Ctrl-C. Porting seyir starts here.
 
 const std = @import("std");
 const builtin = @import("builtin");

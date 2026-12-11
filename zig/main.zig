@@ -1,28 +1,29 @@
-//! djinn: the engine host. Plays the two decks on an audio device and serves
+//! seyir: the engine host. Plays the two decks on an audio device and serves
 //! the phone's web app and control plane.
 
 const std = @import("std");
 const builtin = @import("builtin");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const output = @import("output.zig");
 const Server = @import("server.zig").Server;
 const Watcher = @import("controllers.zig").Watcher;
 const Library = @import("library.zig").Library;
 const Lists = @import("lists.zig").Lists;
 const Sources = @import("follow.zig").Sources;
-const djinn_audiocache = @import("audiocache.zig");
-const AudioCache = djinn_audiocache.Cache;
+const seyir_audiocache = @import("audiocache.zig");
+const AudioCache = seyir_audiocache.Cache;
 const places = @import("places.zig");
 const config = @import("config.zig");
+const moved = @import("moved.zig");
 const Share = @import("share.zig").Share;
 const ShareOptions = @import("share.zig").Options;
 const Io = std.Io;
 
 const usage =
-    \\usage: djinn [options]
-    \\       djinn --list-devices
-    \\       djinn --analyse DIR
-    \\       djinn --serve DIR [--port N] [--name NAME] [--no-download] [--rescan MIN]
+    \\usage: seyir [options]
+    \\       seyir --list-devices
+    \\       seyir --analyse DIR
+    \\       seyir --serve DIR [--port N] [--name NAME] [--no-download] [--rescan MIN]
     \\
     \\  --port N         control plane port (default 8080)
     \\  --device NAME    output device, case-insensitive substring (default: the
@@ -33,12 +34,12 @@ const usage =
     \\  --exclusive      open the hardware directly (ALSA hw:, WASAPI exclusive)
     \\  --verbose        backend messages
     \\  --marks DIR      where tracks' cue points and loops are kept (default:
-    \\                   the library's .djinn/marks)
-    \\  --stems DIR      where tracks' stems are kept once djinn-stems --serve
-    \\                   (zig build stems) splits them (default ~/.cache/djinn/stems)
+    \\                   the library's .seyir/marks)
+    \\  --stems DIR      where tracks' stems are kept once seyir-stems --serve
+    \\                   (zig build stems) splits them (default ~/.cache/seyir/stems)
     \\  --beats DIR      where tracks' beats and downbeats are kept, found by
-    \\                   djinn-beats (zig build beats) when missing (default:
-    \\                   the library's .djinn/beats); the analysis' beats when
+    \\                   seyir-beats (zig build beats) when missing (default:
+    \\                   the library's .seyir/beats); the analysis' beats when
     \\                   it fails
     \\  --no-controllers leave MIDI controllers alone (--no-rane too); otherwise
     \\                   one plugged in (a Rane ONE MKII, or one in controllers/)
@@ -48,22 +49,22 @@ const usage =
     \\  --keep-stems     ahead, also keep each track's stems in the stems folder
     \\                   (about 150 MB a track; the oldest go past 20 GB)
     \\  --analyse DIR    no device, no page: find what the decks would find
-    \\                   ahead for the library in DIR, keep it in its .djinn
+    \\                   ahead for the library in DIR, keep it in its .seyir
     \\                   folder, and stop (a server's work)
     \\  --serve DIR      no device, no page: keep the library in DIR analysed,
     \\                   walking it again when files land in it (Linux) or
     \\                   every --rescan minutes (default 60),
-    \\                   and serve it on --port to the djinns that add it as a
-    \\                   source, under --name (default: this computer's);
+    \\                   and serve it on --port to every seyir that adds it
+    \\                   as a source, under --name (default: this computer's);
     \\                   --no-download: they hold its tracks in memory only.
-    \\                   DJINN_TOKEN in the environment: the password they need
+    \\                   SEYIR_TOKEN in the environment: the password they need
     \\
     \\The library is the folder picked in Settings (kept in
-    \\~/.config/djinn/libraries), ~/Music until one is. What djinn learns of its
-    \\tracks is kept in its .djinn folder and goes where the folder goes. While
+    \\~/.config/seyir/libraries), ~/Music until one is. What seyir learns of its
+    \\tracks is kept in its .seyir folder and goes where the folder goes. While
     \\no deck plays, each track's beats and sections are found ahead (those
-    \\stopped in Settings are kept in ~/.config/djinn/analysis), and the stems
-    \\of the gigs and crates asked for are kept in .djinn/stems.
+    \\stopped in Settings are kept in ~/.config/seyir/analysis), and the stems
+    \\of the gigs and crates asked for are kept in .seyir/stems.
     \\
 ;
 
@@ -101,26 +102,17 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     var cfg: output.Config = .{};
     var port: u16 = 8080;
     const arena = init.arena.allocator();
-    const home = djinn.platform.home(init.environ_map);
+    const home = seyir.platform.home(init.environ_map);
+    const env = init.environ_map;
+    const data_base = env.get("XDG_DATA_HOME") orelse if (home) |h| try std.fs.path.join(arena, &.{ h, ".local/share" }) else null;
+    const cache_base = env.get("XDG_CACHE_HOME") orelse if (home) |h| try std.fs.path.join(arena, &.{ h, ".cache" }) else null;
+    const data_dir = if (data_base) |x| try moved.dir(arena, io, x) else null;
+    const cache_dir = if (cache_base) |x| try moved.dir(arena, io, x) else null;
     // Where marks and beats were kept before each library kept its own.
-    var marks_path: ?[]const u8 = null;
-    if (init.environ_map.get("XDG_DATA_HOME")) |x| {
-        marks_path = try std.fs.path.join(arena, &.{ x, "djinn/marks" });
-    } else if (home) |h| {
-        marks_path = try std.fs.path.join(arena, &.{ h, ".local/share/djinn/marks" });
-    }
-    var stems_path: ?[]const u8 = null;
-    var beats_path: ?[]const u8 = null;
-    var audio_path: ?[]const u8 = null;
-    if (init.environ_map.get("XDG_CACHE_HOME")) |x| {
-        stems_path = try std.fs.path.join(arena, &.{ x, "djinn/stems" });
-        beats_path = try std.fs.path.join(arena, &.{ x, "djinn/beats" });
-        audio_path = try std.fs.path.join(arena, &.{ x, "djinn/audio" });
-    } else if (home) |h| {
-        stems_path = try std.fs.path.join(arena, &.{ h, ".cache/djinn/stems" });
-        beats_path = try std.fs.path.join(arena, &.{ h, ".cache/djinn/beats" });
-        audio_path = try std.fs.path.join(arena, &.{ h, ".cache/djinn/audio" });
-    }
+    var marks_path: ?[]const u8 = if (data_dir) |d| try std.fs.path.join(arena, &.{ d, "marks" }) else null;
+    var stems_path: ?[]const u8 = if (cache_dir) |d| try std.fs.path.join(arena, &.{ d, "stems" }) else null;
+    var beats_path: ?[]const u8 = if (cache_dir) |d| try std.fs.path.join(arena, &.{ d, "beats" }) else null;
+    const audio_path: ?[]const u8 = if (cache_dir) |d| try std.fs.path.join(arena, &.{ d, "audio" }) else null;
     var marks_set = false;
     var beats_set = false;
     var rane = true;
@@ -128,8 +120,8 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     var analyse_dir: ?[]const u8 = null;
     var serve_dir: ?[]const u8 = null;
     var name_buf: [256]u8 = undefined;
-    var share: ShareOptions = .{ .name = djinn.platform.hostName(&name_buf), .token = init.environ_map.get("DJINN_TOKEN") };
-    const config_dir = try config.dir(arena, init.environ_map);
+    var share: ShareOptions = .{ .name = seyir.platform.hostName(&name_buf), .token = env.get("SEYIR_TOKEN") orelse env.get("DJINN_TOKEN") };
+    const config_dir = try config.dir(arena, io, env);
     const places_file = try places.file(arena, config_dir);
     const known = if (places_file) |f| places.load(arena, io, f) catch |err| blk: {
         std.log.warn("{s}: {t}", .{ f, err });
@@ -199,9 +191,9 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     const saved_device = if (cfg.device != null) null else if (config_dir) |d| config.read(arena, io, d, "device") catch null else null;
     if (saved_device) |d| cfg.device = (try arena.dupeSentinel(u8, d, 0)).ptr;
 
-    const kept: ?[]const u8 = if (library_path) |p| try std.fs.path.join(arena, &.{ p, ".djinn" }) else null;
+    const kept: ?[]const u8 = if (library_path) |p| try moved.kept(arena, io, p) else null;
     if (kept) |k| {
-        const was = if (home) |h| try std.fs.path.join(arena, &.{ h, ".cache/djinn" }) else null;
+        const was = cache_dir;
         const adopted = if (was) |w| Library.adopt(gpa, io, library_path.?, w, k) catch |err| blk: {
             std.log.warn("{s} not adopted: {t}", .{ w, err });
             break :blk false;
@@ -216,7 +208,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
         if (!beats_set) beats_path = beats;
     }
 
-    var engine: djinn.engine.Engine = .init(gpa, io);
+    var engine: seyir.engine.Engine = .init(gpa, io);
     for (&engine.decks) |*k| k.keylock.store(true, .monotonic);
     const out = output.Output.open(gpa, io, &engine, cfg) catch |err| blk: {
         const d = saved_device orelse return err;
@@ -298,7 +290,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
                 .marks = marks_path,
             });
             if (audio_path) |p_| {
-                audio_cache = AudioCache.open(gpa, io, p_, djinn_audiocache.max_bytes) catch |err| blk: {
+                audio_cache = AudioCache.open(gpa, io, p_, seyir_audiocache.max_bytes) catch |err| blk: {
                     std.log.warn("{s}: {t}", .{ p_, err });
                     break :blk null;
                 };
@@ -327,12 +319,12 @@ fn play(init: std.process.Init, bundled: bool) !bool {
         }
     };
     if (rane) {
-        djinn.platform.onQuit(onSignal);
+        seyir.platform.onQuit(onSignal);
         try controller.start();
     }
     defer controller.stop();
     var host_buf: [256]u8 = undefined;
-    const host = djinn.platform.hostName(&host_buf);
+    const host = seyir.platform.hostName(&host_buf);
     // macOS and Avahi answer for <hostname>.local on the LAN.
     server.address = try std.fmt.allocPrint(init.arena.allocator(), "http://{s}{s}:{d}", .{ host, if (std.mem.findScalar(u8, host, '.') == null) ".local" else "", port });
     var ip_buf: [15]u8 = undefined;
@@ -348,7 +340,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
 /// left: tags, bpm and key, styles and moods, beats and sections.
 fn analyseOnly(init: std.process.Init, gpa: std.mem.Allocator, bundled: bool, root: []const u8) !void {
     const io = init.io;
-    const kept = try std.fs.path.join(init.arena.allocator(), &.{ root, ".djinn" });
+    const kept = try moved.kept(init.arena.allocator(), io, root);
     const l = try Library.open(gpa, io, root, kept);
     defer l.deinit();
     const t0 = Io.Timestamp.now(io, .awake);
@@ -358,10 +350,10 @@ fn analyseOnly(init: std.process.Init, gpa: std.mem.Allocator, bundled: bool, ro
     std.log.info("{d} tracks in {s}: nothing left to analyse ({d:.0} s)", .{ l.total.load(.monotonic), root, @as(f64, @floatFromInt(t0.untilNow(io, .awake).toNanoseconds())) / 1e9 });
 }
 
-/// The library in `root` kept analysed and served to the djinns following it.
+/// The library in `root` kept analysed and served to every seyir following it.
 fn serveOnly(init: std.process.Init, gpa: std.mem.Allocator, bundled: bool, root: []const u8, port: u16, opts: ShareOptions) !void {
     const io = init.io;
-    const kept = try std.fs.path.join(init.arena.allocator(), &.{ root, ".djinn" });
+    const kept = try moved.kept(init.arena.allocator(), io, root);
     const l = try Library.open(gpa, io, root, kept);
     defer l.deinit();
     if (l.journal == null) return error.LibraryKeptElsewhere;
@@ -397,13 +389,13 @@ fn serverTools(init: std.process.Init, bundled: bool, kept: []const u8) !Library
 }
 
 fn decksPlaying(ctx: *anyopaque) bool {
-    const e: *djinn.engine.Engine = @ptrCast(@alignCast(ctx));
+    const e: *seyir.engine.Engine = @ptrCast(@alignCast(ctx));
     for (&e.decks) |*d| if (d.playing.load(.monotonic)) return true;
     return false;
 }
 
 fn decksEmpty(ctx: *anyopaque) bool {
-    const e: *djinn.engine.Engine = @ptrCast(@alignCast(ctx));
+    const e: *seyir.engine.Engine = @ptrCast(@alignCast(ctx));
     e.lock.lockUncancelable(e.io);
     defer e.lock.unlock(e.io);
     return e.loaded[0] == null and e.loaded[1] == null;
@@ -419,12 +411,12 @@ fn printDevice(_: void, d: output.Device) void {
 }
 
 /// What starts tool `name`: this binary and `name` when bundled, else
-/// djinn-`name` next to this binary (in the folder of the highest CPU level
+/// seyir-`name` next to this binary (in the folder of the highest CPU level
 /// this computer runs, built with -Dlevels), else on PATH.
 fn tool(init: std.process.Init, bundled: bool, name: []const u8) ![]const []const u8 {
     const a = init.arena.allocator();
     if (bundled) return a.dupe([]const u8, &.{ try std.process.executablePathAlloc(init.io, a), name });
-    const exe = try std.fmt.allocPrint(a, "djinn-{s}", .{name});
+    const exe = try std.fmt.allocPrint(a, "seyir-{s}", .{name});
     const dir = std.process.executableDirPathAlloc(init.io, a) catch return a.dupe([]const u8, &.{exe});
     for (cpuLevels(init.io)) |level| {
         const p = try std.fs.path.join(a, &.{ dir, level, exe });
@@ -488,6 +480,7 @@ test {
     _ = @import("library.zig");
     _ = @import("share.zig");
     _ = @import("guard.zig");
+    _ = @import("moved.zig");
     _ = @import("pack.zig");
     _ = @import("places.zig");
     _ = @import("config.zig");

@@ -1,17 +1,20 @@
-//! What djinn keeps of the choices made in Settings between launches, in
-//! `$XDG_CONFIG_HOME/djinn`, else `~/.config/djinn` (`%APPDATA%\djinn` on
+//! What seyir keeps of the choices made in Settings between launches, in
+//! `$XDG_CONFIG_HOME/seyir`, else `~/.config/seyir` (`%APPDATA%\seyir` on
 //! Windows): the library folders
 //! (places.zig) and the output device (`device`, its name).
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const moved = @import("moved.zig");
 
-pub fn dir(a: Allocator, env: *const std.process.Environ.Map) !?[]const u8 {
-    if (env.get("XDG_CONFIG_HOME")) |x| if (x.len > 0) return try std.fs.path.join(a, &.{ x, "djinn" });
-    if (@import("builtin").os.tag == .windows) if (env.get("APPDATA")) |x| return try std.fs.path.join(a, &.{ x, "djinn" });
-    const h = env.get("HOME") orelse return null;
-    return try std.fs.path.join(a, &.{ h, ".config/djinn" });
+pub fn dir(a: Allocator, io: Io, env: *const std.process.Environ.Map) !?[]const u8 {
+    const base: []const u8 = blk: {
+        if (env.get("XDG_CONFIG_HOME")) |x| if (x.len > 0) break :blk x;
+        if (@import("builtin").os.tag == .windows) if (env.get("APPDATA")) |x| break :blk x;
+        break :blk try std.fs.path.join(a, &.{ env.get("HOME") orelse return null, ".config" });
+    };
+    return try moved.dir(a, io, base);
 }
 
 /// File `name`'s first line; null when it is missing or empty.
@@ -52,7 +55,7 @@ test "a value kept, read back, then removed" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const d = try std.fs.path.join(a, &.{ base, "djinn" });
+    const d = try std.fs.path.join(a, &.{ base, "seyir" });
     try testing.expectEqual(null, try read(a, testing.io, d, "device"));
     try write(testing.io, d, "device", "MacBook Pro Speakers");
     try testing.expectEqualStrings("MacBook Pro Speakers", (try read(a, testing.io, d, "device")).?);

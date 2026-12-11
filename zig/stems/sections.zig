@@ -1,6 +1,6 @@
-//! djinn-sections: where a song's sections change and their names, with
+//! seyir-sections: where a song's sections change and their names, with
 //! All-In-One on the GPU (MLX) or on ONNX Runtime (engine.zig), from the stems
-//! djinn-stems kept and the track:
+//! seyir-stems kept and the track:
 //! Raveform's (intro, buildup, drop, breakdown…) for tracks more like club
 //! tracks, else Harmonix's (intro, verse, chorus…). One line: path, how much
 //! like club tracks, sections as start:label:probability:strength (seconds),
@@ -8,7 +8,7 @@
 //! track, for the host's analysis ahead.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const mlx = @import("mlx.zig");
 const allin1 = @import("allin1.zig");
 const allin1_ort = @import("allin1_ort.zig");
@@ -26,8 +26,8 @@ const Allocator = std.mem.Allocator;
 const stems_magic = "djstems2";
 
 const usage =
-    \\usage: djinn-sections [options] --stems FILE.stems AUDIO
-    \\       djinn-sections [options] --split --out-dir DIR AUDIO...
+    \\usage: seyir-sections [options] --stems FILE.stems AUDIO
+    \\       seyir-sections [options] --split --out-dir DIR AUDIO...
     \\
     \\  --stems FILE     the track's drums, bass and vocals as the host keeps them
     \\  --split          split each track's stems here (SCNet Roformer) instead
@@ -45,7 +45,7 @@ const usage =
     \\                   8 (default 8)
     \\  --weights DIR    allin1's eight harmonix-fold*.pth, raveform-fold3-*.pth and
     \\                   all-fold0-*.pth, or for ONNX Runtime their .onnx graphs
-    \\                   (default: ~/.cache/djinn/allin1)
+    \\                   (default: ~/.cache/seyir/allin1)
     \\  --out FILE       keep the sections there (for the host): a "# club" line,
     \\                   then start, label, probability, strength, a line each
     \\  --logits FILE    also write the Harmonix frame logits, 100 a second: T × 13
@@ -146,7 +146,7 @@ pub fn main(init: std.process.Init) !void {
         defer sp.out.close(io);
         if (keep_dir) |d| sp.keep = try Io.Dir.cwd().createDirPathOpen(io, d, .{});
         defer if (sp.keep) |*d| d.close(io);
-        // SCNet on djinn-stems' engine.
+        // SCNet on seyir-stems' engine.
         const sb = engine.resolve(io, arena, home, backend);
         var split_rt: ?ort.Runtime = null;
         defer if (split_rt) |*r| r.close();
@@ -160,7 +160,7 @@ pub fn main(init: std.process.Init) !void {
             sp.splitter = .{ .ort = try scnet_ort.Model.load(gpa, io, r, graph, p, threads) };
         } else {
             if (comptime !engine.has_mlx) {
-                std.debug.print("This djinn-sections is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+                std.debug.print("This seyir-sections is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
                 return error.NoMlx;
             } else {
                 mlx.init();
@@ -232,7 +232,7 @@ const fold_names = allin1.folds ++ allin1.club_folds;
 /// All-In-One on `b`, its first `n_folds` folds; `rt` for ONNX Runtime's.
 fn load(gpa: Allocator, io: Io, arena: Allocator, home: ?[]const u8, weights: ?[]const u8, b: engine.Backend, rt: ?*ort.Runtime, n_folds: usize, threads: u32) !Net {
     if (engine.provider(b) == null and !engine.has_mlx) {
-        std.debug.print("This djinn-sections is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+        std.debug.print("This seyir-sections is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
         return error.NoMlx;
     }
     const paths = try foldPaths(io, arena, home, weights, engine.provider(b) != null, true);
@@ -260,7 +260,7 @@ fn foldPaths(io: Io, arena: Allocator, home: ?[]const u8, weights: ?[]const u8, 
         else if (store.embedded(sub) != null)
             try std.fmt.allocPrint(arena, "{s}{s}", .{ store.builtin, sub })
         else
-            try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home orelse return error.NoWeights, sub });
+            try std.fmt.allocPrint(arena, "{s}/.cache/seyir/{s}", .{ home orelse return error.NoWeights, sub });
         if (engine.exists(io, p.*)) continue;
         if (!say) return error.NoWeights;
         if (on_ort) {
@@ -268,7 +268,7 @@ fn foldPaths(io: Io, arena: Allocator, home: ?[]const u8, weights: ?[]const u8, 
             return error.NoGraph;
         }
         std.debug.print("No allin1 weights at {s}. The authors' are 10 × 1.4 MB:\n" ++
-            "  for f in {s}; do curl -fL --create-dirs -o ~/.cache/djinn/allin1/$f https://huggingface.co/taejunkim/allinone/resolve/main/$f; done\n", .{ p.*, comptime blk: {
+            "  for f in {s}; do curl -fL --create-dirs -o ~/.cache/seyir/allin1/$f https://huggingface.co/taejunkim/allinone/resolve/main/$f; done\n", .{ p.*, comptime blk: {
             var t: []const u8 = fold_names[0];
             for (fold_names[1..]) |x| t = t ++ " " ++ x;
             break :blk t;
@@ -425,14 +425,14 @@ const Split = struct {
         const gpa = sp.gpa;
         const io = sp.io;
         const t0 = Io.Timestamp.now(io, .awake);
-        const id = try djinn.marks.trackId(io, file);
+        const id = try seyir.marks.trackId(io, file);
         var nb: [32]u8 = undefined;
         var sb: [32]u8 = undefined;
         const name = std.fmt.bufPrint(&nb, "{x:0>16}.sections", .{id}) catch unreachable;
         const stems_name = std.fmt.bufPrint(&sb, "{x:0>16}.stems", .{id}) catch unreachable;
         if (isKept(io, sp.out, name) and if (sp.keep) |k| if (k.access(io, stems_name, .{})) |_| true else |_| false else true)
             return w.print("{s}\t{x:0>16}\n", .{ file, id });
-        const d = try djinn.decode.file(gpa, io, file);
+        const d = try seyir.decode.file(gpa, io, file);
         const st = stereo(gpa, d.samples, d.channels) catch |err| {
             gpa.free(d.samples);
             return err;
@@ -449,7 +449,7 @@ const Split = struct {
         };
         const mix = if (d.sample_rate == heard) st else blk: {
             defer gpa.free(st);
-            break :blk try djinn.resample.resampleStereo(gpa, io, st, d.sample_rate, heard);
+            break :blk try seyir.resample.resampleStereo(gpa, io, st, d.sample_rate, heard);
         };
         defer gpa.free(mix);
         const n = mix.len / 2;
@@ -492,9 +492,9 @@ const Split = struct {
         if (whole) |m| {
             len = m.len;
             const to: u32 = allin1.sample_rate;
-            var bass = io.async(djinn.resample.resampleMonoQuick, .{ gpa, @as([]const f32, c.mono[0]), heard, to });
-            var drums = io.async(djinn.resample.resampleMonoQuick, .{ gpa, @as([]const f32, c.mono[1]), heard, to });
-            const slow = [3]anyerror![]f32{ bass.await(io), drums.await(io), djinn.resample.resampleMonoQuick(gpa, c.mono[3], heard, to) };
+            var bass = io.async(seyir.resample.resampleMonoQuick, .{ gpa, @as([]const f32, c.mono[0]), heard, to });
+            var drums = io.async(seyir.resample.resampleMonoQuick, .{ gpa, @as([]const f32, c.mono[1]), heard, to });
+            const slow = [3]anyerror![]f32{ bass.await(io), drums.await(io), seyir.resample.resampleMonoQuick(gpa, c.mono[3], heard, to) };
             for (slow) |r| _ = r catch |err| {
                 for (slow) |x| gpa.free(x catch continue);
                 return err;
@@ -575,7 +575,7 @@ fn keepStems(io: Io, dir: Io.Dir, name: []const u8, k: [3][]f32) !void {
     try f.replace(io);
 }
 
-/// The splitter's checkpoint: built in, else as djinn-stems finds it.
+/// The splitter's checkpoint: built in, else as seyir-stems finds it.
 fn stemsWeights(init: std.process.Init, arena: Allocator) ![]const u8 {
     if (store.embedded(stems_main.checkpoint) != null) return store.builtin ++ stems_main.checkpoint;
     return stems_main.found(init.io, arena, init.environ_map.get("HOME") orelse return error.NoWeights);
@@ -595,11 +595,11 @@ fn monoStems(gpa: Allocator, io: Io, audio: []const u8, stems_path: []const u8) 
     const unit = @as(f32, @bitCast(std.mem.readInt(u32, raw[16..20], .little))) / 32767;
     if (raw.len < 24 + 3 * 4 * frames) return error.BadStemsFile;
 
-    const d = try djinn.decode.file(gpa, io, audio);
+    const d = try seyir.decode.file(gpa, io, audio);
     defer gpa.free(d.samples);
     const st = try stereo(gpa, d.samples, d.channels);
     defer gpa.free(st);
-    const mix = if (d.sample_rate == allin1.sample_rate) st else try djinn.resample.resampleStereo(gpa, io, st, d.sample_rate, allin1.sample_rate);
+    const mix = if (d.sample_rate == allin1.sample_rate) st else try seyir.resample.resampleStereo(gpa, io, st, d.sample_rate, allin1.sample_rate);
     defer if (mix.ptr != st.ptr) gpa.free(mix);
     const n = @min(frames, mix.len / 2);
 

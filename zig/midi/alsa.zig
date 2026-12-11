@@ -1,5 +1,5 @@
 //! The Linux backend of midi.zig, on ALSA's sequencer: libasound is loaded
-//! with dlopen, as miniaudio loads it, so djinn builds without its headers
+//! with dlopen, as miniaudio loads it, so seyir builds without its headers
 //! and starts without it (controllers are then not seen).
 
 const std = @import("std");
@@ -231,7 +231,7 @@ pub const Device = struct {
 
     /// The first source and destination whose name contains `name`.
     pub fn open(gpa: Allocator, name: []const u8, handler: midi.Handler) !*Device {
-        var client = try Client.open("djinn", cap_read | cap_write);
+        var client = try Client.open("seyir", cap_read | cap_write);
         errdefer client.close();
         const a = client.a;
         const src = client.find(name, source_caps) orelse return error.NoMidiSource;
@@ -297,7 +297,7 @@ pub const Watch = struct {
     client: Client,
 
     pub fn open() !Watch {
-        var client = try Client.open("djinn watch", cap_write);
+        var client = try Client.open("seyir watch", cap_write);
         errdefer client.close();
         if (client.a.seq_connect_from(client.seq, client.port, 0, 1) < 0) return error.Midi;
         return .{ .client = client };

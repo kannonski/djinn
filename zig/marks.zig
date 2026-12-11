@@ -1,7 +1,7 @@
 //! Cue points and loops kept between sessions: a small JSON file per track,
 //! named after a hash of its audio, so a track keeps them when it is renamed
 //! or retagged. That id names all a track's files kept (beats, sections,
-//! stems) here and wherever djinn's tools ran.
+//! stems) here and wherever seyir's tools ran.
 
 const std = @import("std");
 const xxh3 = @import("xxh3.zig");

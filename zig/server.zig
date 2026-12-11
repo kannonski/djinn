@@ -42,7 +42,7 @@
 //!   GET  /api/places    {"playing", "places": [{"path", "name", "where", "tracks",
 //!                       "here", "on"}, …]} the library folders known, the open one first
 //!   POST /api/places    {"path"} or {"choose": true}: that folder becomes the
-//!                       library; djinn starts again on it ({"restart"})
+//!                       library; seyir starts again on it ({"restart"})
 //!   GET  /api/sources   {"folder": {"name", "tracks"}, "servers": [{"name", "url",
 //!                       "shown", "state", "read", "end", "tracks", "download"}, …]}
 //!                       the library's folder and the servers it follows (follow.zig)
@@ -56,13 +56,13 @@
 //!   GET  /api/import    {"serato": [{"dir", "crates"}, …]} the Serato libraries found
 //!   POST /api/import?from=serato|rekordbox[&grid=1]  (rekordbox: the body is
 //!                       its rekordbox.xml) crates, cues and loops brought in
-//!                       where djinn has none, bar 1 from the grid with `grid`:
+//!                       where seyir has none, bar 1 from the grid with `grid`:
 //!                       {"crates", "added", "tracks", "hot", "cues", "loops",
 //!                       "bar_ones", "missing"} (import.zig)
 //!   GET  /*             the web app, embedded at build time
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const output = @import("output.zig");
 const stemcache = @import("stemcache.zig");
 const Stream = @import("stemstream.zig").Stream;
@@ -93,7 +93,7 @@ const shared_transitions = blk: {
 const Io = std.Io;
 const http = std.http;
 const Allocator = std.mem.Allocator;
-const Engine = djinn.engine.Engine;
+const Engine = seyir.engine.Engine;
 const Request = http.Server.Request;
 const log = std.log.scoped(.server);
 
@@ -126,11 +126,11 @@ pub const Server = struct {
     beats: ?beatcache.Cache = null,
     /// What a controller browses, if any.
     library: ?*Library = null,
-    /// Who may drive djinn.
+    /// Who may drive seyir.
     guard: guard.Guard,
     /// The page by this computer's name on the LAN (`<host>.local`).
     address: []const u8 = "",
-    /// The controller djinn drives, while it does.
+    /// The controller seyir drives, while it does.
     controller: std.atomic.Value(?[*:0]const u8) = .init(null),
     /// The library track each deck holds, if it holds one.
     lib_ids: [2]std.atomic.Value(u32) = @splat(.init(lib_none)),
@@ -146,9 +146,9 @@ pub const Server = struct {
     /// What each deck's pads play, the page's and the Rane's alike.
     pad_mode: [2]std.atomic.Value(PadMode) = @splat(.init(.cues)),
     /// The effects the page's rack and the Rane's FX section share.
-    rack: djinn.rack.Rack = .{},
+    rack: seyir.rack.Rack = .{},
     /// The set recorded, from the engine's tap.
-    recorder: djinn.record.Recorder,
+    recorder: seyir.record.Recorder,
     /// Changes whenever a deck's track or its analysis does: the page then
     /// asks for its waveform.
     tracks_shown: [2]std.atomic.Value(u32) = @splat(.init(0)),
@@ -169,7 +169,7 @@ pub const Server = struct {
     secs_gen: [2]u32 = .{ 0, 0 },
     /// Changes when the transitions kept do: the page asks for them again.
     tr_gen: std.atomic.Value(u32) = .init(0),
-    /// djinn-sections is running.
+    /// seyir-sections is running.
     finding: std.atomic.Value(bool) = .init(false),
     /// The library folders known (places.zig), and the one opened even if
     /// it could not be.
@@ -184,7 +184,7 @@ pub const Server = struct {
     plan_ids: std.ArrayList(u32) = .empty,
     plan_gen: u64 = 0,
     plan_lock: Io.Mutex = .init,
-    /// Another library was picked: `serve` returns for djinn to start again.
+    /// Another library was picked: `serve` returns for seyir to start again.
     restart: std.atomic.Value(bool) = .init(false),
 
     const Secs = struct {
@@ -194,7 +194,7 @@ pub const Server = struct {
         list: []sectioncache.Section = &.{},
     };
 
-    const Kept = struct { id: u64, saved: djinn.marks.Saved };
+    const Kept = struct { id: u64, saved: seyir.marks.Saved };
     /// `kept`: where gigs' and crates' stems are kept for good, looked in
     /// first.
     pub const StemsConfig = struct { path: []const u8, tool: []const []const u8, kept: ?[]const u8 = null };
@@ -324,9 +324,9 @@ pub const Server = struct {
                 if (get) return s.pairState(req, who);
                 if (post) return s.pairPhone(req, who, from.agent);
             }
-            if (who == .none) return refuse(req, .unauthorized, "not paired: Settings → Phones on djinn");
+            if (who == .none) return refuse(req, .unauthorized, "not paired: Settings → Phones on seyir");
             if (eql(path, "/api/phones")) {
-                if (who != .desk) return refuse(req, .forbidden, "phones are paired on djinn's own computer");
+                if (who != .desk) return refuse(req, .forbidden, "phones are paired on seyir's own computer");
                 if (get) return s.phonesGet(req);
                 if (post) return s.phonesForget(req);
             }
@@ -422,7 +422,7 @@ pub const Server = struct {
     /// The blocks of a deck's stems a connection has had.
     const StemsSent = struct {
         shown: u32 = 0,
-        stems: ?*const djinn.engine.Stems = null,
+        stems: ?*const seyir.engine.Stems = null,
         bits: []u64 = &.{},
 
         fn deinit(x: *StemsSent, gpa: Allocator) void {
@@ -442,8 +442,8 @@ pub const Server = struct {
     /// message, a message per run of blocks: kind 1, deck, parts, 0, then
     /// u32s (little endian) track as shown, points, rate (f32), from, count,
     /// then each part's `count` points (`StemWave`).
-    fn stemPieces(s: *Server, d: u1, t: ?*djinn.engine.Track, p: Pieces) !void {
-        const Stems = djinn.engine.Stems;
+    fn stemPieces(s: *Server, d: u1, t: ?*seyir.engine.Track, p: Pieces) !void {
+        const Stems = seyir.engine.Stems;
         const x = &p.sent[d];
         const st = if (t) |tr| tr.stems.load(.acquire) else null;
         const now = s.tracks_shown[d].load(.monotonic);
@@ -459,7 +459,7 @@ pub const Server = struct {
         const y = st orelse return;
         const wave = y.wave;
         if (wave.points == 0) return;
-        const per = Stems.block / djinn.analysis.envelope_hop;
+        const per = Stems.block / seyir.analysis.envelope_hop;
         const n = Stems.blocks(y.len());
         const whole = y.complete.load(.acquire);
         const fresh = struct {
@@ -479,9 +479,9 @@ pub const Server = struct {
             const to = @min(k * per, wave.points);
             if (to <= from) continue;
             const w = &p.out.writer;
-            try w.writeAll(&.{ 1, @as(u8, d), @intCast(djinn.analysis.StemWave.names.len), 0 });
+            try w.writeAll(&.{ 1, @as(u8, d), @intCast(seyir.analysis.StemWave.names.len), 0 });
             for ([_]u32{ now, @intCast(wave.points), @bitCast(wave.rate), @intCast(from), @intCast(to - from) }) |v| try w.writeInt(u32, v, .little);
-            for (0..djinn.analysis.StemWave.names.len) |i| try w.writeAll(wave.part(i)[from..to]);
+            for (0..seyir.analysis.StemWave.names.len) |i| try w.writeAll(wave.part(i)[from..to]);
             try p.ends.append(s.gpa, p.out.written().len);
         }
     }
@@ -495,7 +495,7 @@ pub const Server = struct {
         now: bool = false,
         secs: ?f32 = null,
         band: ?enum { low, mid, high } = null,
-        fx: ?djinn.fx.Kind = null,
+        fx: ?seyir.fx.Kind = null,
         beats: ?f32 = null,
         /// `rack`: the slot, 0 to 5; none for every armed one.
         slot: ?u8 = null,
@@ -504,9 +504,9 @@ pub const Server = struct {
         pads: ?PadMode = null,
         /// `rack` with `fx` and no slot: that effect among the favourites or not.
         fav: ?bool = null,
-        stem: ?djinn.engine.Stem = null,
-        preset: ?djinn.engine.StemPreset = null,
-        kind: ?djinn.plan.Kind = null,
+        stem: ?seyir.engine.Stem = null,
+        preset: ?seyir.engine.StemPreset = null,
+        kind: ?seyir.plan.Kind = null,
         /// Beats of a deck's grid.
         at: ?f64 = null,
         entry: ?f64 = null,
@@ -617,7 +617,7 @@ pub const Server = struct {
             // beats: how long both play
             .plan => {
                 const kind = c.kind orelse return error.MissingKind;
-                const shape: djinn.plan.Shape = if (kind == .custom) try s.transition(c.transition orelse return error.MissingValue) else .{};
+                const shape: seyir.plan.Shape = if (kind == .custom) try s.transition(c.transition orelse return error.MissingValue) else .{};
                 e.startPlan(.{
                     .kind = kind,
                     .to = d,
@@ -632,19 +632,19 @@ pub const Server = struct {
     }
 
     /// Kept transition `id`'s shape.
-    fn transition(s: *Server, id: []const u8) !djinn.plan.Shape {
+    fn transition(s: *Server, id: []const u8) !seyir.plan.Shape {
         var arena: std.heap.ArenaAllocator = .init(s.gpa);
         defer arena.deinit();
         const d = s.config_dir orelse return error.NoTransitions;
-        const json = try djinn.transitions.load(arena.allocator(), s.io, d);
-        return try djinn.transitions.find(arena.allocator(), json, id) orelse error.NoSuchTransition;
+        const json = try seyir.transitions.load(arena.allocator(), s.io, d);
+        return try seyir.transitions.find(arena.allocator(), json, id) orelse error.NoSuchTransition;
     }
 
     fn transitionsGet(s: *Server, req: *Request) !void {
         var arena: std.heap.ArenaAllocator = .init(s.gpa);
         defer arena.deinit();
         const d = s.config_dir orelse return respondJson(req, "[]");
-        return respondJson(req, try djinn.transitions.load(arena.allocator(), s.io, d));
+        return respondJson(req, try seyir.transitions.load(arena.allocator(), s.io, d));
     }
 
     /// The page's whole list of transitions, kept for the next launch.
@@ -655,10 +655,10 @@ pub const Server = struct {
         const a = arena.allocator();
         var buf: [1024]u8 = undefined;
         const r = try req.readerExpectContinue(&buf);
-        const body = try a.alloc(u8, djinn.transitions.max_bytes);
+        const body = try a.alloc(u8, seyir.transitions.max_bytes);
         var w: Io.Writer = .fixed(body);
         _ = r.streamRemaining(&w) catch return text(req, .payload_too_large, "body too large");
-        djinn.transitions.save(a, s.io, d, w.buffered()) catch |err| {
+        seyir.transitions.save(a, s.io, d, w.buffered()) catch |err| {
             log.warn("transitions not kept: {t}", .{err});
             return text(req, .bad_request, "bad transitions");
         };
@@ -668,7 +668,7 @@ pub const Server = struct {
 
     fn slot(value: ?f32) !u3 {
         const v = value orelse return error.MissingValue;
-        if (!(v >= 1 and v <= djinn.engine.hot_cues)) return error.BadSlot;
+        if (!(v >= 1 and v <= seyir.engine.hot_cues)) return error.BadSlot;
         return @intFromFloat(v - 1);
     }
 
@@ -748,10 +748,10 @@ pub const Server = struct {
         if (streamed) return;
         const t0 = Io.Timestamp.now(s.io, .awake);
         const name = std.fs.path.basename(from.lib);
-        var decoded = (if (from.bytes) |b| djinn.decode.memory(s.gpa, s.io, b, name) else djinn.decode.file(s.gpa, s.io, from.file.?)) catch |err| return log.err("{s}: {t}", .{ from.lib, err });
+        var decoded = (if (from.bytes) |b| seyir.decode.memory(s.gpa, s.io, b, name) else seyir.decode.file(s.gpa, s.io, from.file.?)) catch |err| return log.err("{s}: {t}", .{ from.lib, err });
         defer decoded.deinit(s.gpa);
-        const old = djinn.marks.decodedId(decoded.samples, decoded.channels, decoded.sample_rate);
-        const id = (if (from.bytes) |b| djinn.marks.trackIdOf(s.io, b) else djinn.marks.trackId(s.io, from.file.?)) catch old;
+        const old = seyir.marks.decodedId(decoded.samples, decoded.channels, decoded.sample_rate);
+        const id = (if (from.bytes) |b| seyir.marks.trackIdOf(s.io, b) else seyir.marks.trackId(s.io, from.file.?)) catch old;
         s.adoptKept(old, id);
         _ = s.load(d, gen, decoded, id, name, t0) catch |err| switch (err) {
             error.Replaced => return,
@@ -837,21 +837,21 @@ pub const Server = struct {
     }
 
     pub const Hint = struct {
-        track: ?*const djinn.engine.Track = null,
+        track: ?*const seyir.engine.Track = null,
         serial: u64 = 0,
         bpm: f32 = 0,
-        key: ?djinn.analysis.KeyResult = null,
+        key: ?seyir.analysis.KeyResult = null,
     };
 
     /// Deck `d`'s track `t`, not analysed yet, has the library's `bpm` and `key`.
-    pub fn hint(s: *Server, d: u1, t: *const djinn.engine.Track, bpm: f32, key: ?djinn.analysis.KeyResult) void {
+    pub fn hint(s: *Server, d: u1, t: *const seyir.engine.Track, bpm: f32, key: ?seyir.analysis.KeyResult) void {
         s.engine.lock.lockUncancelable(s.io);
         defer s.engine.lock.unlock(s.io);
         s.hints[d] = .{ .track = t, .serial = t.serial, .bpm = bpm, .key = key };
     }
 
     /// Deck `d`'s hint while its track `t` is not analysed. Call with `Engine.lock`.
-    fn hintOf(s: *const Server, d: u1, t: ?*const djinn.engine.Track) ?Hint {
+    fn hintOf(s: *const Server, d: u1, t: ?*const seyir.engine.Track) ?Hint {
         const x = t orelse return null;
         const h = s.hints[d];
         if (h.track != x or h.serial != x.serial or x.analysed.load(.acquire)) return null;
@@ -866,7 +866,7 @@ pub const Server = struct {
     /// error.Replaced (`t` destroyed) when a later load was asked,
     /// error.SampleRateChanged (`t` still the caller's) when the output
     /// switched rate.
-    pub fn place(s: *Server, d: u1, gen: u64, t: *djinn.engine.Track) !void {
+    pub fn place(s: *Server, d: u1, gen: u64, t: *seyir.engine.Track) !void {
         s.deck_locks[d].lockUncancelable(s.io);
         defer s.deck_locks[d].unlock(s.io);
         if (s.asked[d].load(.monotonic) != gen) {
@@ -894,24 +894,24 @@ pub const Server = struct {
     pub fn adoptKept(s: *Server, old: u64, new: u64) void {
         if (old == new) return;
         var moved: usize = 0;
-        if (s.marks_dir) |dir| moved += djinn.marks.adopt(s.io, dir, old, new);
-        if (s.beats) |c| moved += djinn.marks.adopt(s.io, c.dir, old, new);
-        if (s.sections) |c| moved += djinn.marks.adopt(s.io, c.dir, old, new);
+        if (s.marks_dir) |dir| moved += seyir.marks.adopt(s.io, dir, old, new);
+        if (s.beats) |c| moved += seyir.marks.adopt(s.io, c.dir, old, new);
+        if (s.sections) |c| moved += seyir.marks.adopt(s.io, c.dir, old, new);
         if (s.stems) |c| {
-            moved += djinn.marks.adopt(s.io, c.dir, old, new);
-            if (c.kept) |k| moved += djinn.marks.adopt(s.io, k, old, new);
+            moved += seyir.marks.adopt(s.io, c.dir, old, new);
+            if (c.kept) |k| moved += seyir.marks.adopt(s.io, k, old, new);
         }
         if (moved > 0) log.info("{d} files kept under {x:0>16} now under {x:0>16}", .{ moved, old, new });
     }
 
-    fn load(s: *Server, d: u1, gen: u64, decoded: djinn.track.Decoded, id: u64, name: []const u8, t0: Io.Timestamp) !*djinn.engine.Track {
-        const saved: ?djinn.marks.Saved = if (s.marks_dir) |dir| djinn.marks.load(s.gpa, s.io, dir, id) else null;
+    fn load(s: *Server, d: u1, gen: u64, decoded: seyir.track.Decoded, id: u64, name: []const u8, t0: Io.Timestamp) !*seyir.engine.Track {
+        const saved: ?seyir.marks.Saved = if (s.marks_dir) |dir| seyir.marks.load(s.gpa, s.io, dir, id) else null;
         errdefer if (s.stream) |*x| x.unload(d, gen);
         // Asked for while the track is built.
         var asking = if (s.stream) |*x| s.io.async(Stream.want, .{ x, d, gen, id, decoded, if (saved) |v| v.cue orelse firstSound(decoded) else firstSound(decoded) }) else null;
         defer if (asking) |*f| f.await(s.io);
         const t = while (true) {
-            const t = try djinn.track.build(s.gpa, s.io, decoded, id, name, s.engine.sample_rate.load(.monotonic), if (s.beats) |*c| c.source() else null);
+            const t = try seyir.track.build(s.gpa, s.io, decoded, id, name, s.engine.sample_rate.load(.monotonic), if (s.beats) |*c| c.source() else null);
             if (saved) |v| v.apply(t);
             s.place(d, gen, t) catch |err| switch (err) {
                 error.SampleRateChanged => {
@@ -932,7 +932,7 @@ pub const Server = struct {
     }
 
     /// Seconds into `decoded` its sound starts, as the cue point does.
-    fn firstSound(decoded: djinn.track.Decoded) f64 {
+    fn firstSound(decoded: seyir.track.Decoded) f64 {
         for (decoded.samples, 0..) |x, i| if (@abs(x) > 1e-3) return @as(f64, @floatFromInt(i / decoded.channels)) / @as(f64, @floatFromInt(decoded.sample_rate));
         return 0;
     }
@@ -1058,7 +1058,7 @@ pub const Server = struct {
         if (!g.ok()) return out[0..0];
         const first = firstBar(t) orelse return out[0..0];
         const Bars = struct {
-            t: *const djinn.engine.Track,
+            t: *const seyir.engine.Track,
             pub fn near(b: @This(), secs: f32) f64 {
                 const beat = b.t.beatGrid().at(@as(f64, secs) * @as(f64, @floatFromInt(b.t.sample_rate)));
                 const bar = b.t.inBar(beat) orelse return beat;
@@ -1073,9 +1073,9 @@ pub const Server = struct {
 
     /// The grid beat bar 1 starts on, as the page counts bars: back from the
     /// DJ's first bar 1, else the analysis' first bar moved by the shift.
-    fn firstBar(t: *const djinn.engine.Track) ?f64 {
+    fn firstBar(t: *const seyir.engine.Track) ?f64 {
         var one: ?f64 = null;
-        for (0..djinn.engine.bar_ones) |i| if (t.barOneBeat(i)) |b| {
+        for (0..seyir.engine.bar_ones) |i| if (t.barOneBeat(i)) |b| {
             if (one == null or b < one.?) one = b;
         };
         if (one) |o| return @mod(o, @as(f64, @floatFromInt(t.analysis.meter)));
@@ -1145,7 +1145,7 @@ pub const Server = struct {
         }
     }
 
-    /// The set from now into `~/Music/djinn Recordings/<name>.wav`, or no
+    /// The set from now into `~/Music/seyir Recordings/<name>.wav`, or no
     /// more. Not with a mixer in hardware: nothing here hears its mix.
     fn setRecord(s: *Server, on: bool, name: ?[]const u8) !void {
         if (!on) return s.recorder.stop();
@@ -1153,7 +1153,7 @@ pub const Server = struct {
         if (e.split.load(.monotonic)) return error.MixedInHardware;
         const home = s.home orelse return error.NoHome;
         var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const dir = try std.fmt.bufPrint(&dir_buf, "{s}/Music/{s}", .{ home, djinn.record.folder });
+        const dir = try std.fmt.bufPrint(&dir_buf, "{s}/Music/{s}", .{ home, seyir.record.folder });
         var name_buf: [120]u8 = undefined;
         const n = fileName(name orelse "", &name_buf);
         try s.recorder.start(dir, n, e.sample_rate.load(.monotonic));
@@ -1178,7 +1178,7 @@ pub const Server = struct {
                 r.stopFor("the output changed");
                 continue;
             }
-            const xg = djinn.mixer.xfadeGains(e.xfade.load(.monotonic));
+            const xg = seyir.mixer.xfadeGains(e.xfade.load(.monotonic));
             for (&noted, 0..) |*x, d| {
                 const k = &e.decks[d];
                 const n = s.loads[d].load(.monotonic);
@@ -1221,13 +1221,13 @@ pub const Server = struct {
                 const t = loaded orelse continue;
                 const b = if (kept.*) |*k| k else continue;
                 if (b.id != t.id) continue;
-                const now: djinn.marks.Saved = .of(t);
+                const now: seyir.marks.Saved = .of(t);
                 if (now.eql(b.saved)) continue;
                 b.saved = now;
                 w.* = b.*;
             }
         }
-        for (todo) |w| if (w) |k| djinn.marks.save(s.io, dir, k.id, k.saved) catch |err| log.warn("saving marks: {t}", .{err});
+        for (todo) |w| if (w) |k| seyir.marks.save(s.io, dir, k.id, k.saved) catch |err| log.warn("saving marks: {t}", .{err});
     }
 
     // State
@@ -1264,14 +1264,14 @@ pub const Server = struct {
         key: []const u8,
         camelot: []const u8,
         cue_secs: ?f32,
-        hotcues_secs: [djinn.engine.hot_cues]?f32,
+        hotcues_secs: [seyir.engine.hot_cues]?f32,
         loop_in_secs: ?f32,
         loop_out_secs: ?f32,
         looping: bool,
         /// Beats bar 1 is moved later than the analysis' (modulo 12).
         bar_shift: u8,
         /// The grid beats the DJ made bar 1 (Marks.bar_one), null where unset.
-        bar_one: [djinn.engine.bar_ones]?f64,
+        bar_one: [seyir.engine.bar_ones]?f64,
         /// Beats a bar.
         meter: u8,
         /// The grid beat a jump waits for the next bar to go on from.
@@ -1308,11 +1308,11 @@ pub const Server = struct {
         return .{ .name = name, .got = 0, .total = 0, .failed = f.failed };
     }
 
-    const FxMsg = std.enums.EnumFieldStruct(djinn.fx.Kind, djinn.fx.Ctl, null);
+    const FxMsg = std.enums.EnumFieldStruct(seyir.fx.Kind, seyir.fx.Ctl, null);
 
-    fn fxMsg(k: *const djinn.engine.Deck) FxMsg {
+    fn fxMsg(k: *const seyir.engine.Deck) FxMsg {
         var m: FxMsg = undefined;
-        inline for (@typeInfo(djinn.fx.Kind).@"enum".field_names, 0..) |name, i| {
+        inline for (@typeInfo(seyir.fx.Kind).@"enum".field_names, 0..) |name, i| {
             const c = &k.fx[i];
             @field(m, name) = .{ .on = c.on.load(.monotonic), .amount = c.amount.load(.monotonic), .beats = c.beats.load(.monotonic) };
         }
@@ -1324,7 +1324,7 @@ pub const Server = struct {
         var device_buf: [256]u8 = undefined;
         const device = s.out.deviceName(&device_buf);
         var key_bufs: [2][32]u8 = undefined;
-        var taken_bufs: [2][djinn.plan.controls][]const u8 = undefined;
+        var taken_bufs: [2][seyir.plan.controls][]const u8 = undefined;
         var rec_buf: [256]u8 = undefined;
         const rec = s.recorder.view(&rec_buf);
         // Outside the engine's lock: the library's is taken with it only after.
@@ -1440,8 +1440,8 @@ pub const Server = struct {
     /// The plan armed or running: `at` and `beat` in the outgoing deck's
     /// beats, `beat` < 0 until it starts; `taken`, the controls the DJ took.
     const PlanMsg = struct {
-        state: djinn.engine.PlanState,
-        kind: djinn.plan.Kind,
+        state: seyir.engine.PlanState,
+        kind: seyir.plan.Kind,
         to: enum { a, b },
         at: ?f32,
         entry: f64,
@@ -1457,7 +1457,7 @@ pub const Server = struct {
     };
 
     /// Under `e.lock`.
-    fn planMsg(e: *djinn.engine.Engine, bufs: *[2][djinn.plan.controls][]const u8) ?PlanMsg {
+    fn planMsg(e: *seyir.engine.Engine, bufs: *[2][seyir.plan.controls][]const u8) ?PlanMsg {
         const state = e.plan_state.load(.monotonic);
         const p = e.plan_sent orelse return null;
         if (state == .idle) return null;
@@ -1466,7 +1466,7 @@ pub const Server = struct {
         var taken: [2][]const []const u8 = undefined;
         for (bufs, &taken, 0..) |*buf, *t, d| {
             var n: usize = 0;
-            for (std.meta.fieldNames(djinn.plan.Control), 0..) |name, c| {
+            for (std.meta.fieldNames(seyir.plan.Control), 0..) |name, c| {
                 if (bits >> @intCast(16 * d + c) & 1 == 0) continue;
                 buf[n] = name;
                 n += 1;
@@ -1525,10 +1525,10 @@ pub const Server = struct {
         return if (id == lib_none) null else id;
     }
 
-    fn markSecs(t: ?*const djinn.engine.Track, mark: ?*const std.atomic.Value(u64)) ?f32 {
+    fn markSecs(t: ?*const seyir.engine.Track, mark: ?*const std.atomic.Value(u64)) ?f32 {
         const v = (mark orelse return null).load(.monotonic);
-        if (v == djinn.engine.unset) return null;
-        return @floatCast(@as(f64, @floatFromInt(v)) / @as(f64, @floatFromInt(djinn.engine.fp_one)) / @as(f64, @floatFromInt(t.?.sample_rate)));
+        if (v == seyir.engine.unset) return null;
+        return @floatCast(@as(f64, @floatFromInt(v)) / @as(f64, @floatFromInt(seyir.engine.fp_one)) / @as(f64, @floatFromInt(t.?.sample_rate)));
     }
 
     fn status(s: *Server, req: *Request) !void {
@@ -1606,7 +1606,7 @@ pub const Server = struct {
         const name = sources.add(c.address, c.password) catch |err| return text(req, .bad_request, switch (err) {
             error.Refused => "wrong password",
             error.AlreadyFollowed => "already followed",
-            error.NotADjinnServer => "not a djinn server",
+            error.NotASeyirServer => "not a seyir server",
             error.UnknownHostName, error.ConnectionRefused, error.NetworkUnreachable, error.HostUnreachable => "no answer",
             else => @errorName(err),
         });
@@ -1670,7 +1670,7 @@ pub const Server = struct {
     fn listError(req: *Request, err: anyerror) !void {
         return text(req, .bad_request, switch (err) {
             error.EmptyName => "a name, please",
-            error.ReadOnly => "another djinn keeps the lists",
+            error.ReadOnly => "another seyir keeps the lists",
             error.HistoryIsKept => "the history is what played",
             error.NoSuchList => "no such list",
             error.NoSuchTrack => "no such track",
@@ -1953,7 +1953,7 @@ pub const Server = struct {
             for (s.engine.loaded, &s.baseline) |loaded, *kept| {
                 const t = loaded orelse continue;
                 if (t.id != id) continue;
-                var now: djinn.marks.Saved = .of(t);
+                var now: seyir.marks.Saved = .of(t);
                 if (!import_.merge(&now, f, grid, r)) return true;
                 now.apply(t);
                 if (kept.*) |*k| if (k.id == id) {
@@ -1963,7 +1963,7 @@ pub const Server = struct {
             }
             return false;
         };
-        djinn.marks.save(s.io, dir, id, saved) catch |err| log.warn("saving marks: {t}", .{err});
+        seyir.marks.save(s.io, dir, id, saved) catch |err| log.warn("saving marks: {t}", .{err});
         return true;
     }
 
@@ -2024,7 +2024,7 @@ pub const Server = struct {
     }
 
     /// {"path"} or {"choose": true} (a folder dialog on this Mac): that
-    /// folder becomes the library, djinn starting again on it.
+    /// folder becomes the library, seyir starting again on it.
     fn placesPick(s: *Server, req: *Request) !void {
         const file_path = s.places_file orelse return text(req, .not_found, "no config folder");
         var buf: [1024]u8 = undefined;
@@ -2039,7 +2039,7 @@ pub const Server = struct {
         if (s.anyPlaying()) return text(req, .conflict, "a deck is playing: stop it to switch");
         var chosen = c.path orelse "";
         if (c.choose) {
-            const res = std.process.run(a, s.io, .{ .argv = &.{ "osascript", "-e", "POSIX path of (choose folder with prompt \"djinn library\" default location (path to music folder))" } }) catch |err| return text(req, .internal_server_error, @errorName(err));
+            const res = std.process.run(a, s.io, .{ .argv = &.{ "osascript", "-e", "POSIX path of (choose folder with prompt \"seyir library\" default location (path to music folder))" } }) catch |err| return text(req, .internal_server_error, @errorName(err));
             if (!res.term.success()) return respondJson(req, "{\"restart\":false}");
             chosen = std.mem.trim(u8, res.stdout, " \r\n");
         }
@@ -2123,27 +2123,27 @@ pub const Server = struct {
         const id = lib.audio(i);
         if (id == 0) return text(req, .not_found, "not found ahead yet");
         const beats = if (s.beats) |*c| c else return text(req, .not_found, "no beats");
-        const saved = if (s.marks_dir) |d| djinn.marks.load(s.gpa, s.io, d, id) else null;
+        const saved = if (s.marks_dir) |d| seyir.marks.load(s.gpa, s.io, d, id) else null;
         const secs = if (s.sections) |*c| c.read(s.gpa, s.io, id) catch null else null;
         defer if (secs) |x| s.gpa.free(x);
         var body: Io.Writer.Allocating = .init(s.gpa);
         defer body.deinit();
         if (queryParam(query, "wave") != null) {
-            var decoded = djinn.decode.file(s.gpa, s.io, lib.path(i)) catch |err| return text(req, .unsupported_media_type, @errorName(err));
+            var decoded = seyir.decode.file(s.gpa, s.io, lib.path(i)) catch |err| return text(req, .unsupported_media_type, @errorName(err));
             defer decoded.deinit(s.gpa);
-            var a = try djinn.track.analyse(s.gpa, s.io, decoded, id, beats.source(), null);
+            var a = try seyir.track.analyse(s.gpa, s.io, decoded, id, beats.source(), null);
             defer a.deinit(s.gpa);
             try writePeek(&body.writer, lib.name(i), &a.analysis, saved, secs);
         } else {
             var buf: [32]u8 = undefined;
-            var n = try djinn.netbeats.read(s.gpa, s.io, beats.dir, std.fmt.bufPrint(&buf, "{x:0>16}.beats", .{id}) catch unreachable) orelse
+            var n = try seyir.netbeats.read(s.gpa, s.io, beats.dir, std.fmt.bufPrint(&buf, "{x:0>16}.beats", .{id}) catch unreachable) orelse
                 return text(req, .not_found, "no beats kept");
             defer n.deinit(s.gpa);
             if (n.beats.len < 2) return text(req, .not_found, "no beats kept");
             if (beats.sections) |dir| n.peaks = beatcache.peaksOf(s.gpa, s.io, dir, id);
             // Till the last beat and one more: the audio's own end is not known undecoded.
             const last = n.beats[n.beats.len - 1];
-            var a = djinn.track.unanalysed(44100, @floatCast(last + (last - n.beats[n.beats.len - 2])));
+            var a = seyir.track.unanalysed(44100, @floatCast(last + (last - n.beats[n.beats.len - 2])));
             defer a.deinit(s.gpa);
             try a.useBeats(s.gpa, n);
             try writePeek(&body.writer, lib.name(i), &a, saved, secs);
@@ -2151,8 +2151,8 @@ pub const Server = struct {
         try respondJson(req, body.written());
     }
 
-    fn writePeek(w: *Io.Writer, name: []const u8, a: *const djinn.analysis.Analysis, saved: ?djinn.marks.Saved, secs: ?[]const sectioncache.Section) !void {
-        const m = saved orelse djinn.marks.Saved{};
+    fn writePeek(w: *Io.Writer, name: []const u8, a: *const seyir.analysis.Analysis, saved: ?seyir.marks.Saved, secs: ?[]const sectioncache.Section) !void {
+        const m = saved orelse seyir.marks.Saved{};
         try writeJson(w, .{
             .name = name,
             .duration_secs = a.duration_secs,
@@ -2166,7 +2166,7 @@ pub const Server = struct {
 
     // Tracks
 
-    fn writeTrack(w: *Io.Writer, t: *const djinn.engine.Track) !void {
+    fn writeTrack(w: *Io.Writer, t: *const seyir.engine.Track) !void {
         const a = &t.analysis;
         var key_buf: [32]u8 = undefined;
         try writeJson(w, .{
@@ -2242,11 +2242,11 @@ pub const Server = struct {
         const part = multipartFile(body, boundary) orelse return text(req, .bad_request, "no file field");
 
         const t0 = Io.Timestamp.now(s.io, .awake);
-        var decoded = djinn.decode.memory(s.gpa, s.io, part.data, part.name) catch |err|
+        var decoded = seyir.decode.memory(s.gpa, s.io, part.data, part.name) catch |err|
             return text(req, .unsupported_media_type, @errorName(err));
         defer decoded.deinit(s.gpa);
-        const old = djinn.marks.decodedId(decoded.samples, decoded.channels, decoded.sample_rate);
-        const id = djinn.marks.trackIdOf(s.io, part.data) catch old;
+        const old = seyir.marks.decodedId(decoded.samples, decoded.channels, decoded.sample_rate);
+        const id = seyir.marks.trackIdOf(s.io, part.data) catch old;
         s.adoptKept(old, id);
         var json: Io.Writer.Allocating = .init(s.gpa);
         defer json.deinit();
@@ -2313,7 +2313,7 @@ pub const Server = struct {
         var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
         const c = std.json.parseFromSliceLeaky(struct { code: []const u8 }, fba.allocator(), body.buffered(), .{ .ignore_unknown_fields = true }) catch return text(req, .bad_request, "code?");
         const tok = s.guard.pair(c.code, agent) catch |err| return switch (err) {
-            error.NoCode => text(req, .forbidden, "That code was used or has expired: Settings → Phones on djinn shows a new one."),
+            error.NoCode => text(req, .forbidden, "That code was used or has expired: Settings → Phones on seyir shows a new one."),
             error.WrongCode => text(req, .forbidden, "Wrong code."),
             error.TooMany => text(req, .forbidden, "Too many phones paired: forget one in Settings → Phones."),
             else => text(req, .internal_server_error, @errorName(err)),
@@ -2386,7 +2386,7 @@ pub const Server = struct {
     /// step; without a slot, the amount or step of every armed one.
     fn setRack(s: *Server, c: Command) !void {
         const decks = &s.engine.decks;
-        const i: ?usize = if (c.slot) |x| if (x < djinn.rack.slots) x else return error.BadSlot else null;
+        const i: ?usize = if (c.slot) |x| if (x < seyir.rack.slots) x else return error.BadSlot else null;
         if (i) |x| {
             if (c.fx) |k| s.rack.setKind(s.io, decks, x, k);
             if (c.on) |on| s.rack.arm(s.io, decks, x, on);
@@ -2615,7 +2615,7 @@ fn queryParam(query: []const u8, key: []const u8) ?[]const u8 {
     return null;
 }
 
-/// `name` as a file's: no path, nor what a file system refuses; "djinn" if
+/// `name` as a file's: no path, nor what a file system refuses; "seyir" if
 /// nothing is left.
 fn fileName(name: []const u8, buf: []u8) []const u8 {
     var n: usize = 0;
@@ -2625,7 +2625,7 @@ fn fileName(name: []const u8, buf: []u8) []const u8 {
         n += 1;
     }
     const t = std.mem.trim(u8, buf[0..n], " .");
-    return if (t.len == 0) "djinn" else t;
+    return if (t.len == 0) "seyir" else t;
 }
 
 fn eql(a: []const u8, b: []const u8) bool {
@@ -2662,7 +2662,7 @@ test {
 test "every shared transition reads and plays" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const list = try djinn.transitions.parse(arena.allocator(), shared_transitions);
+    const list = try seyir.transitions.parse(arena.allocator(), shared_transitions);
     try std.testing.expectEqual(@import("transitions").files.len, list.len);
-    for (list) |t| _ = (try djinn.transitions.find(arena.allocator(), shared_transitions, t.id)) orelse return error.NoShape;
+    for (list) |t| _ = (try seyir.transitions.find(arena.allocator(), shared_transitions, t.id)) orelse return error.NoShape;
 }

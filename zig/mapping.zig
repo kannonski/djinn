@@ -11,7 +11,7 @@ const Allocator = std.mem.Allocator;
 pub const Cond = enum { playing, sync, keylock, loop, loaded, hotcue, stem };
 pub const Stem = enum { vocals, other, bass, drums };
 
-/// The rest of djinn, as a mapping sees it.
+/// The rest of seyir, as a mapping sees it.
 pub const Host = struct {
     ctx: *anyopaque,
     command: *const fn (ctx: *anyopaque, json: []const u8) void,

@@ -1,7 +1,7 @@
-//! `djinn --serve DIR`: a library kept on a server (docs/domain.md, Library).
+//! `seyir --serve DIR`: a library kept on a server (docs/domain.md, Library).
 //! The server analyses it as the decks would, walks the folder again when
-//! something lands in it (Linux) or now and then, and lets the djinns that
-//! have it as a source follow
+//! something lands in it (Linux) or now and then, and lets every seyir that
+//! has it as a source follow
 //! it: its journal and the files its lines speak of (GET /v1/sync, as
 //! pack.zig parts), and its tracks' audio (GET /v1/audio, with ranges).
 //! Nothing a follower does comes back: a server is only read.
@@ -43,7 +43,7 @@ pub const Share = struct {
     lib: *Library,
     tools: Library.Tools,
     opts: Options,
-    /// The library's .djinn folder.
+    /// The library's .seyir folder.
     kept: []const u8,
     token_hash: ?[32]u8 = null,
     journal_id: std.atomic.Value(u64) = .init(0),
@@ -212,13 +212,13 @@ pub const Share = struct {
     /// GET /v1/sync?from=N&journal=ID[&wait=S]: the journal from byte N of
     /// journal ID (its first request: from=0, no ID) to the end, or the first
     /// `max_chunk` of it in whole lines, with the files its lines speak of.
-    /// x-djinn-end is where the journal ends now (the follower asks on from
-    /// where these lines end), x-djinn-more whether there is more already,
-    /// x-djinn-download whether tracks may be kept; with nothing new, it
+    /// x-seyir-end is where the journal ends now (the follower asks on from
+    /// where these lines end), x-seyir-more whether there is more already,
+    /// x-seyir-download whether tracks may be kept; with nothing new, it
     /// waits up to S seconds for some.
     /// 409: that place means nothing here (another journal): start again.
     fn sync(s: *Share, req: *Request, query: []const u8) !void {
-        const f = s.lib.journal orelse return text(req, .service_unavailable, "the library is kept by another djinn");
+        const f = s.lib.journal orelse return text(req, .service_unavailable, "the library is kept by another seyir");
         const from = std.fmt.parseInt(u64, queryParam(query, "from") orelse "0", 10) catch return text(req, .bad_request, "from?");
         const wait = @min(std.fmt.parseInt(u32, queryParam(query, "wait") orelse "0", 10) catch 0, max_wait_s);
         const id = s.journalId();
@@ -246,10 +246,10 @@ pub const Share = struct {
         var body = try req.respondStreaming(&buf, .{ .respond_options = .{ .extra_headers = &.{
             .{ .name = "content-type", .value = "application/octet-stream" },
             .{ .name = "cache-control", .value = "no-store" },
-            .{ .name = "x-djinn-journal", .value = hex(&id_buf, id) },
-            .{ .name = "x-djinn-end", .value = std.fmt.bufPrint(&end_buf, "{d}", .{end}) catch unreachable },
-            .{ .name = "x-djinn-more", .value = if (next < end) "1" else "0" },
-            .{ .name = "x-djinn-download", .value = if (s.opts.download) "1" else "0" },
+            .{ .name = "x-seyir-journal", .value = hex(&id_buf, id) },
+            .{ .name = "x-seyir-end", .value = std.fmt.bufPrint(&end_buf, "{d}", .{end}) catch unreachable },
+            .{ .name = "x-seyir-more", .value = if (next < end) "1" else "0" },
+            .{ .name = "x-seyir-download", .value = if (s.opts.download) "1" else "0" },
         } } });
         const w = &body.writer;
         try pack.write(w, .journal, "", lines);
@@ -323,7 +323,7 @@ pub const Share = struct {
         var headers: [4]http.Header = .{
             .{ .name = "content-type", .value = mimeOf(path) },
             .{ .name = "accept-ranges", .value = "bytes" },
-            .{ .name = "x-djinn-download", .value = if (s.opts.download) "1" else "0" },
+            .{ .name = "x-seyir-download", .value = if (s.opts.download) "1" else "0" },
             .{ .name = "content-range", .value = std.fmt.bufPrint(&size_buf, "bytes {d}-{d}/{d}", .{ start, last, size }) catch unreachable },
         };
         var buf: [64 * 1024]u8 = undefined;
@@ -361,7 +361,7 @@ const Watch = struct {
         _ = linux.close(w.fd);
     }
 
-    /// `path` and the folders below it, but hidden ones (the library's .djinn).
+    /// `path` and the folders below it, but hidden ones (the library's .seyir).
     fn tree(w: *Watch, path: []const u8) void {
         w.add(path) catch return;
         var dir = Io.Dir.cwd().openDir(w.io, path, .{ .iterate = true }) catch return;

@@ -1,9 +1,9 @@
-//! djinn-beats: beats and downbeats with Beat This! on the GPU (MLX), or on
+//! seyir-beats: beats and downbeats with Beat This! on the GPU (MLX), or on
 //! ONNX Runtime (engine.zig). One line per file: path, beat times, downbeat
 //! times (seconds, comma-separated), analysis milliseconds.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const mlx = @import("mlx.zig");
 const beatthis = @import("beatthis.zig");
 const beatthis_ort = @import("beatthis_ort.zig");
@@ -17,12 +17,12 @@ const checkpoint = "beat_this-final0.ckpt";
 const checkpoint_url = "https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt";
 
 const usage =
-    \\usage: djinn-beats [options] FILE...
+    \\usage: seyir-beats [options] FILE...
     \\
     \\  --weights FILE   Beat This! checkpoint (default: beat_this-final0.ckpt in
-    \\                   ~/.cache/djinn, else in ~/.cache/torch/hub/checkpoints),
+    \\                   ~/.cache/seyir, else in ~/.cache/torch/hub/checkpoints),
     \\                   or for ONNX Runtime its graph (default:
-    \\                   ~/.cache/djinn/beat_this-final0.onnx)
+    \\                   ~/.cache/seyir/beat_this-final0.onnx)
     \\  --batch N        30 s chunks per forward pass, 1 to 64 (default: 1, the
     \\                   fastest compiled)
     \\  --logits DIR     also write each file's frame logits, 50 a second, to
@@ -126,11 +126,11 @@ fn load(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, home: ?[]const
         return .{ .ort = try beatthis_ort.Model.load(gpa, io, rt.?, graph, p, threads) };
     }
     if (comptime !engine.has_mlx) {
-        std.debug.print("This djinn-beats is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
+        std.debug.print("This seyir-beats is built without MLX: --backend cpu, cuda, directml or coreml.\n", .{});
         return error.NoMlx;
     }
     const path = weights orelse checkpointPath(io, arena, home) orelse {
-        std.debug.print("No Beat This! checkpoint found. The authors' is 81 MB:\n  curl -fL --create-dirs -o ~/.cache/djinn/{s} {s}\n", .{ checkpoint, checkpoint_url });
+        std.debug.print("No Beat This! checkpoint found. The authors' is 81 MB:\n  curl -fL --create-dirs -o ~/.cache/seyir/{s} {s}\n", .{ checkpoint, checkpoint_url });
         return error.NoWeights;
     };
     // MLX's default TF32 products on M5 alone change the grid of 15 tracks in 32.
@@ -144,11 +144,11 @@ fn load(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, home: ?[]const
     } };
 }
 
-/// Built in, in ~/.cache/djinn, or in torch's cache.
+/// Built in, in ~/.cache/seyir, or in torch's cache.
 fn checkpointPath(io: Io, arena: std.mem.Allocator, home: ?[]const u8) ?[]const u8 {
     if (store.embedded(checkpoint) != null) return store.builtin ++ checkpoint;
     const h = home orelse return null;
-    for ([_][]const u8{ ".cache/djinn", ".cache/torch/hub/checkpoints" }) |dir| {
+    for ([_][]const u8{ ".cache/seyir", ".cache/torch/hub/checkpoints" }) |dir| {
         const p = std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ h, dir, checkpoint }) catch return null;
         if (engine.exists(io, p)) return p;
     }
@@ -165,7 +165,7 @@ const Timer = struct {
     threads: u32,
 
     pub fn can(t: *const Timer, b: engine.Backend) bool {
-        if (engine.provider(b) != null) return engine.exists(t.io, std.fmt.allocPrint(t.arena, "{s}/.cache/djinn/{s}", .{ t.home orelse return false, beatthis_ort.file }) catch return false);
+        if (engine.provider(b) != null) return engine.exists(t.io, std.fmt.allocPrint(t.arena, "{s}/.cache/seyir/{s}", .{ t.home orelse return false, beatthis_ort.file }) catch return false);
         return checkpointPath(t.io, t.arena, t.home) != null;
     }
 
@@ -219,10 +219,10 @@ const Opts = struct {
 };
 
 fn one(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, o: Opts, file: []const u8) !void {
-    const id = if (o.ids != null) try djinn.marks.trackId(io, file) else 0;
+    const id = if (o.ids != null) try seyir.marks.trackId(io, file) else 0;
     var id_buf: [32]u8 = undefined;
     const id_name = std.fmt.bufPrint(&id_buf, "{x:0>16}.beats", .{id}) catch unreachable;
-    if (o.ids) |dir| if (djinn.netbeats.current(io, dir, id_name)) return w.print("{s}\t{x:0>16}\n", .{ file, id });
+    if (o.ids) |dir| if (seyir.netbeats.current(io, dir, id_name)) return w.print("{s}\t{x:0>16}\n", .{ file, id });
     const mono = try decodeMono22k(gpa, io, file);
     defer gpa.free(mono);
     const t0 = Io.Timestamp.now(io, .awake);
@@ -232,7 +232,7 @@ fn one(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, o: Opts, file: []const u8)
     defer b.deinit(gpa);
     const ms = @as(f64, @floatFromInt(Io.Timestamp.now(io, .awake).toNanoseconds() - t0.toNanoseconds())) / 1e6;
     if (o.ids) |dir| {
-        try djinn.netbeats.write(io, dir, id_name, b.beats, b.downbeats);
+        try seyir.netbeats.write(io, dir, id_name, b.beats, b.downbeats);
         try w.print("{s}\t{x:0>16}\n", .{ file, id });
     } else {
         try w.print("{s}\t", .{file});
@@ -246,12 +246,12 @@ fn one(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, o: Opts, file: []const u8)
         defer gpa.free(name);
         var d = try Io.Dir.cwd().openDir(io, dir, .{});
         defer d.close(io);
-        try djinn.netbeats.write(io, d, name, b.beats, b.downbeats);
+        try seyir.netbeats.write(io, d, name, b.beats, b.downbeats);
     }
     if (o.out_file) |p| {
         var d = try Io.Dir.cwd().openDir(io, std.fs.path.dirname(p) orelse ".", .{});
         defer d.close(io);
-        try djinn.netbeats.write(io, d, std.fs.path.basename(p), b.beats, b.downbeats);
+        try seyir.netbeats.write(io, d, std.fs.path.basename(p), b.beats, b.downbeats);
     }
     if (o.logits_dir) |dir| {
         const name = try std.fmt.allocPrint(gpa, "{s}/{s}.f32", .{ dir, std.fs.path.basename(file) });
@@ -266,7 +266,7 @@ fn one(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, o: Opts, file: []const u8)
 extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
 fn decodeMono22k(gpa: std.mem.Allocator, io: Io, path: []const u8) ![]f32 {
-    var d = try djinn.decode.file(gpa, io, path);
+    var d = try seyir.decode.file(gpa, io, path);
     defer d.deinit(gpa);
     return audio.monoHq(gpa, d.samples, d.channels, d.sample_rate, beatthis.sample_rate);
 }

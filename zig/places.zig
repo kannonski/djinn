@@ -1,10 +1,11 @@
-//! The library folders djinn knows, kept in the user's config: the one it
+//! The library folders seyir knows, kept in the user's config: the one it
 //! opens, then the ones it opened before, each with how many tracks it had.
 //! A line is "path<TAB>tracks".
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const moved = @import("moved.zig");
 
 pub const Place = struct {
     path: []const u8,
@@ -60,8 +61,8 @@ pub fn save(io: Io, path: []const u8, first: Place, rest: []const Place) !void {
     try cwd.rename(tmp, cwd, path, io);
 }
 
-/// Appends the folders on the disks connected that djinn has a library in
-/// (a .djinn folder): a disk's own, or one of its folders'.
+/// Appends the folders on the disks connected that seyir has a library in
+/// (a .seyir folder): a disk's own, or one of its folders'.
 pub fn onDisks(a: Allocator, io: Io, out: *std.ArrayList(Place)) !void {
     var vols = Io.Dir.cwd().openDir(io, "/Volumes", .{ .iterate = true }) catch return;
     defer vols.close(io);
@@ -85,10 +86,13 @@ pub fn onDisks(a: Allocator, io: Io, out: *std.ArrayList(Place)) !void {
     }
 }
 
+/// Under djinn's name too: a disk not opened since keeps it so.
 fn kept(a: Allocator, io: Io, dir: []const u8) !bool {
-    const j = try std.fs.path.join(a, &.{ dir, ".djinn/library.journal" });
-    Io.Dir.cwd().access(io, j, .{}) catch return false;
-    return true;
+    for ([_][]const u8{ ".seyir", "." ++ moved.old_name }) |k| {
+        const j = try std.fs.path.join(a, &.{ dir, k, "library.journal" });
+        if (Io.Dir.cwd().access(io, j, .{})) |_| return true else |_| {}
+    }
+    return false;
 }
 
 fn has(xs: []const Place, p: []const u8) bool {
@@ -106,7 +110,7 @@ test "the library opened goes first, the others after, once each" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const f = try std.fs.path.join(a, &.{ base, "djinn/libraries" });
+    const f = try std.fs.path.join(a, &.{ base, "seyir/libraries" });
     try testing.expectEqual(0, (try load(a, testing.io, f)).len);
     try save(testing.io, f, .{ .path = "/Volumes/T7/Music", .tracks = 14256 }, &.{});
     const one = try load(a, testing.io, f);

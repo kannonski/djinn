@@ -1,4 +1,4 @@
-/* soxr's CMake options for djinn: its plain C 32- and 64-bit engines with
+/* soxr's CMake options for seyir: its plain C 32- and 64-bit engines with
  * their own FFT, no SIMD variants, no libavcodec. */
 #if !defined soxr_config_included
 #define soxr_config_included

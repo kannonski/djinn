@@ -1,4 +1,4 @@
-//! djinn-stems --serve: the model stays loaded and tracks come one after
+//! seyir-stems --serve: the model stays loaded and tracks come one after
 //! another, each split segment by segment from the frame its host wants
 //! first. Little-endian messages, a tag byte first.
 //!
@@ -18,7 +18,7 @@
 //! segments after its `from`; then the newest goes first.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const mlx = @import("mlx.zig");
 const scnet = @import("scnet.zig");
 const has_mlx = @import("engine.zig").has_mlx;
@@ -137,7 +137,7 @@ pub fn run(gpa: Allocator, io: Io, engine: Engine, overlap: f32) !void {
         };
         const ok = if (!has_mlx or engine == .ort) blk: {
             e.job.runWith(engine.ort, k, sink) catch |err| {
-                std.debug.print("djinn-stems: {t}\n", .{err});
+                std.debug.print("seyir-stems: {t}\n", .{err});
                 break :blk false;
             };
             break :blk true;
@@ -153,7 +153,7 @@ pub fn run(gpa: Allocator, io: Io, engine: Engine, overlap: f32) !void {
                     break :blk true;
                 },
                 else => {
-                    if (err == error.Mlx) std.debug.print("djinn-stems: {s}\n", .{mlx.lastError()});
+                    if (err == error.Mlx) std.debug.print("seyir-stems: {s}\n", .{mlx.lastError()});
                     break :blk false;
                 },
             };
@@ -213,7 +213,7 @@ fn readRequests(gpa: Allocator, io: Io, inbox: *Inbox) void {
     const r = &stdin.interface;
     while (true) {
         const m = readOne(gpa, io, r) catch |err| {
-            if (err != error.EndOfStream and err != error.Canceled) std.debug.print("djinn-stems: bad request: {t}\n", .{err});
+            if (err != error.EndOfStream and err != error.Canceled) std.debug.print("seyir-stems: bad request: {t}\n", .{err});
             break;
         };
         inbox.mutex.lockUncancelable(io);
@@ -270,5 +270,5 @@ fn stereo44k(gpa: Allocator, io: Io, x: []f32, channels: usize, rate: u32) ![]f3
     };
     if (rate == scnet.sample_rate) return st;
     defer gpa.free(st);
-    return djinn.resample.resampleStereo(gpa, io, st, rate, scnet.sample_rate);
+    return seyir.resample.resampleStereo(gpa, io, st, rate, scnet.sample_rate);
 }

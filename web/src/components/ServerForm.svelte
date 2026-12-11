@@ -26,7 +26,7 @@
 <div class="srvform">
   <Icon name="cloud" />
   <div class="srvf">
-    <input class="ti-in" placeholder="djinn.example.com" autocomplete="off" spellcheck="false" bind:value={address} use:focus onkeydown={key} />
+    <input class="ti-in" placeholder="seyir.example.com" autocomplete="off" spellcheck="false" bind:value={address} use:focus onkeydown={key} />
     <div class="srvr">
       <input class="ti-in" type="password" placeholder="Password" autocomplete="new-password" bind:value={password} onkeydown={key} />
       <button class="srvgo" disabled={busy || !address.trim()} onclick={connect}>{busy ? '…' : 'Connect'}</button>

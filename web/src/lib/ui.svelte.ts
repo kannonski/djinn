@@ -21,10 +21,10 @@ export type Layout = (typeof LAYOUTS)[number];
 export const LAYOUT_NAME: Record<Layout, string> = { lanes: 'Lanes', mixdig: 'Mix ⇄ Dig', side: 'Side library' };
 
 export const ui = $state({
-  wave: stored<Mode>('djinn-wave', 'stems', (s) => (s === 'freq' ? 'freq' : 'stems')),
-  phase: stored<PhaseLook>('djinn-phase', 'rows', (s) => (PHASES.includes(s as PhaseLook) ? (s as PhaseLook) : 'rows')),
-  picks: stored<PicksLook>('djinn-picks', 'chips', (s) => (LOOKS.includes(s as PicksLook) ? (s as PicksLook) : 'chips')),
-  match: stored<Aspect[]>('djinn-match', ['sound', 'key'], (s) => {
+  wave: stored<Mode>('seyir-wave', 'stems', (s) => (s === 'freq' ? 'freq' : 'stems')),
+  phase: stored<PhaseLook>('seyir-phase', 'rows', (s) => (PHASES.includes(s as PhaseLook) ? (s as PhaseLook) : 'rows')),
+  picks: stored<PicksLook>('seyir-picks', 'chips', (s) => (LOOKS.includes(s as PicksLook) ? (s as PicksLook) : 'chips')),
+  match: stored<Aspect[]>('seyir-match', ['sound', 'key'], (s) => {
     const a = s.split(',').filter((x): x is Aspect => ASPECTS.includes(x as Aspect));
     return a.length ? a : ['sound', 'key'];
   }),
@@ -32,16 +32,16 @@ export const ui = $state({
   toastOk: false,
   /** The settings open, on this section. */
   settings: false,
-  sec: stored<Sec>('djinn-sec', 'audio', (s) => (SECS.includes(s as Sec) ? (s as Sec) : 'audio')),
+  sec: stored<Sec>('seyir-sec', 'audio', (s) => (SECS.includes(s as Sec) ? (s as Sec) : 'audio')),
   /** The window is wide enough for the Mac layout. */
   wide: false,
-  layout: stored<Layout>('djinn-layout', 'lanes', (s) => (LAYOUTS.includes(s as Layout) ? (s as Layout) : 'lanes')),
+  layout: stored<Layout>('seyir-layout', 'lanes', (s) => (LAYOUTS.includes(s as Layout) ? (s as Layout) : 'lanes')),
   /** Mix ⇄ Dig, digging: the decks folded into strips. */
   dig: false,
   /** The FX rack under the decks. */
-  rack: stored<boolean>('djinn-rack', true, (s) => s !== 'false'),
+  rack: stored<boolean>('seyir-rack', true, (s) => s !== 'false'),
   /** Side: the library column's width (px). */
-  libW: stored<number>('djinn-libw', 540, (s) => (+s >= 320 && +s <= 1400 ? +s : 540)),
+  libW: stored<number>('seyir-libw', 540, (s) => (+s >= 320 && +s <= 1400 ? +s : 540)),
 });
 
 const wideQuery = window.matchMedia('(min-width: 940px)');
@@ -52,31 +52,31 @@ wideQuery.addEventListener('change', (e) => (ui.wide = e.matches));
 const phoneQuery = window.matchMedia('(max-width: 599px), (pointer: coarse) and (max-height: 499px)');
 export const PHONE = $state({
   narrow: phoneQuery.matches,
-  desk: stored<boolean>('djinn-desk', false, (s) => s === 'true'),
+  desk: stored<boolean>('seyir-desk', false, (s) => s === 'true'),
 });
 phoneQuery.addEventListener('change', (e) => (PHONE.narrow = e.matches));
 export const phoneView = () => PHONE.narrow && !PHONE.desk;
 export function setDesk(on: boolean) {
   PHONE.desk = on;
-  store('djinn-desk', String(on));
+  store('seyir-desk', String(on));
   settle();
 }
 
 export function setWave(m: Mode) {
   ui.wave = m;
-  store('djinn-wave', m);
+  store('seyir-wave', m);
   redraw();
 }
 
 export function setPhase(p: PhaseLook) {
   ui.phase = p;
-  store('djinn-phase', p);
+  store('seyir-phase', p);
   redraw();
 }
 
 export function setPicks(p: PicksLook) {
   ui.picks = p;
-  store('djinn-picks', p);
+  store('seyir-picks', p);
 }
 
 /** Aspect `a` in or out of what the picks match on; one stays. */
@@ -84,14 +84,14 @@ export function toggleMatch(a: Aspect) {
   const m = ui.match.includes(a) ? ui.match.filter((x) => x !== a) : ASPECTS.filter((x) => x === a || ui.match.includes(x));
   if (!m.length) return;
   ui.match = m;
-  store('djinn-match', m.join(','));
+  store('seyir-match', m.join(','));
 }
 
 // Canvases change size with the layout, some over a transition.
 const settle = () => (redraw(), setTimeout(redraw, 320));
 export function setLayout(l: Layout) {
   ui.layout = l;
-  store('djinn-layout', l);
+  store('seyir-layout', l);
   settle();
 }
 export const cycleLayout = () => setLayout(LAYOUTS[(LAYOUTS.indexOf(ui.layout) + 1) % LAYOUTS.length]);
@@ -102,18 +102,18 @@ export function setDig(on: boolean) {
 }
 export function setLibW(w: number) {
   ui.libW = Math.round(Math.min(1400, Math.max(320, w)));
-  store('djinn-libw', String(ui.libW));
+  store('seyir-libw', String(ui.libW));
   redraw();
 }
 
 export function setRack(on: boolean) {
   ui.rack = on;
-  store('djinn-rack', String(on));
+  store('seyir-rack', String(on));
 }
 
 export function setSec(s: Sec) {
   ui.sec = s;
-  store('djinn-sec', s);
+  store('seyir-sec', s);
 }
 
 let toastTimer = 0;

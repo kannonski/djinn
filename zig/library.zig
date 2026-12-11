@@ -9,11 +9,11 @@
 const std = @import("std");
 const spec = @import("spec.zig");
 const Spec = spec.Spec;
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.library);
-const djinn_tags = djinn.tags;
+const seyir_tags = seyir.tags;
 const stemcache = @import("stemcache.zig");
 
 pub const none = std.math.maxInt(u32);
@@ -120,7 +120,7 @@ pub const Library = struct {
     /// say: each track's energy 1-10 (0 unknown) and `Mood`. Guarded by
     /// `query_lock`.
     traits: struct { gen: u64 = 0, tracks: usize = 0, level: std.ArrayList(u8) = .empty, mood: std.ArrayList(Mood) = .empty } = .{},
-    /// Where djinn-beats' files are (Tools.beats), for a track's tempo.
+    /// Where seyir-beats' files are (Tools.beats), for a track's tempo.
     beats_dir: ?[]const u8 = null,
 
     /// The view the browse knobs walk: the last a page asked for, all tracks
@@ -168,12 +168,12 @@ pub const Library = struct {
     busy: ?Busy = null,
     /// What this computer may do while a deck plays; unset: everything.
     spec: ?*const Spec = null,
-    /// Whether no deck holds a track yet: then two djinn-sections run.
+    /// Whether no deck holds a track yet: then two seyir-sections run.
     unused: ?Busy = null,
     /// The `Pass`es stopped in Settings, a bit each.
     off: std.atomic.Value(u8) = .init(0),
     /// Tracks whose stems the DJ wants kept (a gig's, a crate's); the hashes
-    /// of the audio of those kept; and the hashes djinn-sections answered for
+    /// of the audio of those kept; and the hashes seyir-sections answered for
     /// tracks whose beats were not found ahead. Under `stems_lock`, taken
     /// after `lock` if both are.
     stems_want: std.ArrayList(u32) = .empty,
@@ -224,10 +224,10 @@ pub const Library = struct {
     };
     pub const beat_steady: u8 = 0x80;
     pub const beat_none: u8 = 0xff;
-    pub const kbps_lossless = djinn_tags.kbps_lossless;
-    pub const kbps_unknown = djinn_tags.kbps_unknown;
+    pub const kbps_lossless = seyir_tags.kbps_lossless;
+    pub const kbps_unknown = seyir_tags.kbps_unknown;
 
-    /// djinn-moods' columns, in order.
+    /// seyir-moods' columns, in order.
     pub const Feel = enum { voice, bright, dance, happy, sad, aggressive, relaxed, party };
     const mood_feels = [_]Feel{ .happy, .sad, .aggressive, .relaxed, .party };
     /// A track's mood (1 + its index in `mood_feels`), tone (dark, bright) and
@@ -236,15 +236,15 @@ pub const Library = struct {
     const feels_n = std.enums.values(Feel).len;
     const no_feel: u8 = 255;
 
-    /// What runs the models: djinn-styles and djinn-moods.
+    /// What runs the models: seyir-styles and seyir-moods.
     pub const Tools = struct {
         styles: ?[]const []const u8 = null,
         moods: ?[]const []const u8 = null,
-        /// djinn-beats and djinn-sections, and where their files go, named by
+        /// seyir-beats and seyir-sections, and where their files go, named by
         /// the hash of the audio as the decks find them.
         beats: ?Prep = null,
         sections: ?Prep = null,
-        /// Where djinn-sections also keeps each track's stems; none: not kept.
+        /// Where seyir-sections also keeps each track's stems; none: not kept.
         stems: ?[]const u8 = null,
         /// Where the stems of gigs' and crates' tracks are kept for good
         /// (`wantStems`), and the decks' cache, which may have some already.
@@ -274,7 +274,7 @@ pub const Library = struct {
 
     const tag_sep = 0x1f;
 
-    pub const Energy = djinn.analysis.Energy;
+    pub const Energy = seyir.analysis.Energy;
 
     pub const Flag = struct {
         pub const analysed: u16 = 1;
@@ -291,9 +291,9 @@ pub const Library = struct {
         pub const mooded: u16 = 512;
         const claimed_moods: u16 = 1024;
         pub const hashed: u16 = 2048;
-        /// djinn-beats' beats kept, the bpm theirs.
+        /// seyir-beats' beats kept, the bpm theirs.
         pub const beaten: u16 = 4096;
-        /// djinn-sections' sections kept.
+        /// seyir-sections' sections kept.
         pub const sectioned: u16 = 8192;
         /// Its stems kept too (--keep-stems).
         pub const stemmed: u16 = 16384;
@@ -372,7 +372,7 @@ pub const Library = struct {
 
     const exts = [_][]const u8{ ".mp3", ".flac", ".wav", ".aif", ".aiff", ".m4a", ".aac", ".ogg", ".opus", ".alac" };
 
-    /// The library of `root`, with what `cache` (a folder, its .djinn) knows
+    /// The library of `root`, with what `cache` (a folder, its .seyir) knows
     /// of it; the tracks are those found last time until `start` walks the
     /// folder.
     pub fn open(gpa: Allocator, io: Io, root: []const u8, cache: []const u8) !*Library {
@@ -392,7 +392,7 @@ pub const Library = struct {
         const epath = try std.fs.path.join(gpa, &.{ cache, "library.f16" });
         defer gpa.free(epath);
         const new_journal = if (cwd.access(io, jpath, .{})) false else |_| true;
-        // One djinn keeps a library at a time; another only reads it.
+        // One seyir keeps a library at a time; another only reads it.
         l.journal = cwd.createFile(io, jpath, .{ .read = true, .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |err| blk: {
             log.warn("{s}: {t}: nothing learnt is kept", .{ jpath, err });
             break :blk null;
@@ -472,7 +472,7 @@ pub const Library = struct {
     }
 
     /// Into `to`, the folder a library keeps itself in, what `from` (where
-    /// djinn kept every library's) knows of the tracks under `root`, by
+    /// seyir kept every library's) knows of the tracks under `root`, by
     /// path under it, with their embeddings and lists; `from` is left as
     /// it was. False when `to` knows something already, or `from` nothing.
     pub fn adopt(gpa: Allocator, io: Io, root: []const u8, from: []const u8, to: []const u8) !bool {
@@ -575,10 +575,10 @@ pub const Library = struct {
         const gpa = l.gpa;
         if (l.journal) |f| f.close(l.io);
         if (l.emb_file) |f| f.close(l.io);
-        djinn.platform.unmap(gpa, l.emb_map);
+        seyir.platform.unmap(gpa, l.emb_map);
         if (l.stats) |s| gpa.destroy(s);
         if (l.lab_file) |f| f.close(l.io);
-        djinn.platform.unmap(gpa, l.lab_map);
+        seyir.platform.unmap(gpa, l.lab_map);
         if (l.lab_stats) |s| gpa.destroy(s);
         l.relabel.deinit(gpa);
         if (l.basis) |b| gpa.destroy(b);
@@ -618,7 +618,7 @@ pub const Library = struct {
 
     // ── tracks ──────────────────────────────────────────
 
-    /// Whether this djinn keeps what it learns (another may hold the library).
+    /// Whether this seyir keeps what it learns (another may hold the library).
     pub fn keeps(l: *const Library) bool {
         return l.journal != null;
     }
@@ -676,7 +676,7 @@ pub const Library = struct {
             if (f & Flag.analysed == 0 or f & Flag.hashed == 0) return null;
             break :blk .{ .bpm = l.tracks.items(.bpm)[id], .key = l.tracks.items(.key)[id], .hash = l.tracks.items(.hash)[id] };
         };
-        const h = djinn_tags.audioHash(l.io, p) catch return null;
+        const h = seyir_tags.audioHash(l.io, p) catch return null;
         if (h != found.hash) return null;
         return .{ .bpm = found.bpm, .camelot = if (found.key == no_key) null else camelotName(found.key) };
     }
@@ -862,7 +862,7 @@ pub const Library = struct {
                 if (new == 0) continue;
             }
             if (kept.contains(old)) for (dirs) |d| {
-                files += djinn.marks.adopt(io, d orelse continue, old, new);
+                files += seyir.marks.adopt(io, d orelse continue, old, new);
             };
             l.setAudio(id, new);
             l.appendFmt("U\t{d}\t{x:0>16}\n", .{ id, new });
@@ -924,8 +924,8 @@ pub const Library = struct {
     fn readTags(l: *Library, id: u32) void {
         // Before the tags: an edit while they are read is found by the next walk.
         const when = modified(l.io, Io.Dir.cwd(), l.path(id));
-        var t: djinn_tags.Tags = undefined;
-        djinn_tags.read(l.io, l.path(id), &t) catch {};
+        var t: seyir_tags.Tags = undefined;
+        seyir_tags.read(l.io, l.path(id), &t) catch {};
         var buf: [1100]u8 = undefined;
         const packed_tags = std.fmt.bufPrint(&buf, "{s}\x1f{s}\x1f{s}\x1f{s}", .{ t.title, t.artist, t.album, t.label }) catch return;
         l.setTags(id, t.year, packed_tags);
@@ -978,7 +978,7 @@ pub const Library = struct {
     }
 
     fn hashOne(l: *Library, id: u32) void {
-        const h = djinn_tags.audioHash(l.io, l.path(id)) catch |err| return log.warn("{s}: no hash: {t}", .{ l.path(id), err });
+        const h = seyir_tags.audioHash(l.io, l.path(id)) catch |err| return log.warn("{s}: no hash: {t}", .{ l.path(id), err });
         l.setHash(id, h);
         l.appendFmt("H\t{d}\t{x:0>16}\n", .{ id, h });
     }
@@ -997,7 +997,7 @@ pub const Library = struct {
     }
 
     fn readKbps(l: *Library, id: u32) Io.Cancelable!void {
-        const v = djinn_tags.kbps(l.io, l.path(id)) catch |err| switch (err) {
+        const v = seyir_tags.kbps(l.io, l.path(id)) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             // Gone: read when it is back.
             error.FileNotFound => return,
@@ -1020,7 +1020,7 @@ pub const Library = struct {
         if (n > 0) log.info("bitrates of {d} tracks read in {d:.0} s", .{ n, @as(f64, @floatFromInt(t0.untilNow(l.io, .awake).toNanoseconds())) / 1e9 });
     }
 
-    /// djinn-moods' probabilities, "0.123\t…" (empty: could not be had).
+    /// seyir-moods' probabilities, "0.123\t…" (empty: could not be had).
     fn parseFeels(text: []const u8) [feels_n]u8 {
         var v: [feels_n]u8 = @splat(no_feel);
         var it = std.mem.splitScalar(u8, text, '\t');
@@ -1120,11 +1120,11 @@ pub const Library = struct {
     //                          read: a walk that finds it later, or none,
     //                          reads them again
     //   M id voice bright dance happy sad aggressive relaxed party
-    //                          djinn-moods' probabilities (none: could not be)
-    //   B id bpm hex           djinn-beats' beats kept, their bpm (0: the
+    //                          seyir-moods' probabilities (none: could not be)
+    //   B id bpm hex           seyir-beats' beats kept, their bpm (0: the
     //                          analysis' stands) and the hash of the audio
     //                          they are kept under (-: none)
-    //   C id [+|-]             djinn-sections' sections kept (+: and its
+    //   C id [+|-]             seyir-sections' sections kept (+: and its
     //                          stems; -: could not be)
     //   R id start end bars    the tempo its beats start and end at (-1: too
     //                          few), its beats a bar + 128 on a constant
@@ -1272,7 +1272,7 @@ pub const Library = struct {
         return id;
     }
 
-    /// What djinn kept before the journal: library.tsv and styles.tsv.
+    /// What seyir kept before the journal: library.tsv and styles.tsv.
     fn import(l: *Library, cache: []const u8) void {
         const gpa = l.gpa;
         const cwd = Io.Dir.cwd();
@@ -1310,7 +1310,7 @@ pub const Library = struct {
         if (n > 0) log.info("imported {d} analysed tracks from {s}", .{ n, lp });
     }
 
-    /// djinn-styles' answer for track `id`: styles, and its embedding in
+    /// seyir-styles' answer for track `id`: styles, and its embedding in
     /// base64 float16 (or empty).
     fn classified(l: *Library, id: u32, styles: []const u8, b64: []const u8) void {
         var e: [record]u8 align(8) = undefined;
@@ -1678,7 +1678,7 @@ pub const Library = struct {
         var added: usize = 0;
         var dir = try Io.Dir.cwd().openDir(io, l.root, .{ .iterate = true });
         defer dir.close(io);
-        // Hidden folders (the library's own .djinn) are not walked.
+        // Hidden folders (the library's own .seyir) are not walked.
         var walker = try dir.walkSelectively(gpa);
         defer walker.deinit();
         var buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1697,7 +1697,7 @@ pub const Library = struct {
             } orelse break;
             if (e.basename.len == 0 or e.basename[0] == '.') continue;
             // The set recorded: not a track to play.
-            if (e.kind == .directory and std.mem.eql(u8, e.basename, djinn.record.folder)) continue;
+            if (e.kind == .directory and std.mem.eql(u8, e.basename, seyir.record.folder)) continue;
             switch (e.kind) {
                 .directory => {
                     walker.enter(io, e) catch |err| {
@@ -1779,7 +1779,7 @@ pub const Library = struct {
         defer rest.deinit(gpa);
         var it = std.mem.splitScalar(u8, fresh.items[0 .. fresh.items.len - 1], 0);
         while (it.next()) |p| {
-            const h: ?u64 = if (gone.count() == 0) null else djinn_tags.audioHash(l.io, p) catch null;
+            const h: ?u64 = if (gone.count() == 0) null else seyir_tags.audioHash(l.io, p) catch null;
             if (h) |x| if (gone.fetchRemove(x)) |kv| {
                 try back.append(gpa, .{ .id = kv.value, .p = p });
                 continue;
@@ -1923,7 +1923,7 @@ pub const Library = struct {
         if (l.flagsOf(id) & Flag.hashed == 0) l.hashOne(id);
         if (l.kbpsOf(id) == 0) try l.readKbps(id);
         if (l.flagsOf(id) & (Flag.analysed | Flag.energized) == Flag.analysed | Flag.energized) return;
-        var d = try djinn.decode.file(gpa, l.io, l.path(id));
+        var d = try seyir.decode.file(gpa, l.io, l.path(id));
         defer d.deinit(gpa);
         // Mixed down in place, the rest handed back before the analysis
         // takes its own memory: a third less at its peak.
@@ -1931,12 +1931,12 @@ pub const Library = struct {
         if (gpa.resize(d.samples, mono.len)) d.samples.len = mono.len;
         // Analysed before energy was measured: only that.
         if (l.flagsOf(id) & Flag.analysed != 0) {
-            const e = try djinn.analysis.energyOf(gpa, l.io, mono, d.sample_rate);
+            const e = try seyir.analysis.energyOf(gpa, l.io, mono, d.sample_rate);
             l.setEnergy(id, e);
             l.journalEnergy(id, e);
             return;
         }
-        var a = try djinn.analysis.analyzeMono(gpa, l.io, mono, d.sample_rate, .{ .waveform_buckets = 1 });
+        var a = try seyir.analysis.analyzeMono(gpa, l.io, mono, d.sample_rate, .{ .waveform_buckets = 1 });
         defer a.deinit(gpa);
         const key = camelotCode(a.key.camelot);
         l.setAnalysis(id, a.bpm, key);
@@ -1959,9 +1959,9 @@ pub const Library = struct {
         return x[0..n];
     }
 
-    /// djinn-styles on up to `per_run` tracks at a time, so that the model is
+    /// seyir-styles on up to `per_run` tracks at a time, so that the model is
     /// loaded once for many, with their moods from the same decoded audio
-    /// while djinn-moods is there; then djinn-moods on the tracks left without.
+    /// while seyir-moods is there; then seyir-moods on the tracks left without.
     fn modelWorker(l: *Library, tools: Tools) Io.Cancelable!void {
         l.sumEmbeddings() catch |err| log.warn("embeddings: {t}", .{err});
         l.sumLabels() catch |err| log.warn("labels: {t}", .{err});
@@ -2031,7 +2031,7 @@ pub const Library = struct {
     fn cutter(l: *Library, pid: std.process.Child.Id, cut: *std.atomic.Value(bool), w: spec.Work) Io.Cancelable!void {
         while (l.mayRun(w)) try l.io.sleep(.fromMilliseconds(250), .awake);
         cut.store(true, .release);
-        djinn.platform.kill(pid, false);
+        seyir.platform.kill(pid, false);
     }
 
     fn stopWith(l: *Library, child: *const std.process.Child) ?Io.Future(Io.Cancelable!void) {
@@ -2041,7 +2041,7 @@ pub const Library = struct {
 
     fn stopper(l: *Library, pid: std.process.Child.Id) Io.Cancelable!void {
         while (!l.stopped(.styles) and l.mayRun(.heavy)) try l.io.sleep(.fromMilliseconds(500), .awake);
-        djinn.platform.kill(pid, false);
+        seyir.platform.kill(pid, false);
     }
 
     /// A run stopped in Settings: the tracks it did not answer are claimed
@@ -2059,7 +2059,7 @@ pub const Library = struct {
         return error.Stopped;
     }
 
-    /// Patches djinn-moods takes of a track, spread over it.
+    /// Patches seyir-moods takes of a track, spread over it.
     const mood_patches = "64";
 
     fn moodRun(l: *Library, argv: []const []const u8, batch: []const u32) !void {
@@ -2091,7 +2091,7 @@ pub const Library = struct {
         }
         const term = try child.wait(io);
         if (l.stopped(.styles) or !l.mayRun(.heavy)) return l.unclaimed(batch, &answered);
-        if (!term.success()) return error.DjinnMoodsFailed;
+        if (!term.success()) return error.SeyirMoodsFailed;
         for (batch, 0..) |id, j| if (!answered.isSet(j)) {
             l.setFeels(id, @splat(no_feel));
             l.appendFmt("M\t{d}\n", .{id});
@@ -2100,14 +2100,14 @@ pub const Library = struct {
 
     // ── the analysis ahead ──────────────────────────────
 
-    /// Beats (djinn-beats), then sections (djinn-sections, from stems split
+    /// Beats (seyir-beats), then sections (seyir-sections, from stems split
     /// for them), of each analysed track not done yet, a track at a time and
     /// only while no deck plays: what a deck would otherwise find as the track
     /// loads, kept where it looks.
     /// Either stopped in Settings, the other goes on, and it resumes after.
     fn prepareWorker(l: *Library, tools: Tools) Io.Cancelable!void {
         if (tools.beats) |p| try l.fillEnds(p);
-        // Two djinn-sections side by side, each finding sections while the
+        // Two seyir-sections side by side, each finding sections while the
         // other splits, are a tenth faster than one; more are not. 2.5 GB
         // each, and a deck's stems would take half as long again beside both.
         const roomy = (std.process.totalSystemMemory() catch 0) >= 16 << 30;
@@ -2285,7 +2285,7 @@ pub const Library = struct {
     }
 
     /// Splits the stems of the tracks wanted, one at a time while no deck
-    /// plays, with djinn-sections, which finds their sections too; keeps
+    /// plays, with seyir-sections, which finds their sections too; keeps
     /// them in `kept` for good, named as the decks look for them. Those the
     /// decks split already are copied from `cached`. Settings does not stop
     /// it: the DJ asked for them.
@@ -2302,7 +2302,7 @@ pub const Library = struct {
         defer sections.close(io);
         const argv = std.mem.concat(gpa, []const u8, &.{ p.tool, &.{ "--split", "--out-dir", p.dir, "--keep-stems", kept, "-" } }) catch return;
         defer gpa.free(argv);
-        // Not asked again until djinn starts again.
+        // Not asked again until seyir starts again.
         var failed: std.AutoHashMapUnmanaged(u32, void) = .empty;
         defer failed.deinit(gpa);
         var tool: Asker = undefined;
@@ -2416,15 +2416,15 @@ pub const Library = struct {
 
     const Beaten = struct { bpm: f32 = 0, ends: [2]f32 = .{ 0, 0 }, beat: u8 = beat_none };
 
-    /// The bpm a deck takes from djinn-beats' beats in `dir`/`hex`.beats (0:
+    /// The bpm a deck takes from seyir-beats' beats in `dir`/`hex`.beats (0:
     /// none), the tempo they start and end at, and the bars and grid.
     fn beatsOf(l: *Library, dir: Io.Dir, hex: []const u8) Beaten {
         var buf: [64]u8 = undefined;
         const file = std.fmt.bufPrint(&buf, "{s}.beats", .{hex}) catch return .{};
-        const n = (djinn.netbeats.read(l.gpa, l.io, dir, file) catch return .{}) orelse return .{};
+        const n = (seyir.netbeats.read(l.gpa, l.io, dir, file) catch return .{}) orelse return .{};
         defer n.deinit(l.gpa);
         if (n.beats.len == 0) return .{};
-        var a = djinn.track.unanalysed(44100, @floatCast(n.beats[n.beats.len - 1] + 1));
+        var a = seyir.track.unanalysed(44100, @floatCast(n.beats[n.beats.len - 1] + 1));
         defer a.deinit(l.gpa);
         a.useBeats(l.gpa, n) catch return .{};
         const beat: u8 = if (n.beats.len < 16) beat_none else a.meter | if (a.steady) beat_steady else 0;
@@ -2491,7 +2491,7 @@ pub const Library = struct {
             const j = std.mem.indexOfScalar(u32, batch, id);
             if (j) |k| answered.set(k);
             l.classified(id, line[tab + 1 .. e], line[e + 1 .. end]);
-            // "-": djinn-styles has no moods to give; djinn-moods will say why.
+            // "-": seyir-styles has no moods to give; seyir-moods will say why.
             if (j) |k| if (felt) |f| if (f[k] and !std.mem.eql(u8, feels, "-")) {
                 var out: [128]u8 = undefined;
                 const tabbed = out[0..@min(feels.len, out.len)];
@@ -2504,7 +2504,7 @@ pub const Library = struct {
         }
         const term = try child.wait(io);
         if (l.stopped(.styles) or !l.mayRun(.heavy)) return l.unclaimed(batch, &answered);
-        if (!term.success()) return error.DjinnStylesFailed;
+        if (!term.success()) return error.SeyirStylesFailed;
         // What it could not read is not asked again.
         for (batch, 0..) |id, j| if (!answered.isSet(j)) {
             l.setStyles(id, "", false);
@@ -3129,11 +3129,11 @@ pub const Library = struct {
             defer if (dir) |*d| d.close(io);
             var buf: [32]u8 = undefined;
             const file = std.fmt.bufPrint(&buf, "{x:0>16}.beats", .{audio_id}) catch unreachable;
-            if (dir) |d| if (djinn.netbeats.read(gpa, io, d, file) catch null) |nb| {
+            if (dir) |d| if (seyir.netbeats.read(gpa, io, d, file) catch null) |nb| {
                 defer nb.deinit(gpa);
                 // The beats as a deck has them: a steady track's on its grid.
                 if (nb.beats.len > 0) {
-                    var a = djinn.track.unanalysed(44100, @floatCast(nb.beats[nb.beats.len - 1] + 1));
+                    var a = seyir.track.unanalysed(44100, @floatCast(nb.beats[nb.beats.len - 1] + 1));
                     defer a.deinit(gpa);
                     a.useBeats(gpa, nb) catch {};
                     drift = try tempoCurve(gpa, a.beats, if (a.bpm > 0) a.bpm else beat_bpm, &curve);
@@ -3239,7 +3239,7 @@ pub const Library = struct {
 
     /// What the picks can be like the track on: `sound` (its embedding),
     /// `bpm` (the closer the better), `key` (only those that mix, the same
-    /// one first), `beats` (bars and grid), `style`, `mood` (djinn-moods'
+    /// one first), `beats` (bars and grid), `style`, `mood` (seyir-moods'
     /// eight) and `energy`.
     pub const Aspect = enum { sound, bpm, key, beats, style, mood, energy };
     pub const Aspects = std.EnumSet(Aspect);
@@ -4256,8 +4256,8 @@ pub const Library = struct {
 
     /// Each track's energy in standard deviations from the library's mean
     /// (nan: unknown): its tempo's z-score (folded into 80-160) plus its
-    /// aggressiveness' (djinn-moods; none yet counts as the mean). Of the
-    /// measures djinn has, the two DJs keep steadiest from one track to the
+    /// aggressiveness' (seyir-moods; none yet counts as the mean). Of the
+    /// measures seyir has, the two DJs keep steadiest from one track to the
     /// next and raise most over a set (README, Journey). The caller holds
     /// `lock` shared.
     fn energyIndex(l: *Library, t: TrackSlice, index: []f32) void {
@@ -4303,7 +4303,7 @@ pub const Library = struct {
     }
 
     /// Track `id`'s mood: the most of `mood_feels` a spread or more above the
-    /// library's; its tone, a spread off; its voice, from djinn-moods'.
+    /// library's; its tone, a spread off; its voice, from seyir-moods'.
     fn moodOf(fz: *const FeelNorm, t: TrackSlice, id: u32) Mood {
         var m: Mood = .{};
         var top: f32 = 1;
@@ -4407,17 +4407,17 @@ pub const Library = struct {
         if (size <= l.emb_map.len) return;
         l.unmapEmbeddings();
         if (size == 0) return;
-        l.emb_map = try djinn.platform.map(l.gpa, l.io, f, size);
+        l.emb_map = try seyir.platform.map(l.gpa, l.io, f, size);
     }
 
     fn unmapEmbeddings(l: *Library) void {
-        djinn.platform.unmap(l.gpa, l.emb_map);
+        seyir.platform.unmap(l.gpa, l.emb_map);
         l.emb_map = &.{};
     }
 
     /// The sums `alike` standardizes with, over the embeddings known, and
     /// their sounds; then each new one adds to them. Read, not mapped: the
-    /// pages stay out of djinn's memory.
+    /// pages stay out of seyir's memory.
     fn sumEmbeddings(l: *Library) !void {
         const io = l.io;
         const gpa = l.gpa;
@@ -4476,11 +4476,11 @@ pub const Library = struct {
         if (size <= l.lab_map.len) return;
         l.unmapLabels();
         if (size == 0) return;
-        l.lab_map = try djinn.platform.map(l.gpa, l.io, f, size);
+        l.lab_map = try seyir.platform.map(l.gpa, l.io, f, size);
     }
 
     fn unmapLabels(l: *Library) void {
-        djinn.platform.unmap(l.gpa, l.lab_map);
+        seyir.platform.unmap(l.gpa, l.lab_map);
         l.lab_map = &.{};
     }
 
@@ -4845,7 +4845,7 @@ fn expectView(l: *Library, want: []const []const u8) !void {
 }
 
 test "the walk finds tracks, the journal keeps them, a new walk sees what went" {
-    var t = try TestLib.init(&.{ "music/b/Zed.mp3", "music/a/Été.flac", "music/a/cover.jpg", "music/.hidden.mp3", "music/.djinn/sections/x.in.wav" });
+    var t = try TestLib.init(&.{ "music/b/Zed.mp3", "music/a/Été.flac", "music/a/cover.jpg", "music/.hidden.mp3", "music/.seyir/sections/x.in.wav" });
     defer t.deinit();
     {
         const l = try t.open();
@@ -5087,7 +5087,7 @@ test "what is learnt survives a restart" {
         defer tmp.cleanup();
         var beats: [64]f64 = undefined;
         for (&beats, 0..) |*x, k| x.* = 0.5 + @as(f64, @floatFromInt(k)) * 0.5;
-        try djinn.netbeats.write(testing.io, tmp.dir, "00ab.beats", &beats, &.{ 0.5, 2.5, 4.5 });
+        try seyir.netbeats.write(testing.io, tmp.dir, "00ab.beats", &beats, &.{ 0.5, 2.5, 4.5 });
         l.prepared(.beats, tmp.dir, 1, "00ab", false);
         l.prepared(.beats, tmp.dir, 0, null, false);
         l.prepared(.sections, tmp.dir, 1, "00ab", true);
@@ -5095,7 +5095,7 @@ test "what is learnt survives a restart" {
     }
     const l = try t.open();
     defer l.deinit();
-    // Found ahead: the bpm djinn-beats' beats give, not the analysis'.
+    // Found ahead: the bpm seyir-beats' beats give, not the analysis'.
     try testing.expectEqual(@as(f32, 120), l.tracks.items(.bpm)[1]);
     try testing.expectEqual(@as(u64, 0xab), l.audio(1));
     try testing.expectEqual(@as(u64, 0), l.audio(0));
@@ -5247,7 +5247,7 @@ test "a library goes where its folder goes; a file moved and retagged keeps its 
     const paths = struct {
         fn of(b: []const u8, folder: []const u8) ![2][]u8 {
             const root = try std.fs.path.join(gpa, &.{ b, folder });
-            return .{ root, try std.fs.path.join(gpa, &.{ root, ".djinn" }) };
+            return .{ root, try std.fs.path.join(gpa, &.{ root, ".seyir" }) };
         }
     }.of;
 
@@ -5295,7 +5295,7 @@ test "a library goes where its folder goes; a file moved and retagged keeps its 
         try lib.query("edit", .i, false);
         try testing.expectEqual(@as(usize, 1), lib.view.items.len);
     }
-    const journal = try tmp.dir.readFileAlloc(io, "copy/.djinn/library.journal", gpa, .unlimited);
+    const journal = try tmp.dir.readFileAlloc(io, "copy/.seyir/library.journal", gpa, .unlimited);
     defer gpa.free(journal);
     try testing.expectEqual(@as(usize, 3), std.mem.count(u8, journal, "T\t"));
     var moved: [64]u8 = undefined;
@@ -5323,14 +5323,14 @@ test "a library adopts what the old cache knew of its tracks, embeddings and lis
     defer gpa.free(lists);
     try t.tmp.dir.writeFile(io, .{ .sub_path = "cache/lists.tsv", .data = lists });
 
-    const kept = try std.fs.path.join(gpa, &.{ t.root, ".djinn" });
+    const kept = try std.fs.path.join(gpa, &.{ t.root, ".seyir" });
     defer gpa.free(kept);
     try testing.expect(try Library.adopt(gpa, io, t.root, t.cache, kept));
     try testing.expect(!try Library.adopt(gpa, io, t.root, t.cache, kept));
-    const journal = try t.tmp.dir.readFileAlloc(io, "music/.djinn/library.journal", gpa, .unlimited);
+    const journal = try t.tmp.dir.readFileAlloc(io, "music/.seyir/library.journal", gpa, .unlimited);
     defer gpa.free(journal);
     try testing.expectEqualStrings("T\tb.mp3\nT\ta.mp3\nA\t0\t128.00\t8A\nS\t0\t1\tElectronic---Techno:0.900\nS\t1\t0\tElectronic---House:0.800\nM\t1\n", journal);
-    const embs = try t.tmp.dir.readFileAlloc(io, "music/.djinn/library.f16", gpa, .unlimited);
+    const embs = try t.tmp.dir.readFileAlloc(io, "music/.seyir/library.f16", gpa, .unlimited);
     defer gpa.free(embs);
     try testing.expectEqualSlices(u8, emb[record .. 2 * record], embs);
 

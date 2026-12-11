@@ -6,7 +6,7 @@
 //! keeps in the files' tags (`marksOf`).
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -92,7 +92,7 @@ pub fn safeName(a: Allocator, name: []const u8) ![]const u8 {
         while (end > 0 and s[end] & 0xC0 == 0x80) end -= 1;
         s = std.mem.trim(u8, s[0..end], " ");
     }
-    return if (s.len == 0 or !std.unicode.utf8ValidateSlice(s)) "djinn" else s;
+    return if (s.len == 0 or !std.unicode.utf8ValidateSlice(s)) "seyir" else s;
 }
 
 /// A name Serato can keep as a file: no slash, and no "%%", which nests
@@ -254,7 +254,7 @@ pub const Marks = struct {
     first_beat: ?f64 = null,
 };
 
-pub fn marksOf(gpa: Allocator, t: djinn.tags.Serato) Marks {
+pub fn marksOf(gpa: Allocator, t: seyir.tags.Serato) Marks {
     var m: Marks = .{};
     if (t.markers) |b| markers2(gpa, b, &m) catch {};
     m.first_beat = if (t.grid) |b| beatGrid(b) else null;
@@ -270,7 +270,7 @@ pub fn marksOf(gpa: Allocator, t: djinn.tags.Serato) Marks {
 fn markers2(gpa: Allocator, b: []const u8, m: *Marks) !void {
     if (b.len < 2 or b[0] != 1 or b[1] != 1) return;
     const text = b[2 .. std.mem.indexOfScalarPos(u8, b, 2, 0) orelse b.len];
-    const raw = try djinn.tags.base64Loose(gpa, text);
+    const raw = try seyir.tags.base64Loose(gpa, text);
     defer gpa.free(raw);
     if (raw.len < 2 or raw[0] != 1 or raw[1] != 1) return;
     var i: usize = 2;

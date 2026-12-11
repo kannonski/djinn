@@ -1,10 +1,10 @@
-"""Beat This! (final0) as an ONNX graph for djinn-beats on ONNX Runtime:
+"""Beat This! (final0) as an ONNX graph for seyir-beats on ONNX Runtime:
   mel    (1, T, 128)  log-mel frames, as beatthis_ort.zig makes them
   -> logits (2, 1, T)  beat, then downbeat
-T is dynamic; djinn sends chunks of 1500 frames.
+T is dynamic; seyir sends chunks of 1500 frames.
 
 usage: beatthis.py CHECKPOINT.ckpt [OUT.onnx]
-       (default OUT: ~/.cache/djinn/beat_this-final0.onnx); needs torch, onnx,
+       (default OUT: ~/.cache/seyir/beat_this-final0.onnx); needs torch, onnx,
        onnxruntime and the beat_this package (github.com/CPJKU/beat_this).
 """
 import inspect, os, sys
@@ -27,7 +27,7 @@ class Logits(nn.Module):
 
 def main():
     ck_path = sys.argv[1]
-    out = sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser('~/.cache/djinn/beat_this-final0.onnx')
+    out = sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser('~/.cache/seyir/beat_this-final0.onnx')
     ck = torch.load(ck_path, map_location='cpu', weights_only=True)
     hp = {k: v for k, v in ck['hyper_parameters'].items() if k in set(inspect.signature(BeatThis).parameters)}
     m = BeatThis(**hp)

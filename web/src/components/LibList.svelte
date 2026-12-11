@@ -114,7 +114,7 @@
 
   // Column widths the DJ dragged, on the Mac layout; none: as the rows make them.
   const COLS = 7;
-  let widths = $state<number[] | null>(stored('djinn.cols', null, (s) => {
+  let widths = $state<number[] | null>(stored('seyir.cols', null, (s) => {
     const w = JSON.parse(s);
     return Array.isArray(w) && w.length === COLS && w.every((x) => typeof x === 'number' && x > 0) ? w : null;
   }));
@@ -134,7 +134,7 @@
     const move = (m: PointerEvent) => (widths = w.map((v, j) => (j === k ? Math.max(28, Math.round(w0 + m.clientX - x0)) : v)));
     const up = () => {
       grip.removeEventListener('pointermove', move);
-      store('djinn.cols', JSON.stringify(widths));
+      store('seyir.cols', JSON.stringify(widths));
     };
     grip.addEventListener('pointermove', move);
     grip.addEventListener('pointerup', up, { once: true });
@@ -143,7 +143,7 @@
   function unsize(e: MouseEvent) {
     e.stopPropagation();
     widths = null;
-    store('djinn.cols', 'null');
+    store('seyir.cols', 'null');
   }
 
   function sortBy(s: string) {

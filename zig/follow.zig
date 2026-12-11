@@ -1,15 +1,16 @@
 //! A library's servers (docs/domain.md, Library): each one's journal,
-//! followed from where this home last read it (`djinn --serve`, GET
+//! followed from where this home last read it (`seyir --serve`, GET
 //! /v1/sync), becomes this home's (Library.follow): its tracks are stream
 //! tracks, its analysis this home's, the files its lines speak of kept with
 //! the home's own. Nothing goes back: a server is only read.
 //!
-//! In the home's .djinn: sources.tsv (name, address, password, shown: one
+//! In the home's .seyir: sources.tsv (name, address, password, shown: one
 //! server a line) and sources/<name>.journal, the server's journal as read
 //! so far, whose length says where to read on from; downloads/, the audio
 //! of the servers' tracks of the gigs and crates to download.
 
 const std = @import("std");
+const moved = @import("moved.zig");
 const Library = @import("library.zig").Library;
 const pack = @import("pack.zig");
 const Cache = @import("audiocache.zig").Cache;
@@ -180,9 +181,9 @@ pub const Follower = struct {
         var end: u64 = 0;
         var hs = res.head.iterateHeaders();
         while (hs.next()) |h| {
-            if (std.ascii.eqlIgnoreCase(h.name, "x-djinn-journal")) journal_id = std.fmt.parseInt(u64, h.value, 16) catch 0;
-            if (std.ascii.eqlIgnoreCase(h.name, "x-djinn-end")) end = std.fmt.parseInt(u64, h.value, 10) catch 0;
-            if (std.ascii.eqlIgnoreCase(h.name, "x-djinn-download")) f.download.store(std.mem.eql(u8, h.value, "1"), .release);
+            if (ours(h.name, "journal")) journal_id = std.fmt.parseInt(u64, h.value, 16) catch 0;
+            if (ours(h.name, "end")) end = std.fmt.parseInt(u64, h.value, 10) catch 0;
+            if (ours(h.name, "download")) f.download.store(std.mem.eql(u8, h.value, "1"), .release);
         }
         var body: std.Io.Writer.Allocating = .init(gpa);
         defer body.deinit();
@@ -268,7 +269,7 @@ pub const Follower = struct {
         }
         var keep = false;
         var hs = res.head.iterateHeaders();
-        while (hs.next()) |h| if (std.ascii.eqlIgnoreCase(h.name, "x-djinn-download")) {
+        while (hs.next()) |h| if (ours(h.name, "download")) {
             keep = std.mem.eql(u8, h.value, "1");
         };
         const total = res.head.content_length orelse return error.NoLength;
@@ -340,7 +341,7 @@ pub const Sources = struct {
     pub fn open(gpa: std.mem.Allocator, io: Io, lib: *Library, kept: []const u8) !*Sources {
         const s = try gpa.create(Sources);
         s.* = .{ .gpa = gpa, .io = io, .lib = lib, .kept = kept, .arena = .init(gpa) };
-        // Another djinn keeps this library: it follows them.
+        // Another seyir keeps this library: it follows them.
         if (!lib.keeps()) return s;
         var dir = Io.Dir.cwd().openDir(io, kept, .{}) catch return s.started();
         defer dir.close(io);
@@ -644,6 +645,14 @@ fn folderName(root: []const u8) []const u8 {
     return std.fs.path.basename(root);
 }
 
+/// Header x-seyir-`what`, or x-djinn-`what` from a server not updated since the rename.
+fn ours(name: []const u8, what: []const u8) bool {
+    for ([_][]const u8{ "x-seyir-", "x-" ++ moved.old_name ++ "-" }) |p| {
+        if (name.len == p.len + what.len and std.ascii.startsWithIgnoreCase(name, p) and std.ascii.eqlIgnoreCase(name[p.len..], what)) return true;
+    }
+    return false;
+}
+
 pub const About = struct { name: []u8, download: bool };
 
 /// GET /v1 of the server at `url`: its name and whether it lets tracks be
@@ -663,11 +672,11 @@ pub fn ask(gpa: std.mem.Allocator, io: Io, url: []const u8, token: []const u8) !
     switch (res.status) {
         .ok => {},
         .unauthorized => return error.Refused,
-        .not_found => return error.NotADjinnServer,
+        .not_found => return error.NotASeyirServer,
         else => return error.BadStatus,
     }
     const About_ = struct { name: []const u8, download: bool = false };
-    const parsed = std.json.parseFromSlice(About_, gpa, body.written(), .{ .ignore_unknown_fields = true }) catch return error.NotADjinnServer;
+    const parsed = std.json.parseFromSlice(About_, gpa, body.written(), .{ .ignore_unknown_fields = true }) catch return error.NotASeyirServer;
     defer parsed.deinit();
     return .{ .name = try gpa.dupe(u8, parsed.value.name), .download = parsed.value.download };
 }

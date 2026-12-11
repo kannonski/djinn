@@ -1,14 +1,14 @@
-//! djinn-play: play an audio file through the engine on an output device,
+//! seyir-play: play an audio file through the engine on an output device,
 //! and show whether the device keeps up.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const output = @import("output.zig");
 const Io = std.Io;
 
 const usage =
-    \\usage: djinn-play [options] FILE
-    \\       djinn-play --list-devices
+    \\usage: seyir-play [options] FILE
+    \\       seyir-play --list-devices
     \\
     \\  --device NAME    output device, case-insensitive substring
     \\  --rate HZ        sample rate (default: the device's)
@@ -71,11 +71,11 @@ pub fn main(init: std.process.Init) !void {
     const file = path orelse return usageError();
 
     const t0 = Io.Timestamp.now(io, .awake);
-    var decoded = try djinn.decode.file(gpa, io, file);
+    var decoded = try seyir.decode.file(gpa, io, file);
     defer decoded.deinit(gpa);
     const decode_ms = t0.untilNow(io, .awake).toMilliseconds();
 
-    var engine: djinn.engine.Engine = .init(gpa, io);
+    var engine: seyir.engine.Engine = .init(gpa, io);
     const out = try output.Output.open(gpa, io, &engine, cfg);
     defer out.close();
     const info = out.info;
@@ -88,7 +88,7 @@ pub fn main(init: std.process.Init) !void {
     try w.flush();
 
     const t1 = Io.Timestamp.now(io, .awake);
-    const track = try djinn.track.build(gpa, io, decoded, 0, std.fs.path.basename(file), info.sample_rate, null);
+    const track = try seyir.track.build(gpa, io, decoded, 0, std.fs.path.basename(file), info.sample_rate, null);
     const an = track.analysis;
     try w.print("track   {s}, {d}ch {d} Hz, ", .{ track.name, decoded.channels, decoded.sample_rate });
     try printTime(w, track.durationSecs());
@@ -124,7 +124,7 @@ pub fn main(init: std.process.Init) !void {
     try w.flush();
 }
 
-fn status(w: *Io.Writer, engine: *djinn.engine.Engine, out: *output.Output) !void {
+fn status(w: *Io.Writer, engine: *seyir.engine.Engine, out: *output.Output) !void {
     const s = out.stats();
     const pos = blk: {
         engine.lock.lockUncancelable(engine.io);

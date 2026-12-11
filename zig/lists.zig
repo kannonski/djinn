@@ -23,7 +23,7 @@ pub const Lists = struct {
     gpa: Allocator,
     io: Io,
     lib: *Library,
-    /// null: another djinn keeps them; these are only read.
+    /// null: another seyir keeps them; these are only read.
     path: ?[]u8,
     lock: Io.Mutex = .init,
     items: std.ArrayList(List) = .empty,

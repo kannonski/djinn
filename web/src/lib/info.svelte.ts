@@ -1,4 +1,4 @@
-// The track drawer: everything djinn knows of one track, and the list's
+// The track drawer: everything seyir knows of one track, and the list's
 // filter words (Library.Only) it and the Filters popover write.
 import { DECKS, other, type DeckId } from './protocol';
 import { S } from './live.svelte';

@@ -1,4 +1,4 @@
-//! Controllers: djinn watches for one to be plugged in and plays the decks
+//! Controllers: seyir watches for one to be plugged in and plays the decks
 //! from it. Two kinds:
 //!
 //!   - native, in code, for what a file can't say (rane.zig: motor platters,
@@ -10,21 +10,21 @@
 //! plugged in; unplugged, the decks pause and the output goes back.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const midi = @import("midi.zig");
 const mapping = @import("mapping.zig");
 const output = @import("output.zig");
 const rane = @import("rane.zig");
 const Server = @import("server.zig").Server;
 const Library = @import("library.zig").Library;
-const Engine = djinn.engine.Engine;
+const Engine = seyir.engine.Engine;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.controllers);
 
 const built_in = @import("controllers").files;
 
-/// Each controller djinn knows, the native ones first.
+/// Each controller seyir knows, the native ones first.
 const Kind = union(enum) {
     rane,
     mapped: *const mapping.Mapping,
@@ -283,7 +283,7 @@ const Mapped = struct {
     server: *Server,
     dev: *midi.Device = undefined,
     play: mapping.Mapped = undefined,
-    inbox: djinn.ring.Ring([3]u8, 1024) = .{},
+    inbox: seyir.ring.Ring([3]u8, 1024) = .{},
     quit: std.atomic.Value(bool) = .init(false),
     task: ?Io.Future(void) = null,
 
@@ -341,7 +341,7 @@ const Mapped = struct {
             .sync => return k.sync.load(.monotonic),
             .keylock => return k.keylock.load(.monotonic),
             .stem => {
-                const s = std.meta.stringToEnum(djinn.engine.Stem, @tagName(@as(mapping.Stem, @enumFromInt(arg)))).?;
+                const s = std.meta.stringToEnum(seyir.engine.Stem, @tagName(@as(mapping.Stem, @enumFromInt(arg)))).?;
                 return k.stems[@intFromEnum(s)].load(.monotonic) > 0.5;
             },
             .loaded, .loop, .hotcue => {
@@ -350,7 +350,7 @@ const Mapped = struct {
                 const t = e.loaded[d] orelse return false;
                 return switch (c) {
                     .loop => t.marks.looping.load(.monotonic),
-                    .hotcue => t.marks.hot[arg].load(.monotonic) != djinn.engine.unset,
+                    .hotcue => t.marks.hot[arg].load(.monotonic) != seyir.engine.unset,
                     else => true,
                 };
             },

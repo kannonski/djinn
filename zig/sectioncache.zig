@@ -1,13 +1,13 @@
 //! Sections for the host: where each track's sections change and what
-//! allin1 calls them, found by djinn-sections from its stems once split, and
+//! allin1 calls them, found by seyir-sections from its stems once split, and
 //! kept on disk under the hash of its audio.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-/// As djinn-sections writes them (zig/stems/allin1.zig): Harmonix's, then
+/// As seyir-sections writes them (zig/stems/allin1.zig): Harmonix's, then
 /// Raveform's for club tracks.
 pub const labels = [_][]const u8{ "start", "end", "intro", "outro", "break", "bridge", "inst", "solo", "verse", "chorus", "breakdown", "buildup", "cooldown", "drop" };
 
@@ -28,7 +28,7 @@ pub const Cache = struct {
     stems_path: []const u8,
     /// Gigs' and crates' stems, kept for good: looked in first.
     kept_stems: ?[]const u8 = null,
-    /// What starts djinn-sections.
+    /// What starts seyir-sections.
     tool: []const []const u8,
 
     /// Track `id`'s sections: the DJ's own (`keepMine`) if any, else those
@@ -81,7 +81,7 @@ pub const Cache = struct {
             defer f.close(io);
             var buf: [1 << 16]u8 = undefined;
             var w = f.writer(io, &buf);
-            try w.interface.writeAll(&try djinn.wav.headerF32(1, rate, mono.len));
+            try w.interface.writeAll(&try seyir.wav.headerF32(1, rate, mono.len));
             try w.interface.writeAll(std.mem.sliceAsBytes(mono));
             try w.interface.flush();
         }
@@ -105,13 +105,13 @@ pub const Cache = struct {
             .stdout = .ignore,
             .stderr = .inherit,
         }) catch |err| switch (err) {
-            error.FileNotFound => return error.NoDjinnSections,
+            error.FileNotFound => return error.NoSeyirSections,
             else => return err,
         };
         defer child.kill(io);
         const term = try child.wait(io);
-        if (!term.success()) return error.DjinnSectionsFailed;
-        return try c.read(gpa, io, id) orelse error.DjinnSectionsFailed;
+        if (!term.success()) return error.SeyirSectionsFailed;
+        return try c.read(gpa, io, id) orelse error.SeyirSectionsFailed;
     }
 };
 
@@ -187,7 +187,7 @@ fn name(buf: *[32]u8, id: u64, ext: []const u8) []const u8 {
     return std.fmt.bufPrint(buf, "{x:0>16}{s}", .{ id, ext }) catch unreachable;
 }
 
-test "sections as djinn-sections keeps them" {
+test "sections as seyir-sections keeps them" {
     const gpa = std.testing.allocator;
     const s = try parse(gpa, "# club 0.030\n# downbeats 0.48:0.93 2.40:0.10\n0.000\tintro\t0.912\t0.000\n31.250\tverse\t0.705\t0.418\nbad line\n62.5\tdrop\t0.5\t0.2\n70\twobble\t0.5\t0.2\n");
     defer gpa.free(s);

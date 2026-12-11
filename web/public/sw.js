@@ -1,6 +1,6 @@
-// djinn service worker — network-first app shell.
+// seyir service worker — network-first app shell.
 // Keeps the UI loading instantly while never serving a stale build when the engine is reachable.
-const CACHE = 'djinn-v6';
+const CACHE = 'seyir-v6';
 const SHELL = ['/', '/app.js', '/app.css', '/manifest.webmanifest', '/icon.svg', '/favicon.svg'];
 
 self.addEventListener('install', (e) => {

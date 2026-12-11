@@ -1,4 +1,4 @@
-"""MAEST (discogs-maest-30s-pw-129e-519l) as an ONNX graph for djinn-styles on
+"""MAEST (discogs-maest-30s-pw-129e-519l) as an ONNX graph for seyir-styles on
 ONNX Runtime, from the authors' Hugging Face weights:
   mel        (B, 1876, 96)  normalized log-mel windows, as maest.zig makes them
   -> logits    (B, 519)

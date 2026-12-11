@@ -1,5 +1,5 @@
-//! djinn in one binary (zig build bundle): the host, and the tools it starts
-//! as its own subcommands (`djinn stems --serve`), with their weights, MLX
+//! seyir in one binary (zig build bundle): the host, and the tools it starts
+//! as its own subcommands (`seyir stems --serve`), with their weights, MLX
 //! and FFmpeg built in (and OpenBLAS on Linux).
 
 const std = @import("std");
@@ -17,7 +17,7 @@ const tools = .{
     .{ "sections", @import("stems/sections.zig") },
 };
 
-extern fn djinn_mlx_metallib(path: [*:0]const u8) void;
+extern fn seyir_mlx_metallib(path: [*:0]const u8) void;
 
 pub fn main(init: std.process.Init) !void {
     const argv = init.minimal.args.vector;
@@ -41,7 +41,7 @@ fn metallib(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const lib = @embedFile("mlx.metallib");
     const home = init.environ_map.get("HOME") orelse return error.NoHome;
-    const dir = try std.fmt.allocPrint(a, "{s}/.cache/djinn", .{home});
+    const dir = try std.fmt.allocPrint(a, "{s}/.cache/seyir", .{home});
     const path = try std.fmt.allocPrintSentinel(a, "{s}/mlx-{x:0>16}.metallib", .{ dir, std.hash.Wyhash.hash(0, lib) }, 0);
     const cwd = std.Io.Dir.cwd();
     if (cwd.access(io, path, .{})) |_| {} else |_| {
@@ -51,5 +51,5 @@ fn metallib(init: std.process.Init) !void {
         try cwd.writeFile(io, .{ .sub_path = tmp, .data = lib });
         try cwd.rename(tmp, cwd, path, io);
     }
-    djinn_mlx_metallib(path);
+    seyir_mlx_metallib(path);
 }

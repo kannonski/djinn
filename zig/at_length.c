@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-int djinn_at_length(const char *path, uint64_t *frames, double *rate) {
+int seyir_at_length(const char *path, uint64_t *frames, double *rate) {
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
     if (!url) return -1;
     ExtAudioFileRef f = NULL;

@@ -1,6 +1,6 @@
 {
-  "name": "djinn",
-  "short_name": "djinn",
+  "name": "seyir",
+  "short_name": "seyir",
   "description": "A DJ app that listens to your music first",
   "start_url": "/",
   "display": "standalone",

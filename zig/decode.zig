@@ -12,18 +12,18 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
 const Dec = opaque {};
-extern fn djinn_dec_open(path: ?[*:0]const u8, data: ?[*]const u8, len: usize, out: **Dec, channels: *u32, rate: *u32) c_int;
-extern fn djinn_dec_read(d: *Dec, out: [*]f32, frames: u64, read: *u64) c_int;
-extern fn djinn_dec_close(d: *Dec) void;
-extern fn djinn_dec_length(d: *Dec) u64;
-extern fn djinn_at_length(path: [*:0]const u8, frames: *u64, rate: *f64) c_int;
+extern fn seyir_dec_open(path: ?[*:0]const u8, data: ?[*]const u8, len: usize, out: **Dec, channels: *u32, rate: *u32) c_int;
+extern fn seyir_dec_read(d: *Dec, out: [*]f32, frames: u64, read: *u64) c_int;
+extern fn seyir_dec_close(d: *Dec) void;
+extern fn seyir_dec_length(d: *Dec) u64;
+extern fn seyir_at_length(path: [*:0]const u8, frames: *u64, rate: *f64) c_int;
 
 const Av = opaque {};
-extern fn djinn_av_open(path: ?[*:0]const u8, data: ?[*]const u8, len: usize, channels: *c_int, rate: *c_int) ?*Av;
-extern fn djinn_av_read(a: *Av, out: [*]f32, frames: usize, got: *usize) c_int;
-extern fn djinn_av_close(a: *Av) void;
-extern fn djinn_av_clean(a: *const Av) c_int;
-extern fn djinn_av_noise(a: *const Av) c_int;
+extern fn seyir_av_open(path: ?[*:0]const u8, data: ?[*]const u8, len: usize, channels: *c_int, rate: *c_int) ?*Av;
+extern fn seyir_av_read(a: *Av, out: [*]f32, frames: usize, got: *usize) c_int;
+extern fn seyir_av_close(a: *Av) void;
+extern fn seyir_av_clean(a: *const Av) c_int;
+extern fn seyir_av_noise(a: *const Av) c_int;
 
 const ma_does_not_exist = -7;
 const ma_at_end = -17;
@@ -37,10 +37,10 @@ pub fn file(gpa: Allocator, io: Io, path: []const u8) !Decoded {
     var d: *Dec = undefined;
     var channels: u32 = 0;
     var rate: u32 = 0;
-    const r = djinn_dec_open(z, null, 0, &d, &channels, &rate);
+    const r = seyir_dec_open(z, null, 0, &d, &channels, &rate);
     if (r == ma_does_not_exist) return error.FileNotFound;
     if (r != 0) return ffmpeg(gpa, io, path);
-    defer djinn_dec_close(d);
+    defer seyir_dec_close(d);
     return readAll(gpa, d, channels, rate);
 }
 
@@ -51,8 +51,8 @@ pub fn memory(gpa: Allocator, io: Io, bytes: []const u8, name: []const u8) !Deco
     var channels: u32 = 0;
     var rate: u32 = 0;
     const mp4 = bytes.len >= 8 and std.mem.eql(u8, bytes[4..8], "ftyp");
-    if (!mp4 and djinn_dec_open(null, bytes.ptr, bytes.len, &d, &channels, &rate) == 0) {
-        defer djinn_dec_close(d);
+    if (!mp4 and seyir_dec_open(null, bytes.ptr, bytes.len, &d, &channels, &rate) == 0) {
+        defer seyir_dec_close(d);
         return readAll(gpa, d, channels, rate);
     }
     if (config.av) return avAll(gpa, null, bytes);
@@ -63,7 +63,7 @@ pub fn memory(gpa: Allocator, io: Io, bytes: []const u8, name: []const u8) !Deco
     };
     var path_buf: [64]u8 = undefined;
     // ffmpeg needs to seek in MP4 files whose index comes last, so not stdin.
-    const path = try std.fmt.bufPrint(&path_buf, "/tmp/djinn-{d}{s}", .{ Io.Timestamp.now(io, .real).toNanoseconds(), ext[0..@min(ext.len, 10)] });
+    const path = try std.fmt.bufPrint(&path_buf, "/tmp/seyir-{d}{s}", .{ Io.Timestamp.now(io, .real).toNanoseconds(), ext[0..@min(ext.len, 10)] });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = bytes });
     defer Io.Dir.cwd().deleteFile(io, path) catch {};
     return ffmpeg(gpa, io, path);
@@ -86,12 +86,12 @@ pub const Stream = struct {
         var d: *Dec = undefined;
         var channels: u32 = 0;
         var rate: u32 = 0;
-        const r = djinn_dec_open(z, null, 0, &d, &channels, &rate);
+        const r = seyir_dec_open(z, null, 0, &d, &channels, &rate);
         if (r == ma_does_not_exist) return error.FileNotFound;
         if (r != 0) return piped(gpa, io, z);
-        const frames = djinn_dec_length(d);
+        const frames = seyir_dec_length(d);
         if (channels == 0 or channels > 64 or rate == 0 or frames == 0) {
-            djinn_dec_close(d);
+            seyir_dec_close(d);
             return null;
         }
         return .{ .src = .{ .ma = d }, .channels = @intCast(channels), .sample_rate = rate, .frames = frames };
@@ -104,10 +104,10 @@ pub const Stream = struct {
         var d: *Dec = undefined;
         var channels: u32 = 0;
         var rate: u32 = 0;
-        if (djinn_dec_open(null, bytes.ptr, bytes.len, &d, &channels, &rate) != 0) return null;
-        const frames = djinn_dec_length(d);
+        if (seyir_dec_open(null, bytes.ptr, bytes.len, &d, &channels, &rate) != 0) return null;
+        const frames = seyir_dec_length(d);
         if (channels == 0 or channels > 64 or rate == 0 or frames == 0) {
-            djinn_dec_close(d);
+            seyir_dec_close(d);
             return null;
         }
         return .{ .src = .{ .ma = d }, .channels = @intCast(channels), .sample_rate = rate, .frames = frames };
@@ -117,7 +117,7 @@ pub const Stream = struct {
         var frames: u64 = 0;
         var at_rate: f64 = 0;
         if (builtin.os.tag == .macos) {
-            if (djinn_at_length(path.ptr, &frames, &at_rate) != 0) return null;
+            if (seyir_at_length(path.ptr, &frames, &at_rate) != 0) return null;
         } else {
             const l = mp4_file.length(gpa, io, path) orelse return null;
             frames = l.frames;
@@ -126,9 +126,9 @@ pub const Stream = struct {
         if (config.av) {
             var channels: c_int = 0;
             var rate: c_int = 0;
-            const a = djinn_av_open(path.ptr, null, 0, &channels, &rate) orelse return null;
+            const a = seyir_av_open(path.ptr, null, 0, &channels, &rate) orelse return null;
             if (channels > 64) {
-                djinn_av_close(a);
+                seyir_av_close(a);
                 return null;
             }
             return .{ .src = .{ .av = a }, .channels = @intCast(channels), .sample_rate = @intCast(rate), .frames = scaled(frames, at_rate, @intCast(rate)) };
@@ -152,20 +152,20 @@ pub const Stream = struct {
 
     pub fn close(s: *Stream) void {
         switch (s.src) {
-            .ma => |d| djinn_dec_close(d),
+            .ma => |d| seyir_dec_close(d),
             .ffmpeg => |p| {
                 killNow(&p.child);
                 p.child.kill(p.io);
                 p.gpa.destroy(p);
             },
-            .av => |a| if (config.av) djinn_av_close(a) else unreachable,
+            .av => |a| if (config.av) seyir_av_close(a) else unreachable,
         }
     }
 
     /// Whether the parts of `Parts` line up with what it decoded so far.
     pub fn clean(s: *const Stream) bool {
         return switch (s.src) {
-            .av => |a| if (config.av) djinn_av_clean(a) != 0 else unreachable,
+            .av => |a| if (config.av) seyir_av_clean(a) != 0 else unreachable,
             else => true,
         };
     }
@@ -174,7 +174,7 @@ pub const Stream = struct {
     /// some would draw otherwise.
     pub fn noise(s: *const Stream) bool {
         return switch (s.src) {
-            .av => |a| if (config.av) djinn_av_noise(a) != 0 else unreachable,
+            .av => |a| if (config.av) seyir_av_noise(a) != 0 else unreachable,
             else => false,
         };
     }
@@ -184,7 +184,7 @@ pub const Stream = struct {
         const n: usize = switch (s.src) {
             .ma => |d| blk: {
                 var n: u64 = 0;
-                const r = djinn_dec_read(d, out.ptr, out.len / s.channels, &n);
+                const r = seyir_dec_read(d, out.ptr, out.len / s.channels, &n);
                 if (r != 0 and r != ma_at_end) return error.DecodeFailed;
                 break :blk @intCast(n);
             },
@@ -192,7 +192,7 @@ pub const Stream = struct {
             .av => |a| blk: {
                 if (!config.av) unreachable;
                 var n: usize = 0;
-                if (djinn_av_read(a, out.ptr, out.len / s.channels, &n) != 0) return error.DecodeFailed;
+                if (seyir_av_read(a, out.ptr, out.len / s.channels, &n) != 0) return error.DecodeFailed;
                 break :blk n;
             },
         };
@@ -203,20 +203,20 @@ pub const Stream = struct {
 
 const PartsC = opaque {};
 const PartC = opaque {};
-extern fn djinn_parts_open(data: [*]const u8, len: usize, frames: u64, want: u32, out: **PartsC, starts: [*]u64, n: *u32) c_int;
-extern fn djinn_parts_close(f: *PartsC) void;
-extern fn djinn_part_open(f: *const PartsC, at: u64, out: **PartC) c_int;
-extern fn djinn_part_read(p: *PartC, out: [*]f32, frames: u64) u64;
-extern fn djinn_part_close(p: *PartC) void;
+extern fn seyir_parts_open(data: [*]const u8, len: usize, frames: u64, want: u32, out: **PartsC, starts: [*]u64, n: *u32) c_int;
+extern fn seyir_parts_close(f: *PartsC) void;
+extern fn seyir_part_open(f: *const PartsC, at: u64, out: **PartC) c_int;
+extern fn seyir_part_read(p: *PartC, out: [*]f32, frames: u64) u64;
+extern fn seyir_part_close(p: *PartC) void;
 const AvParts = opaque {};
 const AvPart = opaque {};
-extern fn djinn_av_parts_open(data: [*]const u8, len: usize, frames: u64, want: u32, out: **AvParts, starts: [*]u64, n: *u32) c_int;
-extern fn djinn_av_parts_close(f: *AvParts) void;
-extern fn djinn_av_part_open(f: *const AvParts, at: u64, out: **AvPart) c_int;
-extern fn djinn_av_part_read(p: *AvPart, out: [*]f32, frames: u64) u64;
-extern fn djinn_av_part_close(p: *AvPart) void;
-extern fn djinn_av_part_clean(p: *const AvPart) c_int;
-extern fn djinn_av_part_noise(p: *const AvPart) c_int;
+extern fn seyir_av_parts_open(data: [*]const u8, len: usize, frames: u64, want: u32, out: **AvParts, starts: [*]u64, n: *u32) c_int;
+extern fn seyir_av_parts_close(f: *AvParts) void;
+extern fn seyir_av_part_open(f: *const AvParts, at: u64, out: **AvPart) c_int;
+extern fn seyir_av_part_read(p: *AvPart, out: [*]f32, frames: u64) u64;
+extern fn seyir_av_part_close(p: *AvPart) void;
+extern fn seyir_av_part_clean(p: *const AvPart) c_int;
+extern fn seyir_av_part_noise(p: *const AvPart) c_int;
 
 /// A file in memory, to decode in parts side by side: WAV, FLAC or MP3
 /// (ma_parts.c), AAC-LC or ALAC in MP4 (av.c). `bytes` must outlive it and
@@ -236,13 +236,13 @@ pub const Parts = struct {
         switch (s.src) {
             .ma => {
                 var c: *PartsC = undefined;
-                if (djinn_parts_open(bytes.ptr, bytes.len, frames, k, &c, &p.starts, &n) != 0) return null;
+                if (seyir_parts_open(bytes.ptr, bytes.len, frames, k, &c, &p.starts, &n) != 0) return null;
                 p.c = .{ .ma = c };
             },
             .av => {
                 if (!config.av) unreachable;
                 var c: *AvParts = undefined;
-                if (djinn_av_parts_open(bytes.ptr, bytes.len, frames, k, &c, &p.starts, &n) != 0) return null;
+                if (seyir_av_parts_open(bytes.ptr, bytes.len, frames, k, &c, &p.starts, &n) != 0) return null;
                 p.c = .{ .av = c };
             },
             .ffmpeg => return null,
@@ -253,8 +253,8 @@ pub const Parts = struct {
 
     pub fn close(p: *Parts) void {
         switch (p.c) {
-            .ma => |c| djinn_parts_close(c),
-            .av => |c| if (config.av) djinn_av_parts_close(c) else unreachable,
+            .ma => |c| seyir_parts_close(c),
+            .av => |c| if (config.av) seyir_av_parts_close(c) else unreachable,
         }
     }
 
@@ -263,13 +263,13 @@ pub const Parts = struct {
         switch (p.c) {
             .ma => |f| {
                 var c: *PartC = undefined;
-                if (djinn_part_open(f, at, &c) != 0) return error.DecodeFailed;
+                if (seyir_part_open(f, at, &c) != 0) return error.DecodeFailed;
                 return .{ .c = .{ .ma = c } };
             },
             .av => |f| {
                 if (!config.av) unreachable;
                 var c: *AvPart = undefined;
-                if (djinn_av_part_open(f, at, &c) != 0) return error.DecodeFailed;
+                if (seyir_av_part_open(f, at, &c) != 0) return error.DecodeFailed;
                 return .{ .c = .{ .av = c } };
             },
         }
@@ -281,8 +281,8 @@ pub const Parts = struct {
         /// Up to `out.len / channels` frames into `out`, finite; 0 at the end.
         pub fn read(p: Part, out: []f32, channels: usize) usize {
             const n: usize = @intCast(switch (p.c) {
-                .ma => |c| djinn_part_read(c, out.ptr, out.len / channels),
-                .av => |c| if (config.av) djinn_av_part_read(c, out.ptr, out.len / channels) else unreachable,
+                .ma => |c| seyir_part_read(c, out.ptr, out.len / channels),
+                .av => |c| if (config.av) seyir_av_part_read(c, out.ptr, out.len / channels) else unreachable,
             });
             _ = finite(out[0 .. n * channels]);
             return n;
@@ -293,7 +293,7 @@ pub const Parts = struct {
         pub fn clean(p: Part) bool {
             return switch (p.c) {
                 .ma => true,
-                .av => |c| if (config.av) djinn_av_part_clean(c) != 0 else unreachable,
+                .av => |c| if (config.av) seyir_av_part_clean(c) != 0 else unreachable,
             };
         }
 
@@ -301,14 +301,14 @@ pub const Parts = struct {
         pub fn noise(p: Part) bool {
             return switch (p.c) {
                 .ma => false,
-                .av => |c| if (config.av) djinn_av_part_noise(c) != 0 else unreachable,
+                .av => |c| if (config.av) seyir_av_part_noise(c) != 0 else unreachable,
             };
         }
 
         pub fn close(p: Part) void {
             switch (p.c) {
-                .ma => |c| djinn_part_close(c),
-                .av => |c| if (config.av) djinn_av_part_close(c) else unreachable,
+                .ma => |c| seyir_part_close(c),
+                .av => |c| if (config.av) seyir_av_part_close(c) else unreachable,
             }
         }
     };
@@ -378,7 +378,7 @@ fn readAll(gpa: Allocator, d: *Dec, channels: u32, rate: u32) Error!Decoded {
         try samples.ensureUnusedCapacity(gpa, 1 << 18);
         const free = samples.unusedCapacitySlice();
         var n: u64 = 0;
-        const r = djinn_dec_read(d, free.ptr, free.len / channels, &n);
+        const r = seyir_dec_read(d, free.ptr, free.len / channels, &n);
         samples.items.len += @intCast(n * channels);
         if (r != 0 and r != ma_at_end) return error.DecodeFailed;
         if (n == 0) break;
@@ -435,8 +435,8 @@ fn ffmpeg(gpa: Allocator, io: Io, path: []const u8) !Decoded {
 fn avAll(gpa: Allocator, path: ?[*:0]const u8, bytes: []const u8) !Decoded {
     var channels: c_int = 0;
     var rate: c_int = 0;
-    const a = djinn_av_open(path, bytes.ptr, bytes.len, &channels, &rate) orelse return error.UnsupportedFormat;
-    defer djinn_av_close(a);
+    const a = seyir_av_open(path, bytes.ptr, bytes.len, &channels, &rate) orelse return error.UnsupportedFormat;
+    defer seyir_av_close(a);
     if (channels > 64) return error.UnsupportedFormat;
     const ch: usize = @intCast(channels);
     var samples: std.ArrayList(f32) = .empty;
@@ -445,7 +445,7 @@ fn avAll(gpa: Allocator, path: ?[*:0]const u8, bytes: []const u8) !Decoded {
         try samples.ensureUnusedCapacity(gpa, 1 << 20);
         const free = samples.unusedCapacitySlice();
         var n: usize = 0;
-        if (djinn_av_read(a, free.ptr, free.len / ch, &n) != 0) return error.DecodeFailed;
+        if (seyir_av_read(a, free.ptr, free.len / ch, &n) != 0) return error.DecodeFailed;
         if (n == 0) break;
         samples.items.len += n * ch;
     }

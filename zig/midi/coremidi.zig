@@ -57,7 +57,7 @@ pub const Device = struct {
         const d = try gpa.create(Device);
         errdefer gpa.destroy(d);
         d.* = .{ .gpa = gpa, .dst = dst, .parser = .{ .handler = handler }, .numer = tb.numer, .denom = tb.denom };
-        const cname = CFStringCreateWithCString(null, "djinn", utf8) orelse return error.Midi;
+        const cname = CFStringCreateWithCString(null, "seyir", utf8) orelse return error.Midi;
         defer CFRelease(cname);
         if (MIDIClientCreate(cname, null, null, &d.client) != 0) return error.Midi;
         errdefer _ = MIDIClientDispose(d.client);
@@ -112,7 +112,7 @@ pub const Watch = struct {
 
     pub fn open() !Watch {
         var w: Watch = .{};
-        const cname = CFStringCreateWithCString(null, "djinn watch", utf8) orelse return error.Midi;
+        const cname = CFStringCreateWithCString(null, "seyir watch", utf8) orelse return error.Midi;
         defer CFRelease(cname);
         if (MIDIClientCreate(cname, @ptrCast(&notified), null, &w.client) != 0) return error.Midi;
         return w;

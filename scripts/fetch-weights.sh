@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The models' weights `zig build bundle` builds in, from where their authors
-# publish them, into ~/.cache/djinn (or $1). About 500 MB. Licences:
+# publish them, into ~/.cache/seyir (or $1). About 500 MB. Licences:
 # THIRD_PARTY_NOTICES.md. `--check` only asks each server the file is there.
 # `--onnx` (Linux) then gets Microsoft's ONNX Runtime and makes the graphs it
 # runs from these weights (docs/porting.md), with uv and git; torch is ~1 GB.
@@ -9,7 +9,7 @@ set -euo pipefail
 check=0 onnx=0
 [ "${1:-}" = "--check" ] && { check=1; shift; }
 [ "${1:-}" = "--onnx" ] && { onnx=1; shift; }
-dir="${1:-$HOME/.cache/djinn}"
+dir="${1:-$HOME/.cache/seyir}"
 
 ess=https://essentia.upf.edu/models
 hf=https://huggingface.co

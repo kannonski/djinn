@@ -3,11 +3,11 @@
 //! spectrogram made here on the CPU as beatthis.zig makes it on MLX.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const ort = @import("ort.zig");
 const store = @import("store.zig");
 const bt = @import("beatthis.zig");
-const fft = djinn.fft;
+const fft = seyir.fft;
 const Allocator = std.mem.Allocator;
 
 pub const file = "beat_this-final0.onnx";

@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// FFmpeg's math, called djinn_libm_* when built (zig/bundle/ffmpeg.zig), from
+// FFmpeg's math, called seyir_libm_* when built (zig/bundle/ffmpeg.zig), from
 // the system's libm as in the ffmpeg that made the track ids (Apple's, or
 // glibc's): Zig's compiler_rt has musl's, a bit off at times, which would
 // change AAC's.
@@ -27,7 +27,7 @@
 
 #define THUNK(T, f, params, args) \
     static T(*sys_##f) params;    \
-    T djinn_libm_##f params { return sys_##f args; }
+    T seyir_libm_##f params { return sys_##f args; }
 LIBM(THUNK)
 
 static pthread_once_t libm_once = PTHREAD_ONCE_INIT;
@@ -55,10 +55,10 @@ typedef struct {
     // in samples: `gap` once a frame does not.
     int64_t base, pos;
     int gap;
-} DjinnAv;
+} SeyirAv;
 
-int djinn_aac_plain(const AVCodecContext *c);
-int djinn_aac_noise(const AVCodecContext *c);
+int seyir_aac_plain(const AVCodecContext *c);
+int seyir_aac_noise(const AVCodecContext *c);
 
 // A frame's pts in samples; INT64_MIN when it has none.
 static int64_t ptsOf(const AVFrame *f, AVRational tb, int rate) {
@@ -68,16 +68,16 @@ static int64_t ptsOf(const AVFrame *f, AVRational tb, int rate) {
 // Whether a decoder's output is what it would be decoding from any earlier
 // frame on, given the frame before and, for AAC, the noise generator.
 static int stateless(const AVCodecContext *c) {
-    return c->codec_id != AV_CODEC_ID_AAC || djinn_aac_plain(c);
+    return c->codec_id != AV_CODEC_ID_AAC || seyir_aac_plain(c);
 }
 
 // Whether its output so far depends on that generator.
 static int noisy(const AVCodecContext *c) {
-    return c->codec_id == AV_CODEC_ID_AAC && djinn_aac_noise(c);
+    return c->codec_id == AV_CODEC_ID_AAC && seyir_aac_noise(c);
 }
 
 static int memRead(void *op, uint8_t *buf, int n) {
-    DjinnAv *a = op;
+    SeyirAv *a = op;
     int64_t left = a->mem_len - a->mem_pos;
     if (left <= 0) return AVERROR_EOF;
     if (n > left) n = (int)left;
@@ -87,7 +87,7 @@ static int memRead(void *op, uint8_t *buf, int n) {
 }
 
 static int64_t memSeek(void *op, int64_t off, int whence) {
-    DjinnAv *a = op;
+    SeyirAv *a = op;
     if (whence == AVSEEK_SIZE) return a->mem_len;
     int64_t p = (whence & ~AVSEEK_FORCE) == SEEK_CUR ? a->mem_pos + off : (whence & ~AVSEEK_FORCE) == SEEK_END ? a->mem_len + off : off;
     if (p < 0 || p > a->mem_len) return -1;
@@ -95,7 +95,7 @@ static int64_t memSeek(void *op, int64_t off, int whence) {
 }
 
 // The next frame into a->frame: 1, 0 at the end, -1 on failure.
-static int next(DjinnAv *a) {
+static int next(SeyirAv *a) {
     for (;;) {
         int r = avcodec_receive_frame(a->dec, a->frame);
         if (r == 0) return 1;
@@ -113,7 +113,7 @@ static int next(DjinnAv *a) {
     }
 }
 
-void djinn_av_close(DjinnAv *a) {
+void seyir_av_close(SeyirAv *a) {
     if (!a) return;
     av_frame_free(&a->frame);
     av_packet_free(&a->pkt);
@@ -127,7 +127,7 @@ void djinn_av_close(DjinnAv *a) {
 }
 
 // `a->fmt` from `path`, or else from `a->mem`, at its first audio stream.
-static int openFormat(DjinnAv *a, const char *path) {
+static int openFormat(SeyirAv *a, const char *path) {
     if (!path) {
         uint8_t *buf = av_malloc(1 << 16);
         a->avio = buf ? avio_alloc_context(buf, 1 << 16, 0, a, memRead, NULL, memSeek) : NULL;
@@ -150,10 +150,10 @@ static int openFormat(DjinnAv *a, const char *path) {
 }
 
 // `path`, or else `mem_len` bytes at `mem`.
-DjinnAv *djinn_av_open(const char *path, const uint8_t *mem, size_t mem_len, int *channels, int *rate) {
+SeyirAv *seyir_av_open(const char *path, const uint8_t *mem, size_t mem_len, int *channels, int *rate) {
     pthread_once(&libm_once, resolveLibm);
     av_log_set_level(AV_LOG_ERROR);
-    DjinnAv *a = calloc(1, sizeof *a);
+    SeyirAv *a = calloc(1, sizeof *a);
     if (!a) return NULL;
     a->mem = mem;
     a->mem_len = (int64_t)mem_len;
@@ -177,7 +177,7 @@ DjinnAv *djinn_av_open(const char *path, const uint8_t *mem, size_t mem_len, int
     *rate = a->rate;
     return a;
 fail:
-    djinn_av_close(a);
+    seyir_av_close(a);
     return NULL;
 }
 
@@ -197,7 +197,7 @@ static float sample(const AVFrame *f, int ch, int i, int channels) {
 }
 
 // Up to `frames` frames into `out`; `*got` 0 at the end. -1 on failure.
-int djinn_av_read(DjinnAv *a, float *out, size_t frames, size_t *got) {
+int seyir_av_read(SeyirAv *a, float *out, size_t frames, size_t *got) {
     size_t n = 0;
     while (n < frames) {
         if (!a->have || a->at >= a->frame->nb_samples) {
@@ -230,14 +230,14 @@ int djinn_av_read(DjinnAv *a, float *out, size_t frames, size_t *got) {
 
 // Whether every frame so far came where its pts says, and nothing carries
 // from one to the next but what the frame before holds and AAC's noise:
-// the parts of a `djinn_av_parts` start where this decode would have them.
-int djinn_av_clean(const DjinnAv *a) {
+// the parts of a `seyir_av_parts` start where this decode would have them.
+int seyir_av_clean(const SeyirAv *a) {
     return !a->gap && stateless(a->dec);
 }
 
 // Whether it drew AAC's noise: a part after it that draws some does not
 // start with the generator this decode has there.
-int djinn_av_noise(const DjinnAv *a) {
+int seyir_av_noise(const SeyirAv *a) {
     return noisy(a->dec);
 }
 
@@ -254,19 +254,19 @@ typedef struct {
     AVRational tb;
     int channels, rate;
     int64_t base; // the whole decode's first pts, in samples
-} DjinnAvParts;
+} SeyirAvParts;
 
 typedef struct {
-    const DjinnAvParts *f;
+    const SeyirAvParts *f;
     AVCodecContext *dec;
     AVFrame *frame;
     int next, flushed, have, at, started, dead, gap;
     int64_t start, pos;
-} DjinnAvPart;
+} SeyirAvPart;
 
 enum { preroll = 2 };
 
-void djinn_av_parts_close(DjinnAvParts *f) {
+void seyir_av_parts_close(SeyirAvParts *f) {
     if (!f) return;
     for (int i = 0; i < f->n; i++) av_packet_free(&f->pkt[i]);
     free(f->pkt);
@@ -276,9 +276,9 @@ void djinn_av_parts_close(DjinnAvParts *f) {
 }
 
 // Up to `want` parts of `frames` frames: where each starts, in `starts`.
-int djinn_av_parts_open(const uint8_t *data, size_t len, uint64_t frames, uint32_t want, DjinnAvParts **out, uint64_t *starts, uint32_t *n) {
+int seyir_av_parts_open(const uint8_t *data, size_t len, uint64_t frames, uint32_t want, SeyirAvParts **out, uint64_t *starts, uint32_t *n) {
     int channels = 0, rate = 0;
-    DjinnAv *probe = djinn_av_open(NULL, data, len, &channels, &rate);
+    SeyirAv *probe = seyir_av_open(NULL, data, len, &channels, &rate);
     if (!probe) return -1;
     const AVCodecParameters *par = probe->fmt->streams[probe->stream]->codecpar;
     const AVRational tb = probe->fmt->streams[probe->stream]->time_base;
@@ -286,16 +286,16 @@ int djinn_av_parts_open(const uint8_t *data, size_t len, uint64_t frames, uint32
     const int codec = par->codec_id == AV_CODEC_ID_ALAC || (par->codec_id == AV_CODEC_ID_AAC && stateless(probe->dec));
     const int ok = codec && !probe->gap && tb.num == 1 && tb.den == rate;
     const int64_t base = probe->base;
-    DjinnAvParts *f = ok ? calloc(1, sizeof *f) : NULL;
+    SeyirAvParts *f = ok ? calloc(1, sizeof *f) : NULL;
     if (f && (f->par = avcodec_parameters_alloc()) && avcodec_parameters_copy(f->par, par) < 0) avcodec_parameters_free(&f->par);
-    djinn_av_close(probe);
+    seyir_av_close(probe);
     if (!f || !f->par) goto fail;
     f->tb = tb;
     f->channels = channels;
     f->rate = rate;
     f->base = base;
 
-    DjinnAv d = {.mem = data, .mem_len = (int64_t)len};
+    SeyirAv d = {.mem = data, .mem_len = (int64_t)len};
     if (openFormat(&d, NULL) < 0) goto fail_d;
     int cap = 0;
     AVPacket *p = av_packet_alloc();
@@ -341,11 +341,11 @@ fail_d:
         avio_context_free(&d.avio);
     }
 fail:
-    djinn_av_parts_close(f);
+    seyir_av_parts_close(f);
     return -1;
 }
 
-void djinn_av_part_close(DjinnAvPart *p) {
+void seyir_av_part_close(SeyirAvPart *p) {
     if (!p) return;
     av_frame_free(&p->frame);
     avcodec_free_context(&p->dec);
@@ -353,11 +353,11 @@ void djinn_av_part_close(DjinnAvPart *p) {
 }
 
 // From frame `at` on, which a packet starts.
-int djinn_av_part_open(const DjinnAvParts *f, uint64_t at, DjinnAvPart **out) {
+int seyir_av_part_open(const SeyirAvParts *f, uint64_t at, SeyirAvPart **out) {
     int i = 0;
     while (i < f->n && f->pos[i] != (int64_t)at) i++;
     if (i == f->n) return -1;
-    DjinnAvPart *p = calloc(1, sizeof *p);
+    SeyirAvPart *p = calloc(1, sizeof *p);
     if (!p) return -1;
     p->f = f;
     p->next = i > preroll ? i - preroll : 0;
@@ -371,12 +371,12 @@ int djinn_av_part_open(const DjinnAvParts *f, uint64_t at, DjinnAvPart **out) {
     *out = p;
     return 0;
 fail:
-    djinn_av_part_close(p);
+    seyir_av_part_close(p);
     return -1;
 }
 
 // As `next`, from the packets.
-static int partNext(DjinnAvPart *p) {
+static int partNext(SeyirAvPart *p) {
     for (;;) {
         int r = avcodec_receive_frame(p->dec, p->frame);
         if (r == 0) return 1;
@@ -393,7 +393,7 @@ static int partNext(DjinnAvPart *p) {
 
 // Up to `frames` frames into `out`, 0 at the end: from `at` on, frames one
 // after the other as the whole decode has them, whatever their pts say.
-uint64_t djinn_av_part_read(DjinnAvPart *p, float *out, uint64_t frames) {
+uint64_t seyir_av_part_read(SeyirAvPart *p, float *out, uint64_t frames) {
     const int ch = p->f->channels;
     uint64_t n = 0;
     while (n < frames && !p->dead) {
@@ -403,7 +403,7 @@ uint64_t djinn_av_part_read(DjinnAvPart *p, float *out, uint64_t frames) {
             p->at = 0;
             if (partNext(p) != 1) break;
             p->have = 1;
-            // Skipped as `djinn_av_read` skips it.
+            // Skipped as `seyir_av_read` skips it.
             if (p->frame->ch_layout.nb_channels != ch) {
                 p->at = p->frame->nb_samples;
                 continue;
@@ -431,10 +431,10 @@ uint64_t djinn_av_part_read(DjinnAvPart *p, float *out, uint64_t frames) {
     return n;
 }
 
-int djinn_av_part_clean(const DjinnAvPart *p) {
+int seyir_av_part_clean(const SeyirAvPart *p) {
     return p->started && !p->gap && stateless(p->dec);
 }
 
-int djinn_av_part_noise(const DjinnAvPart *p) {
+int seyir_av_part_noise(const SeyirAvPart *p) {
     return noisy(p->dec);
 }

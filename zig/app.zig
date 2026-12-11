@@ -1,5 +1,5 @@
-//! djinn as a Mac app (zig build app): opened from the Finder, it serves
-//! with no Terminal, logs to ~/Library/Logs/djinn, opens the browser on
+//! seyir as a Mac app (zig build app): opened from the Finder, it serves
+//! with no Terminal, logs to ~/Library/Logs/seyir, opens the browser on
 //! itself, and keeps an item in the menu bar to open it again or quit.
 //! AppKit keeps the main thread; the host runs beside it.
 
@@ -12,9 +12,9 @@ var url_buf: [32]u8 = undefined;
 var url: [:0]const u8 = "";
 /// Set once the browser was opened: a host started again for another
 /// library (main.zig) does not open it twice.
-const opened_env = "DJINN_APP_OPENED";
+const opened_env = "SEYIR_APP_OPENED";
 
-/// Started from djinn.app.
+/// Started from seyir.app.
 pub fn launched(init: std.process.Init) bool {
     const exe = std.process.executablePathAlloc(init.io, init.arena.allocator()) catch return false;
     return std.mem.indexOf(u8, exe, ".app/Contents/MacOS/") != null;
@@ -29,7 +29,7 @@ pub fn run(init: std.process.Init, host: *const fn (std.process.Init) anyerror!v
     url = try std.fmt.bufPrintSentinel(&url_buf, "http://localhost:{d}/", .{port}, 0);
     logToFile(init);
     if (answers(io)) {
-        // Another djinn serves already, from a Terminal maybe.
+        // Another seyir serves already, from a Terminal maybe.
         openBrowser(io);
         return;
     }
@@ -44,7 +44,7 @@ pub fn run(init: std.process.Init, host: *const fn (std.process.Init) anyerror!v
 
 fn serve(init: std.process.Init, host: *const fn (std.process.Init) anyerror!void) void {
     host(init) catch |err| {
-        std.log.err("djinn stopped: {t}", .{err});
+        std.log.err("seyir stopped: {t}", .{err});
         std.process.exit(1);
     };
     std.process.exit(0);
@@ -75,20 +75,20 @@ fn openBrowser(io: Io) void {
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
-/// stdout and stderr to ~/Library/Logs/djinn/djinn.log; one before kept as
-/// djinn.old.log once it passes 20 MB.
+/// stdout and stderr to ~/Library/Logs/seyir/seyir.log; one before kept as
+/// seyir.old.log once it passes 20 MB.
 fn logToFile(init: std.process.Init) void {
     const io = init.io;
     const home = init.environ_map.get("HOME") orelse return;
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir = std.fmt.bufPrint(&buf, "{s}/Library/Logs/djinn", .{home}) catch return;
+    const dir = std.fmt.bufPrint(&buf, "{s}/Library/Logs/seyir", .{home}) catch return;
     var d = Io.Dir.cwd().createDirPathOpen(io, dir, .{}) catch return;
     defer d.close(io);
-    if (d.statFile(io, "djinn.log", .{})) |st| {
-        if (st.size > 20 << 20) d.rename("djinn.log", d, "djinn.old.log", io) catch {};
+    if (d.statFile(io, "seyir.log", .{})) |st| {
+        if (st.size > 20 << 20) d.rename("seyir.log", d, "seyir.old.log", io) catch {};
     } else |_| {}
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const p = std.fmt.bufPrintSentinel(&path_buf, "{s}/djinn.log", .{dir}, 0) catch return;
+    const p = std.fmt.bufPrintSentinel(&path_buf, "{s}/seyir.log", .{dir}, 0) catch return;
     const fd = std.c.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, @as(std.c.mode_t, 0o644));
     if (fd < 0) return;
     _ = std.c.dup2(fd, 1);
@@ -156,8 +156,8 @@ fn menuBar() void {
     // Accessory: no Dock icon, no menus of its own.
     msg(void, app, "setActivationPolicy:", .{@as(isize, 1)});
 
-    const Delegate = objc_allocateClassPair(cls("NSObject"), "DjinnDelegate", 0);
-    _ = class_addMethod(Delegate, sel("openDjinn:"), @ptrCast(&openAction), "v@:@");
+    const Delegate = objc_allocateClassPair(cls("NSObject"), "SeyirDelegate", 0);
+    _ = class_addMethod(Delegate, sel("openSeyir:"), @ptrCast(&openAction), "v@:@");
     _ = class_addMethod(Delegate, sel("applicationShouldHandleReopen:hasVisibleWindows:"), @ptrCast(&reopen), "B@:@B");
     objc_registerClassPair(Delegate);
     const delegate = msg(Id, msg(Id, Delegate, "alloc", .{}), "init", .{});
@@ -167,19 +167,19 @@ fn menuBar() void {
     // NSVariableStatusItemLength
     const status = msg(Id, msg(Id, bar, "statusItemWithLength:", .{@as(f64, -1)}), "retain", .{});
     const button = msg(Id, status, "button", .{});
-    const image = msg(Id, cls("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", .{ str("music.note"), str("djinn") });
+    const image = msg(Id, cls("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", .{ str("music.note"), str("seyir") });
     msg(void, image, "setTemplate:", .{true});
     msg(void, button, "setImage:", .{image});
 
     const menu = msg(Id, msg(Id, cls("NSMenu"), "alloc", .{}), "init", .{});
     var title: [40]u8 = undefined;
-    msg(void, menu, "addItem:", .{item(std.fmt.bufPrintSentinel(&title, "djinn · localhost:{d}", .{port}, 0) catch "djinn", null, "")});
+    msg(void, menu, "addItem:", .{item(std.fmt.bufPrintSentinel(&title, "seyir · localhost:{d}", .{port}, 0) catch "seyir", null, "")});
     msg(void, menu, "addItem:", .{msg(Id, cls("NSMenuItem"), "separatorItem", .{})});
-    const open = item("Open djinn", sel("openDjinn:"), "o");
+    const open = item("Open seyir", sel("openSeyir:"), "o");
     msg(void, open, "setTarget:", .{delegate});
     msg(void, menu, "addItem:", .{open});
     msg(void, menu, "addItem:", .{msg(Id, cls("NSMenuItem"), "separatorItem", .{})});
-    msg(void, menu, "addItem:", .{item("Quit djinn", sel("terminate:"), "q")});
+    msg(void, menu, "addItem:", .{item("Quit seyir", sel("terminate:"), "q")});
     msg(void, status, "setMenu:", .{menu});
 
     msg(void, app, "run", .{});

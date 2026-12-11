@@ -1,5 +1,5 @@
 .{
-    .name = .djinn,
+    .name = .seyir,
     .version = "0.1.0",
     .dependencies = .{
         .pffft = .{
@@ -45,7 +45,7 @@
             .lazy = true,
         },
     },
-    .fingerprint = 0xe879cb2e8d2b3816,
+    .fingerprint = 0x25bcf9124c3cde55,
     .minimum_zig_version = "0.17.1",
     .paths = .{ "build.zig", "build.zig.zon", "zig", "web" },
 }

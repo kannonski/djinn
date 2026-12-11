@@ -1,7 +1,7 @@
 {
   "id": "shared-reverb-wash",
   "name": "Reverb wash",
-  "author": "djinn",
+  "author": "seyir",
   "bars": 8,
   "stems": false,
   "a": { "gain": [6, 8, 1, 0], "low": [4, 4, 1, 0] },

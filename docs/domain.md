@@ -1,24 +1,24 @@
-# djinn's domain
+# seyir's domain
 
-The words djinn uses on screen and in code. The code name follows when it differs.
+The words seyir uses on screen and in code. The code name follows when it differs.
 
 ## Music
 
-- **Track**: a piece of music in the library, with what djinn found in it ahead of time: beats, bars, sections, key, styles.
-- **Bar** and **bar 1**: bars are counted from bar 1. When djinn gets bar 1 wrong, the DJ moves it with the beat counter (`bar_one`, `bar_shift`).
+- **Track**: a piece of music in the library, with what seyir found in it ahead of time: beats, bars, sections, key, styles.
+- **Bar** and **bar 1**: bars are counted from bar 1. When seyir gets bar 1 wrong, the DJ moves it with the beat counter (`bar_one`, `bar_shift`).
 - **Phrase**: 8 bars counted from bar 1.
-- **Section**: a stretch of a track that starts on a bar, such as an intro, a drop or a breakdown. Its name is shown only when djinn is sure of it. The DJ can rename, merge or split them; theirs are kept with the track.
+- **Section**: a stretch of a track that starts on a bar, such as an intro, a drop or a breakdown. Its name is shown only when seyir is sure of it. The DJ can rename, merge or split them; theirs are kept with the track.
 
 ## Library
 
 - **Library**: the DJ's music and their work on it, whichever sources its tracks come from.
 - **Source**: where tracks come from. It is either a **folder**, on this computer or a drive such as the T7, or a **server**, such as villaelwy. Sources are added in Settings → Library. Each source has its own line under Library in the tree, and a tap on it shows only its tracks. A source can be hidden: its tracks then leave the list, search, picks and the journey.
-- **Home**: the folder that holds the library's `.djinn`. It keeps the analysis of the folders, a copy of each server's analysis, the DJ's work, and the tracks downloaded from servers. The DJ's work is hot cues, bar 1, the sections they changed, gigs, crates and history. It includes their work on a server's tracks, so djinn only ever reads from a server.
+- **Home**: the folder that holds the library's `.seyir`. It keeps the analysis of the folders, a copy of each server's analysis, the DJ's work, and the tracks downloaded from servers. The DJ's work is hot cues, bar 1, the sections they changed, gigs, crates and history. It includes their work on a server's tracks, so seyir only ever reads from a server.
 - **Local** and **stream**: a track in a folder is local, and a track on a server is stream, marked ☁. A track that is in both, with the same audio, shows once and plays from the folder.
 - **Stream**: a stream track loads while its server answers. It comes in whole, then plays like a local track. If the server does not allow downloads, the track is held in memory only.
 - **Download**: only where the server allows it. Tracks that were played stay on this computer for a while (the cache). **Download** on a gig or crate copies its stream tracks into the home ahead, for good. They then play without the server and travel to gigs with the home, like Serato's Offline Locker. Downloaded tracks are marked ☁✓, and the gig or crate counts those that play without a server until all do. **Remove download** lets them go, unless another gig or crate downloads them.
 - **Offline**: a server that does not answer. Its tracks stay listed with their analysis, but those that are neither downloaded nor in the cache are greyed out and do not load.
-- **Who analyses what**: a server analyses its own tracks, and djinn analyses the tracks in folders. Neither one redoes the other's work.
+- **Who analyses what**: a server analyses its own tracks, and seyir analyses the tracks in folders. Neither one redoes the other's work.
 
 ## Decks
 

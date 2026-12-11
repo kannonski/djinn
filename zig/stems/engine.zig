@@ -84,7 +84,7 @@ pub fn choose(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, home: ?[
     return p.backend;
 }
 
-/// `b`, or for auto djinn-stems' kept pick (whichever djinn-stems timed it),
+/// `b`, or for auto seyir-stems' kept pick (whichever seyir-stems timed it),
 /// else MLX where built in, else ONNX Runtime on the CPU: SCNet's engine.
 pub fn resolve(io: Io, arena: std.mem.Allocator, home: ?[]const u8, b: Backend) Backend {
     if (b != .auto) return b;
@@ -94,7 +94,7 @@ pub fn resolve(io: Io, arena: std.mem.Allocator, home: ?[]const u8, b: Backend) 
 
 fn stemsPick(io: Io, arena: std.mem.Allocator, home: ?[]const u8) ?Backend {
     const h = home orelse return null;
-    const path = std.fmt.allocPrint(arena, "{s}/.cache/djinn/stems-engine", .{h}) catch return null;
+    const path = std.fmt.allocPrint(arena, "{s}/.cache/seyir/stems-engine", .{h}) catch return null;
     const f = store.read(io, arena, path, .limited(4096)) catch return null;
     // The last line: the build that timed it last.
     var last: ?[]const u8 = null;
@@ -106,9 +106,9 @@ fn stemsPick(io: Io, arena: std.mem.Allocator, home: ?[]const u8) ?Backend {
     return if (b == .auto) null else b;
 }
 
-/// Where tool `name` keeps its pick: ~/.cache/djinn/<name>-engine, a line
-/// "<id> <backend> <ms>" for each program that times it (djinn-moods, and
-/// djinn-styles for its --moods), the id being the program's size and time,
+/// Where tool `name` keeps its pick: ~/.cache/seyir/<name>-engine, a line
+/// "<id> <backend> <ms>" for each program that times it (seyir-moods, and
+/// seyir-styles for its --moods), the id being the program's size and time,
 /// so that a new build times again.
 pub const Kept = struct { path: []const u8, id: []const u8 };
 
@@ -117,7 +117,7 @@ pub fn keptAt(io: Io, arena: std.mem.Allocator, home: ?[]const u8, name: []const
     const exe = std.process.executablePathAlloc(io, arena) catch return null;
     const st = Io.Dir.cwd().statFile(io, exe, .{}) catch return null;
     return .{
-        .path = std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}-engine", .{ h, name }) catch return null,
+        .path = std.fmt.allocPrint(arena, "{s}/.cache/seyir/{s}-engine", .{ h, name }) catch return null,
         .id = std.fmt.allocPrint(arena, "{d}.{d}", .{ st.size, st.mtime.toNanoseconds() }) catch return null,
     };
 }
@@ -184,7 +184,7 @@ pub fn exists(io: Io, path: []const u8) bool {
 /// ONNX Runtime, or why not, said once.
 pub fn runtime(gpa: std.mem.Allocator, io: Io, home: ?[]const u8, p: ort.Provider) !ort.Runtime {
     var rt = ort.Runtime.open(gpa, io, home) catch |err| {
-        std.debug.print("No ONNX Runtime found ({t}): put its library beside the tool or in ~/.cache/djinn/onnxruntime/, or set DJINN_ORT.\n", .{err});
+        std.debug.print("No ONNX Runtime found ({t}): put its library beside the tool or in ~/.cache/seyir/onnxruntime/, or set SEYIR_ORT.\n", .{err});
         return err;
     };
     if (!rt.offers(p)) {
@@ -195,9 +195,9 @@ pub fn runtime(gpa: std.mem.Allocator, io: Io, home: ?[]const u8, p: ort.Provide
     return rt;
 }
 
-/// ~/.cache/djinn/`name`, a graph for ONNX Runtime, or how to make it.
+/// ~/.cache/seyir/`name`, a graph for ONNX Runtime, or how to make it.
 pub fn graph(io: Io, arena: std.mem.Allocator, home: ?[]const u8, name: []const u8) ![]const u8 {
-    const p = try std.fmt.allocPrint(arena, "{s}/.cache/djinn/{s}", .{ home orelse "~", name });
+    const p = try std.fmt.allocPrint(arena, "{s}/.cache/seyir/{s}", .{ home orelse "~", name });
     if (Io.Dir.cwd().access(io, p, .{})) |_| return p else |_| {}
     std.debug.print("No {s} for ONNX Runtime: docs/porting.md says how to make it.\n", .{p});
     return error.NoGraph;

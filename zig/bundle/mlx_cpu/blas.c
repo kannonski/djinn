@@ -1,6 +1,6 @@
 // CBLAS for MLX on Linux from the BLAS this computer has (OpenBLAS by
 // default), loaded at first use: the tools link none, so they start without.
-// The bundle links OpenBLAS in instead (DJINN_BLAS_STATIC).
+// The bundle links OpenBLAS in instead (SEYIR_BLAS_STATIC).
 #include <dlfcn.h>
 #if defined(__x86_64__)
 #include <cpuid.h>
@@ -52,7 +52,7 @@ static void coretype(void) {
 #endif
 }
 
-#if defined(DJINN_BLAS_STATIC)
+#if defined(SEYIR_BLAS_STATIC)
 // Before OpenBLAS's own constructor reads them.
 __attribute__((constructor(101))) static void early(void) {
   coretype();
@@ -63,7 +63,7 @@ static void load(void) {
   coretype();
   // MLX's CPU work is one thread; OpenBLAS's own gain 7% for ten times the CPU.
   setenv("OPENBLAS_NUM_THREADS", "1", 0);
-  const char* names[] = {getenv("DJINN_BLAS"), "libopenblas.so.0", "libopenblas.so", "libblas.so.3", "libmkl_rt.so.2", "libmkl_rt.so"};
+  const char* names[] = {getenv("SEYIR_BLAS"), "libopenblas.so.0", "libopenblas.so", "libblas.so.3", "libmkl_rt.so.2", "libmkl_rt.so"};
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
     if (!names[i]) continue;
     void* h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
@@ -74,7 +74,7 @@ static void load(void) {
     if (blas.sgemm && blas.dgemm && blas.cgemm) return;
     dlclose(h);
   }
-  fail("djinn's models on the CPU need a BLAS: install OpenBLAS (libopenblas0 on Debian and Ubuntu, openblas elsewhere), or name its library in DJINN_BLAS.\n");
+  fail("seyir's models on the CPU need a BLAS: install OpenBLAS (libopenblas0 on Debian and Ubuntu, openblas elsewhere), or name its library in SEYIR_BLAS.\n");
 }
 
 void cblas_sgemm(enum CBLAS_ORDER o, enum CBLAS_TRANSPOSE ta, enum CBLAS_TRANSPOSE tb, int m, int n, int k, float alpha, const float* a, int lda, const float* b, int ldb, float beta, float* c, int ldc) {
@@ -93,6 +93,6 @@ void cblas_cgemm(enum CBLAS_ORDER o, enum CBLAS_TRANSPOSE ta, enum CBLAS_TRANSPO
 }
 #endif
 
-#define DJINN_LAPACK_STUB(f) \
-  void f(void) { fail("djinn's MLX has no LAPACK (" #f "): its linear algebra is left out.\n"); }
-DJINN_LAPACK(DJINN_LAPACK_STUB)
+#define SEYIR_LAPACK_STUB(f) \
+  void f(void) { fail("seyir's MLX has no LAPACK (" #f "): its linear algebra is left out.\n"); }
+SEYIR_LAPACK(SEYIR_LAPACK_STUB)

@@ -38,13 +38,13 @@
     const on = !!R?.on;
     if (was && !on && R) {
       if (R.failed) toast(`Recording stopped: ${R.failed}`);
-      else if (R.file) toast(`Saved ${R.file} in Music/djinn Recordings`, true);
+      else if (R.file) toast(`Saved ${R.file} in Music/seyir Recordings`, true);
     }
     was = on;
   });
 
   const title = $derived(
-    !R ? '' : !R.can ? 'The Rane mixes the decks: djinn does not hear the mix to record it' : R.on ? `Recording ${R.file}${R.gaps > 0 ? ` · ${R.gaps.toFixed(1)} s lost to a slow disk` : ''}` : 'Record the set',
+    !R ? '' : !R.can ? 'The Rane mixes the decks: seyir does not hear the mix to record it' : R.on ? `Recording ${R.file}${R.gaps > 0 ? ` · ${R.gaps.toFixed(1)} s lost to a slow disk` : ''}` : 'Record the set',
   );
 </script>
 

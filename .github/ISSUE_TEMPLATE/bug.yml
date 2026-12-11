@@ -1,12 +1,12 @@
 name: Something's wrong
-description: djinn did something it shouldn't, or didn't do what it should.
+description: seyir did something it shouldn't, or didn't do what it should.
 labels: [bug]
 body:
   - type: textarea
     id: what
     attributes:
       label: What happened
-      description: What you did, what you expected, what djinn did instead.
+      description: What you did, what you expected, what seyir did instead.
     validations:
       required: true
   - type: input
@@ -19,11 +19,11 @@ body:
   - type: input
     id: version
     attributes:
-      label: djinn version
-      description: The commit (git rev-parse --short HEAD) or "djinn.app from <date>".
+      label: seyir version
+      description: The commit (git rev-parse --short HEAD) or "seyir.app from <date>".
   - type: textarea
     id: log
     attributes:
       label: Log
-      description: The lines around it, from the terminal or ~/Library/Logs/djinn/djinn.log.
+      description: The lines around it, from the terminal or ~/Library/Logs/seyir/seyir.log.
       render: text

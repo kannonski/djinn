@@ -3,11 +3,11 @@
 //! spectrogram made here on the CPU as maest.zig makes it on MLX.
 
 const std = @import("std");
-const djinn = @import("djinn");
+const seyir = @import("seyir");
 const ort = @import("ort.zig");
 const store = @import("store.zig");
 const maest = @import("maest.zig");
-const fft = djinn.fft;
+const fft = seyir.fft;
 const Allocator = std.mem.Allocator;
 
 /// Beside model.safetensors and config.json.
