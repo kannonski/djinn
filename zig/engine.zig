@@ -1683,10 +1683,10 @@ pub const Proc = struct {
         var rates = out;
         var lr: f64 = l_rate;
         if (p.glide) |g| {
-            // Leader beats per frame, from the leader's tempo to the follower's own.
+            // From the leader's tempo to the follower's own, by whole-track
+            // tempi when known (`span`): a stray beat would send it flying.
             const x = sync.smoothstep((beat[l] - g.start) / g.beats);
-            const omega = (1 - x) * g.rate0 / lg.period(pos[l]) + x / (fg.period(pos[f]) * p.ratio);
-            lr = omega * lg.period(pos[l]);
+            lr = (1 - x) * g.rate0 + x / (p.ratio * span);
             if (x >= 1) {
                 p.glide = null;
                 p.ratio = 1 / p.ratio;
@@ -1704,7 +1704,8 @@ pub const Proc = struct {
         const l_beats = lg.at(p.place(l) + mf * lr) - pos[l];
         const f_end = pos[f] - sync.phase(beat[f] - p.ratio * beat[l]) + p.ratio * l_beats;
         const need = (fg.frameAt(f_end) - p.place(f)) / mf;
-        const tempo = p.ratio * lr / lg.period(pos[l]) * fg.period(pos[f]);
+        // The beats lined up by a nudge, around the tempo `span` gives.
+        const tempo = p.ratio * lr * span;
         if (p.vin[f]) {
             const motor = p.ratio * lr * span;
             const rate = std.math.clamp(need, motor * (1 - max_nudge), motor * (1 + max_nudge));
@@ -3161,6 +3162,110 @@ test "a handover glides to the follower's tempo and hands it the lead" {
     const r = try clickFrames(gpa, y, 1);
     defer gpa.free(r);
     for (r[0 .. r.len - 2], r[1 .. r.len - 1], r[2..]) |a, b, c| try std.testing.expect(@abs((c - b) / (b - a) - 1) < 0.0065);
+}
+
+test "a handover keeps both tempi through a beat tracker's stray beats" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    e.sample_rate.store(44100, .monotonic);
+    var ba: [64]f32 = undefined;
+    const ta = try clickTrack(gpa, steadyBeats(&ba, 0.1, 125), 0, 30);
+    ta.analysis.bpm = 125;
+    try e.load(0, ta);
+    // B at 108 bpm, its tracker finding a beat that is not there 0.08 s
+    // after every eighth.
+    var real: [48]f32 = undefined;
+    var bb: [54]f32 = undefined;
+    var n: usize = 0;
+    for (steadyBeats(&real, 0.2, 108), 0..) |b, i| {
+        bb[n] = b;
+        n += 1;
+        if (i % 8 != 4) continue;
+        bb[n] = b + 0.08;
+        n += 1;
+    }
+    const tb = try clickTrack(gpa, bb[0..n], 1, 30);
+    for (bb[0..n]) |b| if (std.mem.indexOfScalar(f32, &real, b) == null) {
+        tb.samples[2 * @as(usize, @intFromFloat(@round(b * 44100))) + 1] = 0;
+    };
+    tb.analysis.bpm = 108;
+    try e.load(1, tb);
+    e.play(0, true);
+    e.setSync(1, true);
+    e.play(1, true);
+    const y0 = try renderSecs(gpa, &e, proc, 2);
+    defer gpa.free(y0);
+    e.handover(1, 16);
+
+    // Each deck's rate stays between A's tempo and B's, give or take a
+    // nudge: A glides to 108, B from following A's 125 to its own.
+    const lo = [2]f64{ 108.0 / 125.0, 1 };
+    const hi = [2]f64{ 1, 125.0 / 108.0 };
+    const y = try gpa.alloc(f32, 2 * 256);
+    defer gpa.free(y);
+    for (0..12 * 44100 / 256) |_| {
+        proc.render(&e, y, 2);
+        for (0..2) |d| {
+            const rate = 1 + e.decks[d].pitch.load(.monotonic);
+            try std.testing.expect(rate >= lo[d] * (1 - max_nudge) - 1e-3 and rate <= hi[d] * (1 + max_nudge) + 1e-3);
+        }
+    }
+    try std.testing.expect(e.decks[0].sync.load(.monotonic) and !e.decks[1].sync.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 0), e.decks[1].pitch.load(.monotonic));
+}
+
+test "a handover at half time: B at 62 under A's 128, then A at twice B's" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    e.sample_rate.store(44100, .monotonic);
+    var ba: [64]f32 = undefined;
+    const ta = try clickTrack(gpa, steadyBeats(&ba, 0.1, 128), 0, 30);
+    ta.analysis.bpm = 128;
+    try e.load(0, ta);
+    // B's tracker too finds a beat that is not there now and then.
+    var real: [30]f32 = undefined;
+    var bb: [34]f32 = undefined;
+    var n: usize = 0;
+    for (steadyBeats(&real, 0.2, 62), 0..) |b, i| {
+        bb[n] = b;
+        n += 1;
+        if (i % 8 != 4) continue;
+        bb[n] = b + 0.1;
+        n += 1;
+    }
+    const tb = try clickTrack(gpa, bb[0..n], 1, 30);
+    for (bb[0..n]) |b| if (std.mem.indexOfScalar(f32, &real, b) == null) {
+        tb.samples[2 * @as(usize, @intFromFloat(@round(b * 44100))) + 1] = 0;
+    };
+    tb.analysis.bpm = 62;
+    try e.load(1, tb);
+    e.play(0, true);
+    e.setSync(1, true);
+    e.play(1, true);
+    const y0 = try renderSecs(gpa, &e, proc, 2);
+    defer gpa.free(y0);
+    e.handover(1, 16);
+
+    // A glides to 124, twice B's 62; B from 64, half A's 128, to its own.
+    const lo = [2]f64{ 124.0 / 128.0, 1 };
+    const hi = [2]f64{ 1, 128.0 / 124.0 };
+    const y = try gpa.alloc(f32, 2 * 256);
+    defer gpa.free(y);
+    for (0..12 * 44100 / 256) |_| {
+        proc.render(&e, y, 2);
+        for (0..2) |d| {
+            const rate = 1 + e.decks[d].pitch.load(.monotonic);
+            try std.testing.expect(rate >= lo[d] * (1 - max_nudge) - 1e-3 and rate <= hi[d] * (1 + max_nudge) + 1e-3);
+        }
+    }
+    try std.testing.expect(e.decks[0].sync.load(.monotonic) and !e.decks[1].sync.load(.monotonic));
+    try std.testing.expectApproxEqAbs(@as(f32, 124.0 / 128.0 - 1), e.decks[0].pitch.load(.monotonic), max_nudge + 1e-3);
 }
 
 /// Clicks on channel `c` at `beats`, each 0.5 plus 0.03 per beat (mod 16),

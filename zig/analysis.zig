@@ -231,17 +231,24 @@ fn medianStep(gpa: Allocator, t: []const f64) !f64 {
     return d[d.len / 2];
 }
 
-/// `b` less each beat squeezed between two others a beat apart.
+/// `b` less each beat squeezed in: between two others a beat apart, or so
+/// close to another that no beat can be between them.
 fn dropExtras(gpa: Allocator, b: []const f64, period: f64) ![]f64 {
     var out: std.ArrayList(f64) = .empty;
     errdefer out.deinit(gpa);
     try out.appendSlice(gpa, b);
     var i: usize = 1;
-    while (i + 1 < out.items.len) {
-        const x = out.items[i] - out.items[i - 1];
-        const y = out.items[i + 1] - out.items[i];
+    while (i < out.items.len) {
+        const t = out.items;
+        const x = t[i] - t[i - 1];
+        const y = if (i + 1 < t.len) t[i + 1] - t[i] else std.math.inf(f64);
         if (x < 0.7 * period and y < 0.7 * period and @abs(x + y - period) < 0.25 * period) {
             _ = out.orderedRemove(i);
+        } else if (x < 0.4 * period) {
+            // Of its two ends, the one whose going leaves a step nearer a beat.
+            const drop_last = if (i + 1 < t.len) @abs(t[i + 1] - t[i - 1] - period) else std.math.inf(f64);
+            const drop_first = if (i >= 2) @abs(t[i] - t[i - 2] - period) else std.math.inf(f64);
+            _ = out.orderedRemove(if (drop_first < drop_last) i - 1 else i);
         } else i += 1;
     }
     return out.toOwnedSlice(gpa);
@@ -1337,6 +1344,30 @@ test "drifting beats, downbeats in half bars for a while and a bar of 2 halfway:
     try testing.expectEqual(1, short);
     try testing.expectEqual(0, a.downbeats[0]);
     try testing.expectEqual(398, a.downbeats[a.downbeats.len - 1]);
+}
+
+test "drifting beats with a stray just after every 16th, the next beat early: one grid beat a beat" {
+    const gpa = testing.allocator;
+    var beats: std.ArrayList(f64) = .empty;
+    defer beats.deinit(gpa);
+    var downs: std.ArrayList(f64) = .empty;
+    defer downs.deinit(gpa);
+    var t: f64 = 0.1;
+    for (0..400) |k| {
+        const p = 60.0 / (123.0 + 3.0 * @sin(@as(f64, @floatFromInt(k)) / 40));
+        // As a tracker hears a busy break: 0.18 of a beat, then 0.77 to the next.
+        try beats.append(gpa, if (k % 16 == 6) t - 0.05 * p else t);
+        if (k % 16 == 5) try beats.append(gpa, t + 0.18 * p);
+        if (k % 4 == 0) try downs.append(gpa, t);
+        t += p;
+    }
+    var a: Analysis = .{ .sample_rate = 44100, .duration_secs = @floatCast(t), .bpm = 0, .beat_offset_secs = 0, .steady = false, .beats = &.{}, .key = undefined, .loudness_dbfs = 0, .peak_dbfs = 0, .waveform = &.{} };
+    defer a.deinit(gpa);
+    try a.useBeats(gpa, .{ .beats = beats.items, .downbeats = downs.items });
+    try testing.expect(!a.steady);
+    try testing.expectEqual(400, a.beats.len);
+    const p = 60 / a.bpm;
+    for (a.beats[0 .. a.beats.len - 1], a.beats[1..]) |x, y| try testing.expect(@abs((y - x) / p - 1) < 0.1);
 }
 
 test "network beats on 20 ms frames, one missed and one stray: the 122 bpm grid and its bars" {
