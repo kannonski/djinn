@@ -177,6 +177,14 @@ rect.trgrab { fill: transparent; cursor: grab; }
 .rane path:hover { fill: #3a3c44; }
 .rane path.on { fill: #ffb02055; stroke: var(--acc); }
 .smap { display: flex; flex-direction: column; }
+.kmap { width: 100%; border-collapse: collapse; font-size: .8rem; }
+.kmap th { text-align: left; font-size: .62rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); padding: 0 .4rem .4rem; }
+.kmap td { padding: .35rem .4rem; border-top: 1px solid var(--line); white-space: nowrap; }
+.kmap td:first-child { color: var(--dim); white-space: normal; }
+kbd {
+  display: inline-block; min-width: 1.5em; margin-right: .25rem; padding: .05rem .35rem; border-radius: 5px; text-align: center;
+  font: inherit; font-size: .72rem; font-weight: 700; color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-bottom-width: 2px;
+}
 .smap button {
   appearance: none; cursor: pointer; font: inherit; color: var(--ink); background: none; border: 0; border-radius: 9px; text-align: left;
   display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr); gap: .8rem; padding: .5rem .6rem; box-shadow: inset 0 -1px 0 #ffffff0a;

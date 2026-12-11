@@ -1,8 +1,3 @@
-<script module lang="ts">
-  // The auto loop's length per deck, as on the Rane: 4 beats, halved or doubled.
-  const size = $state<Record<string, number>>({ a: 4, b: 4 });
-</script>
-
 <script lang="ts">
   // A deck's loop: IN, then OUT loops back to it (whole beats with quantize);
   // reloop ends it or takes it up again; the auto loop plays its length from
@@ -11,7 +6,7 @@
   import type { DeckId } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
   import { beatAt, decks } from '../lib/track.svelte';
-  import { clamp } from '../lib/util';
+  import { autoLoop, loopSize as size, resizeLoop } from '../lib/loop.svelte';
   import Icon from './Icon.svelte';
 
   // block: 3 × 2 beside the pads; row: one line; mini: the loop's state alone.
@@ -38,16 +33,6 @@
     return n.toFixed(1);
   }
   const shown = $derived(looping && beats != null ? label(beats) : label(size[d]));
-
-  function auto() {
-    if (looping) return send({ type: 'reloop', deck: d });
-    send({ type: 'loop', deck: d, value: size[d] });
-  }
-  // The engine scales the loop itself: two quick presses make it four times as long.
-  function resize(by: number) {
-    size[d] = clamp(size[d] * by, 1 / 32, 64);
-    if (looping) send({ type: 'loop_scale', deck: d, value: by });
-  }
 </script>
 
 {#if look === 'mini'}
@@ -68,8 +53,8 @@
       title={looping ? 'Exit the loop' : 'Reloop'}
       onclick={() => send({ type: 'reloop', deck: d })}>{#if looping}EXIT{:else}<Icon name="repeat" />{/if}</button
     >
-    <button class="lpb" disabled={!grid} title="Halve the loop" onclick={() => resize(0.5)}>½</button>
-    <button class="lpb n" class:lit={looping} aria-pressed={looping} disabled={!grid} title={looping ? 'Exit the loop' : `Loop ${shown} beats`} onclick={auto}>{shown}</button>
-    <button class="lpb" disabled={!grid} title="Double the loop" onclick={() => resize(2)}>×2</button>
+    <button class="lpb" disabled={!grid} title="Halve the loop" onclick={() => resizeLoop(d, 0.5)}>½</button>
+    <button class="lpb n" class:lit={looping} aria-pressed={looping} disabled={!grid} title={looping ? 'Exit the loop' : `Loop ${shown} beats`} onclick={() => autoLoop(d)}>{shown}</button>
+    <button class="lpb" disabled={!grid} title="Double the loop" onclick={() => resizeLoop(d, 2)}>×2</button>
   </div>
 {/if}

@@ -34,6 +34,8 @@ page it serves, on the same computer or on a phone on the same Wi-Fi.
 - **18 effects** in a rack of six, on the beat.
 - **Controllers**: a Rane ONE MKII with its motor platters, or any MIDI
   controller described in a JSON file in [controllers/](controllers/).
+- **Keyboard**: play, cue, sync, hot cues and loops, deck A under the left
+  hand and B under the right, on any layout (Settings → Controls, or `?`).
 - **Phone**: scan the QR code in Settings to play from a phone.
 - **Recording**: REC records the set to a 24-bit WAV with its tracklist and
   a cue sheet, in Music/djinn Recordings.

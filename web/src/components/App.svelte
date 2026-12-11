@@ -17,6 +17,7 @@
   import Rack from './Rack.svelte';
   import Phone from './Phone.svelte';
   import Icon from './Icon.svelte';
+  import { keyDown, keyUp, letGo } from '../lib/keys.svelte';
 
   const phone = $derived(phoneView());
   $effect(() => void document.body.classList.toggle('phone', phone));
@@ -67,6 +68,7 @@
     {/if}
   </div>
 {/if}
+<svelte:window onkeydown={(e) => !phone && keyDown(e)} onkeyup={keyUp} onblur={letGo} />
 <Settings />
 <TrackInfo />
 {#if ui.toast}<div id="toast" class:ok={ui.toastOk} transition:rise>{ui.toast}</div>{/if}

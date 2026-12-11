@@ -2,7 +2,8 @@
   // Settings: a drawer on the Mac, a sheet on a phone.
   import { S, live, send } from '../lib/live.svelte';
   import { FX_GROUPS, FX_KINDS, isFav, type Pass } from '../lib/protocol';
-  import { LAYOUT_NAME, LAYOUTS, SECS, setLayout, setPhase, setPicks, setRack, setSec, setWave, toast, ui, type Layout, type PhaseLook, type PicksLook, type Sec } from '../lib/ui.svelte';
+  import { LAYOUT_NAME, LAYOUTS, phoneView, SECS, setLayout, setPhase, setPicks, setRack, setSec, setWave, toast, ui, type Layout, type PhaseLook, type PicksLook, type Sec } from '../lib/ui.svelte';
+  import { KEY_ROWS, keyName } from '../lib/keys.svelte';
   import { COL } from '../lib/wave';
   import { qr } from '../lib/qr';
   import { dim, drawer } from '../lib/motion';
@@ -28,14 +29,14 @@
 
   const ICON: Record<Sec, IconName> = {
     audio: 'volume-2',
-    ctrl: 'disc-3',
+    ctrl: 'keyboard',
     lib: 'library',
     look: 'eye',
     fx: 'wand-sparkles',
     mix: 'arrow-right-left',
     phones: 'smartphone',
   };
-  const NAME: Record<Sec, string> = { audio: 'Audio', ctrl: 'Controller', lib: 'Library', look: 'Display', fx: 'Effects', mix: 'Transitions', phones: 'Phones' };
+  const NAME: Record<Sec, string> = { audio: 'Audio', ctrl: 'Controls', lib: 'Library', look: 'Display', fx: 'Effects', mix: 'Transitions', phones: 'Phones' };
   const rk = $derived(S()?.rack);
   const C = $derived(S()?.computer);
   const ENGINE: Record<string, string> = { mlx: 'Apple GPU', cuda: 'NVIDIA GPU', directml: 'GPU', coreml: 'Mac GPU', cpu: 'CPU' };
@@ -46,7 +47,8 @@
     C?.tier === 'offline' ? [(C.speed ?? 0) < C.need ? `${times(C.speed ?? 0)} of ${C.need}×` : '', C.memory_gb < C.light_gb ? `${C.memory_gb} of ${C.light_gb} GB` : ''].filter(Boolean).join(' · ') : '',
   );
   const favs = $derived(rk ? FX_KINDS.filter((k) => isFav(rk, k)).length : 0);
-  const shown = $derived(SECS.filter((s) => s !== 'ctrl' || info?.controller));
+  // The keyboard's map is for the desk; on a phone, only a controller's.
+  const shown = $derived(SECS.filter((s) => s !== 'ctrl' || info?.controller || !phoneView()));
   const sec = $derived(shown.includes(ui.sec) ? ui.sec : 'audio');
 
   async function loadInfo() {
@@ -253,19 +255,36 @@
             </button>
           {/each}
         </div>
-      {:else if sec === 'ctrl' && info?.controller}
-        <div class="scard on static">
-          <Icon name="disc-3" /><b>{info.controller}</b><span class="sdot"></span>
-        </div>
-        <svg class="rane" viewBox="0 0 440 230" aria-hidden="true">
-          <rect x="1" y="1" width="438" height="228" rx="16" />
-          {#each RANE as [id, d]}<path class:on={part === id} {d} role="presentation" onclick={() => (part = id)} />{/each}
-        </svg>
-        <div class="smap">
-          {#each MAP as [id, what, does]}
-            <button class:on={part === id} onclick={() => (part = id)}><b>{what}</b><span>{does}</span></button>
-          {/each}
-        </div>
+      {:else if sec === 'ctrl'}
+        {#if info?.controller}
+          <div class="scard on static">
+            <Icon name="disc-3" /><b>{info.controller}</b><span class="sdot"></span>
+          </div>
+          <svg class="rane" viewBox="0 0 440 230" aria-hidden="true">
+            <rect x="1" y="1" width="438" height="228" rx="16" />
+            {#each RANE as [id, d]}<path class:on={part === id} {d} role="presentation" onclick={() => (part = id)} />{/each}
+          </svg>
+          <div class="smap">
+            {#each MAP as [id, what, does]}
+              <button class:on={part === id} onclick={() => (part = id)}><b>{what}</b><span>{does}</span></button>
+            {/each}
+          </div>
+        {/if}
+        {#if !phoneView()}
+          <h3>Keyboard</h3>
+          <table class="kmap">
+            <thead><tr><th></th><th>Deck A</th><th>Deck B</th></tr></thead>
+            <tbody>
+              {#each KEY_ROWS as [what, keys] (what)}
+                <tr>
+                  <td>{what}</td>
+                  {#each ['a', 'b'] as const as d (d)}<td>{#each keys(d) as c (c)}<kbd>{keyName(c)}</kbd>{/each}</td>{/each}
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+          <small class="shint">Keys by where they sit, whatever the layout: deck A under the left hand, B under the right. <kbd>?</kbd> opens this page.</small>
+        {/if}
       {:else if sec === 'lib'}
         <h3>Folder</h3>
         <div class="scards">

@@ -178,6 +178,9 @@ export type Command =
   | { type: 'seek'; deck: DeckId; secs: number }
   | { type: 'pitch'; deck: DeckId; value: number }
   | { type: 'keylock'; deck: DeckId; on: boolean }
+  | { type: 'sync'; deck: DeckId; on: boolean }
+  /** The CDJ cue button: `on` pressed, then released. */
+  | { type: 'cue'; deck: DeckId; on: boolean }
   | { type: 'bar_one'; deck: DeckId; at: number; on?: false }
   | { type: 'jump'; deck: DeckId; at?: number; now?: boolean }
   | { type: 'hotcue'; deck: DeckId; value: number }
