@@ -98,8 +98,7 @@
     if (p && p.state === 'plan' && !PL.pend) p.peek ? nextGo(true) : planSend(p.at);
   }
   const toggle = () => ko?.loaded && send({ type: ko.playing ? 'pause' : 'play', deck: out });
-  // The next phrase: a section, or the next 16 bars, at least a bar ahead and
-  // before the bar an armed mix starts on. The jump keeps the beat and the bar.
+  // The next section or 16 bars, a bar ahead at least and before an armed mix's bar.
   const skip = $derived.by(() => {
     void tick.n;
     const t = decks[out];

@@ -382,6 +382,8 @@ pub const Deck = struct {
     // Written by control, read by audio
     gain: F32 = .init(0.8),
     trim: F32 = .init(1.0),
+    /// By the DJ since its track was loaded: a load's level leaves it.
+    trim_moved: std.atomic.Value(bool) = .init(false),
     pitch: F32 = .init(0.0),
     keylock: std.atomic.Value(bool) = .init(false),
     /// Follow the other deck's tempo and beats. While it does, the audio
@@ -418,6 +420,7 @@ pub const Deck = struct {
     }
     pub fn setTrim(d: *Deck, t: f32) void {
         d.trim.store(mixer.clamp(t, 0, 2), .monotonic);
+        d.trim_moved.store(true, .monotonic);
     }
     pub fn setPitch(d: *Deck, p: f32) void {
         d.pitch.store(mixer.clamp(p, -0.5, 0.5), .monotonic);
@@ -597,12 +600,11 @@ pub const Engine = struct {
     /// kind as it runs (a stems plan may blend).
     plan_at: F32 = .init(std.math.nan(f32)),
     plan_kind: std.atomic.Value(plan.Kind) = .init(.cut),
-    /// A load brings its track to `load_lufs`, and an armed mix matches
-    /// the incoming track to the outgoing one: its trim to its loudness, its
+    /// A load levels its track (`loadLevel`); an armed mix matches the
+    /// incoming track to the outgoing one: its trim to its loudness, its
     /// EQ to its tone while both sound. Not split.
     level_match: std.atomic.Value(bool) = .init(true),
-    /// The master's peak before its soft clip over the last `hot_secs`: over
-    /// 1, the clip is at work.
+    /// The master's peak before its soft clip over the last `hot_secs`.
     master_hot: F32 = .init(0),
     /// The running plan's match, dB: the incoming trim, then its lows, mids
     /// and highs; NaN without one.
@@ -1063,6 +1065,7 @@ pub const Proc = struct {
                 p.putBack(e, null, c.deck);
                 // A level matched to the track before is not this one's.
                 e.decks[c.deck].trim.store(1, .monotonic);
+                e.decks[c.deck].trim_moved.store(false, .monotonic);
                 p.level_due[c.deck] = c.track != null;
                 if (p.tracks[c.deck]) |old| {
                     // Cannot fail: each load in `cmds` retires at most one track
@@ -1126,14 +1129,16 @@ pub const Proc = struct {
                 p.realign = true;
             },
             .plan => |x| if (p.plan_run == null or p.plan_run.?.start == null) {
+                // A hand on the armed plan it replaces stays on it.
+                const ride = if (p.plan_run) |r| if (x.glides()) r.ride else null else null;
                 // Its own copy, which the next plans sent leave alone.
                 e.shape_run = x.shape.*;
-                p.plan_run = .{ .p = x, .at = x.at };
+                p.plan_run = .{ .p = x, .at = x.at, .ride = ride };
                 p.plan_run.?.p.shape = &e.shape_run;
                 e.plan_at.store(if (x.at) |a| @floatCast(a) else std.math.nan(f32), .monotonic);
                 e.plan_kind.store(x.kind, .monotonic);
                 e.plan_taken.store(0, .monotonic);
-                e.plan_ride.store(std.math.nan(f32), .monotonic);
+                e.plan_ride.store(if (ride) |v| @floatCast(v) else std.math.nan(f32), .monotonic);
                 e.plan_state.store(.armed, .monotonic);
             },
             .plan_cancel => if (p.plan_run != null) p.cancelPlan(e, null),
@@ -1226,9 +1231,7 @@ pub const Proc = struct {
             // Its bar passed, or none asked for: the next one.
             if (r.at == null or pos - r.at.? > 0.5) r.at = nextBar(ot, pos, r.p.pre());
             // Taken by hand before its bar: from the next one.
-            if (r.ride) |x| if (x > 0) {
-                r.at = @min(r.at.?, nextBar(ot, pos, r.p.pre()));
-            };
+            if (r.ride != null) r.at = @min(r.at.?, nextBar(ot, pos, r.p.pre()));
             const at = r.at.?;
             e.plan_at.store(@floatCast(at), .monotonic);
             b = pos - at;
@@ -1372,18 +1375,19 @@ pub const Proc = struct {
         p.jump(d, at);
     }
 
-    /// Brings deck `d`'s track to the other deck's level if it plays, as an
-    /// armed mix would, else to `load_lufs`; once its loudness is known,
-    /// unless it plays by then or its trim was moved.
+    /// Levels a track loaded as an armed mix would, else to `load_lufs`, if it is not heard first.
     fn loadLevel(p: *Proc, e: *Engine, d: u1) void {
         const t = p.tracks[d] orelse {
             p.level_due[d] = false;
             return;
         };
+        if (p.sounding(d) or e.decks[d].trim_moved.load(.monotonic)) {
+            p.level_due[d] = false;
+            return;
+        }
         if (!t.analysed.load(.acquire)) return;
         p.level_due[d] = false;
-        if (p.playing[d] or !e.level_match.load(.monotonic) or e.split.load(.monotonic)) return;
-        if (e.decks[d].trim.load(.monotonic) != 1) return;
+        if (!e.level_match.load(.monotonic) or e.split.load(.monotonic)) return;
         const o = 1 - d;
         const m = if (p.playing[o]) if (p.tracks[o]) |ot| matchOf(ot, t, e.decks[o].trim.load(.monotonic)) else null else null;
         e.decks[d].trim.store(if (m) |x| x.trim else loadTrim(t), .monotonic);
@@ -2383,8 +2387,7 @@ fn matchOf(out: *const Track, in: *const Track, out_trim: f32) ?Match {
     return m;
 }
 
-/// The loudness a load brings a track to, LUFS: club masters come down to
-/// it, quieter ones up as far as their peaks allow.
+/// LUFS: club masters come down to it, quieter tracks up as far as their peaks allow.
 pub const load_lufs = -10;
 const hot_secs = 3;
 
@@ -4032,6 +4035,27 @@ test "a jump now lands on its beat at once, as a hot cue; an unloaded deck stops
     try std.testing.expect(!e.decks[0].playing.load(.monotonic));
 }
 
+test "a hand on an armed blend, even at 0, stays on it when the plan is sent again: B from the next bar" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    e.startPlan(.{ .kind = .blend, .to = 1, .at = 32, .entry = 8, .beats = 16 });
+    renderTo(&e, proc, 0, 5.2);
+    e.ridePlan(0);
+    renderTo(&e, proc, 0, 6);
+    // The page sends it again, B cued elsewhere.
+    e.startPlan(.{ .kind = .blend, .to = 1, .at = 32, .entry = 4, .beats = 16 });
+    renderTo(&e, proc, 0, 6.5);
+    try std.testing.expectEqual(@as(f32, 0), e.plan_ride.load(.monotonic));
+    renderTo(&e, proc, 0, 8.6);
+    try std.testing.expect(proc.playing[1]);
+    try std.testing.expectEqual(PlanState.running, e.plan_state.load(.monotonic));
+    try std.testing.expectApproxEqAbs(@as(f32, 0), e.plan_beat.load(.monotonic), 1e-3);
+}
+
 test "a blend ridden by hand starts on A's next bar, stays where the fader has it, runs on when let go, and is done at the end" {
     const gpa = std.testing.allocator;
     var e: Engine = .init(gpa, std.testing.io);
@@ -4237,7 +4261,8 @@ test "a load brings its track to the deck playing, else to -10 LUFS (a quiet one
         proc.render(&e, &y, 2);
     }
     // Measured after the load: set then, not once it plays or its trim moved.
-    for ([_]enum { idle, playing, moved, as_they_are }{ .idle, .playing, .moved, .as_they_are }) |how| {
+    const How = enum { idle, playing, played, moved, moved_back, as_they_are };
+    for ([_]How{ .idle, .playing, .played, .moved, .moved_back, .as_they_are }) |how| {
         e.level_match.store(how != .as_they_are, .monotonic);
         const t = try clickTrack(gpa, steadyBeats(&bb, 0.3, 126), 0, 2);
         t.analysis.level = .{ .lufs = -6, .tone = .{ 0, 0, 0 } };
@@ -4245,15 +4270,23 @@ test "a load brings its track to the deck playing, else to -10 LUFS (a quiet one
         try e.load(1, t);
         proc.render(&e, &y, 2);
         try std.testing.expectEqual(@as(f32, 1), e.decks[1].trim.load(.monotonic));
-        if (how == .playing) e.play(1, true);
+        if (how == .playing or how == .played) e.play(1, true);
         if (how == .moved) e.decks[1].setTrim(0.7);
+        if (how == .moved_back) {
+            e.decks[1].setTrim(0.7);
+            e.decks[1].setTrim(1);
+        }
         proc.render(&e, &y, 2);
+        if (how == .played) {
+            e.play(1, false);
+            proc.render(&e, &y, 2);
+        }
         t.analysed.store(true, .release);
         proc.render(&e, &y, 2);
         const want: f32 = switch (how) {
             .idle => fromDb(-4),
             .moved => 0.7,
-            .playing, .as_they_are => 1,
+            .playing, .played, .moved_back, .as_they_are => 1,
         };
         try std.testing.expectApproxEqAbs(want, e.decks[1].trim.load(.monotonic), 1e-4);
         e.play(1, false);

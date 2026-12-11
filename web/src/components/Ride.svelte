@@ -1,9 +1,5 @@
 <script lang="ts">
-  // The mix by hand: one fader from the deck playing out to the one coming
-  // in. Touched, the mix is armed if it was not, and the incoming deck
-  // starts on the next bar; where the finger is, the engine has the plan's
-  // volumes, lows, stems and tempo. Let go, it holds there; at the end it is
-  // done. "Run on" lets the beats take it on from where it is.
+  // The mix by hand, one fader from A to B: touched, armed and B on the next bar; Run on lets the beats take it.
   import type { DeckId, PlanKind } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
   import { planSend, planShown } from '../lib/plan.svelte';

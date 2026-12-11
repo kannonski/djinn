@@ -1,6 +1,4 @@
-// The desk's keyboard: deck A under the left hand, deck B under the right,
-// mirrored. Keys go by where they are (KeyboardEvent.code), so the map
-// stays put on AZERTY and other layouts; they are shown as the layout names them.
+// Deck A under the left hand, B under the right; by KeyboardEvent.code, so the map stays put on any layout.
 import { DECKS, type DeckId } from './protocol';
 import { S, send } from './live.svelte';
 import { autoLoop, resizeLoop } from './loop.svelte';

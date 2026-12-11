@@ -187,11 +187,7 @@ export function drawIdle(ctx: CanvasRenderingContext2D, w: number, h: number) {
   ctx.setLineDash([]);
 }
 
-/**
- * A deck's loop over a wave, `X` mapping seconds to x: green while it plays,
- * grey when it is off but kept for reloop; with only IN set, from IN to
- * the playhead, dashed, as it would loop. `flags`: IN and OUT tabs at the foot, clear of bar 1's.
- */
+/** A deck's loop over a wave: green playing, grey kept for reloop, dashed from IN with no OUT yet; `flags`: IN/OUT tabs. */
 export function drawLoop(ctx: CanvasRenderingContext2D, k: DeckState, p: number, X: (s: number) => number, h: number, flags: boolean) {
   const a = k.loop_in_secs, b = k.loop_out_secs;
   if (a == null) return;
@@ -225,10 +221,7 @@ export function drawLoop(ctx: CanvasRenderingContext2D, k: DeckState, p: number,
   if (flags) tab(ctx, x0 + 1, h - 12, 'IN', 1);
 }
 
-/**
- * A deck's hot cues over a wave, a line each in its pad's colour. `flags`:
- * its number in a tab at the top, below a bar 1's flag at `ones` (their x).
- */
+/** Hot cues in their pads' colours; `flags`: numbered tabs, below bar 1 flags at x `ones`. */
 export function drawCues(ctx: CanvasRenderingContext2D, cues: (number | null)[], X: (s: number) => number, w: number, h: number, flags: boolean, ones: number[] = []) {
   cues.forEach((at, i) => {
     if (at == null) return;

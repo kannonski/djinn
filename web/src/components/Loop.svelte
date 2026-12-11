@@ -1,8 +1,5 @@
 <script lang="ts">
-  // A deck's loop: IN, then OUT loops back to it (whole beats with quantize);
-  // reloop ends it or takes it up again; the auto loop plays its length from
-  // the beat just played, its button lit and showing the loop's length while
-  // one plays, which a press ends. ½ and ×2 resize a loop that plays.
+  // A deck's loop: IN, OUT, reloop, and the auto loop with ½ and ×2.
   import type { DeckId } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
   import { beatAt, decks } from '../lib/track.svelte';

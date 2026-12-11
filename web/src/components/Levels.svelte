@@ -1,7 +1,5 @@
 <script lang="ts">
-  // One light for the levels: the master clipping, else the next track's
-  // loudness against the one playing (with levels as they are; matched, the
-  // engine sees to it), else ok, with what the engine trimmed the next one by.
+  // The levels: the master clipping, else the next track off the one playing, else ok.
   import type { DeckId } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
   import { spent } from '../lib/conduct.svelte';
@@ -14,6 +12,8 @@
 
   // The soft clip starts at 0.95 of full scale.
   const KNEE = 0.95;
+  // The engine holds its peak 3 s: no second cut until it has let go.
+  let cutAt = $state(-Infinity);
 
   const light = $derived.by(() => {
     const s = S();
@@ -21,8 +21,13 @@
     if (!s || !ko?.playing) return null;
     const hot = s.levels.hot ?? 0;
     if (hot > 1) {
+      if (performance.now() - cutAt < 3500) return { tone: 'warn', text: 'Master turned down' };
       const cut = Math.max(1, Math.ceil(db(hot / KNEE)));
-      return { tone: 'bad', text: `Master clipping · ${db(hot).toFixed(1)} dB over`, act: `Master −${cut} dB`, go: () => send({ type: 'master', value: s.master * 10 ** (-cut / 20) }) };
+      const go = () => {
+        send({ type: 'master', value: s.master * 10 ** (-cut / 20) });
+        cutAt = performance.now();
+      };
+      return { tone: 'bad', text: `Master clipping · ${db(hot).toFixed(1)} dB over`, act: `Master −${cut} dB`, go };
     }
     const cued = !!kn?.loaded && !kn.playing && !spent(to) && s.plan?.state !== 'running';
     if (cued && kn!.lufs != null && ko.lufs != null) {
