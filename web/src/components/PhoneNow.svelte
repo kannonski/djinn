@@ -4,7 +4,7 @@
   // out and B comes in (their sections), how, and MIX (NOW: the next bar).
   import { DECKS, other } from '../lib/protocol';
   import { S, pos, send } from '../lib/live.svelte';
-  import { KINDS, PL, latestAt, planSend, planShown, setAt, setKind, setLen } from '../lib/plan.svelte';
+  import { KINDS, PL, endsOnBar, latestAt, planSend, planShown, setAt, setKind, setLen } from '../lib/plan.svelte';
   import { TR, lensOf, trOf } from '../lib/transitions.svelte';
   import { choose, nextGo } from '../lib/next.svelte';
   import { barBeat, barNow, decks, LABEL_INK, peeks, secOf } from '../lib/track.svelte';
@@ -58,7 +58,7 @@
     if (!P || running) return [];
     const A = P.A, min = Math.floor(barNow(out)) + 2, end = Math.floor(A.barsIn);
     const list: Spot[] = (A.pads ?? []).filter((x) => x.bar >= min && x.bar <= end).map((x) => ({ bar: x.bar, name: x.name || 'bar' }));
-    const late = latestAt(A, out, P.kind === 'cut' ? 0 : P.len);
+    const late = latestAt(A, out, endsOnBar(P.kind) ? 0 : P.len);
     for (const [bar, name] of [[late, 'latest'], [P.at, 'bar']] as const) if (!list.some((x) => x.bar === bar)) list.push({ bar, name });
     return list.sort((a, b) => a.bar - b.bar);
   });
@@ -73,18 +73,21 @@
   const inId = $derived(PL.pick ?? S()?.library?.decks[DECKS.indexOf(to)] ?? null);
   const comeIn = (bar: number) => inId != null && choose(out, inId, bar);
   const lens = $derived(PL.kind === 'custom' ? lensOf(trOf(PL.tr) ?? { bars: PL.len }) : (KINDS.find((k) => k.id === PL.kind)?.lens ?? []));
-  const how = $derived(PL.kind === 'cut' ? 'cut' : `${PL.kind === 'custom' ? (trOf(PL.tr)?.name ?? 'custom') : PL.kind} · ${PL.len} bars`);
+  const how = $derived(PL.kind === 'cut' ? 'cut' : `${PL.kind === 'custom' ? (trOf(PL.tr)?.name ?? 'custom') : PL.kind} · ${PL.len} bar${PL.len === 1 ? '' : 's'}`);
 
   const go = $derived.by(() => {
     void tick.n;
     if (!P || !ko) return null;
     if (running) {
-      const len = P.kind === 'cut' ? 1 : P.len, b = S()!.plan!.beat / 4;
+      const len = endsOnBar(P.kind) ? 1 : P.len, b = S()!.plan!.beat / 4;
       return { big: `bar ${clamp(Math.floor(b) + 1, 1, len)} of ${len}`, small: how, fill: clamp(b / len, 0, 1) };
     }
     const bars = Math.max(0, Math.ceil(P.at - barNow(out)));
     const secs = Math.max(0, (secOf(P.A, barBeat(P.A, P.at)) - pos(out)) / (1 + ko.pitch));
     const name = P.A.pads?.find((x) => x.bar === P.at)?.name;
+    const pre = P.kind === 'roll' ? P.len * 4 : 0, beat = S()!.plan?.beat ?? -Infinity;
+    // A roll: A rolling into the bar B drops on.
+    if (armed && pre && beat >= -pre) return { big: `rolling · ${to.toUpperCase()} on ${name || 'bar'} ${P.at}`, small: `${Math.ceil(-beat)} beats`, fill: clamp(1 + beat / pre, 0, 1) };
     return { big: `${armed ? 'mixing at' : 'mix at'} ${name || 'bar'} ${P.at}`, small: `in ${bars} bars · ${mmss(secs)}`, fill: 0 };
   });
 

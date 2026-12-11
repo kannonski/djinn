@@ -10,7 +10,8 @@ export const EQ_LANES: Lane[] = ['gain', 'low', 'mid', 'high'];
 export const STEM_LANES: Lane[] = ['gain', 'drums', 'bass', 'vocals', 'other'];
 /** Start and end, in bars; the level there. Start = end: a swap over a beat. */
 export type Ramp = [number, number, number, number];
-export type Effect = { kind: FxKind; s: number; e: number; amount: number };
+/** `beats`: none, the deck's own. */
+export type Effect = { kind: FxKind; s: number; e: number; amount: number; beats?: number };
 export type Tr = {
   id: string;
   name: string;
@@ -25,7 +26,7 @@ export const BARS = [1, 2, 4, 8, 16, 32, 64];
 
 const flat = (): Partial<Record<Lane, Ramp>> => Object.fromEntries((['gain', 'low', 'mid', 'high', 'drums', 'bass', 'vocals', 'other'] as Lane[]).map((l) => [l, [0, 0, 1, 1]]));
 
-/** The four built in, drawn as lanes; what a duplicate starts from. */
+/** Those built in, drawn as lanes; what a duplicate starts from. */
 export const BUILT_IN: Record<Exclude<PlanKind, 'custom'>, Tr> = {
   cut: { id: 'cut', name: 'cut', bars: 1, stems: false, a: { ...flat(), gain: [0, 0, 1, 0] }, b: flat(), fx: { a: null, b: null } },
   blend: {
@@ -47,7 +48,13 @@ export const BUILT_IN: Record<Exclude<PlanKind, 'custom'>, Tr> = {
     b: { ...flat(), drums: [0, 8, 0, 1], bass: [8, 8, 0, 1], other: [8, 24, 0, 1], vocals: [24, 32, 0, 1] },
     fx: { a: null, b: null },
   },
+  // Drawn with B in a bar after: in a transition made from it both decks start with it.
+  roll: { id: 'roll', name: 'roll', bars: 2, stems: false, a: { ...flat(), gain: [1, 1, 1, 0] }, b: { ...flat(), gain: [1, 1, 0, 1] }, fx: { a: { kind: 'roll', s: 0, e: 1, amount: 1, beats: 0.75 }, b: null } },
 };
+/** What an effect's beats step through in a transition (zig/rack.zig's, to 4). */
+export const FX_STEPS = [1 / 16, 1 / 8, 1 / 4, 1 / 2, 3 / 4, 1, 2, 4];
+export const beatsName = (b: number) => (b >= 1 ? String(b) : `${Math.round(b * 16) / gcd(Math.round(b * 16), 16)}/${16 / gcd(Math.round(b * 16), 16)}`);
+const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
 
 export const TR = $state({ list: [] as Tr[], shared: [] as Tr[] });
 

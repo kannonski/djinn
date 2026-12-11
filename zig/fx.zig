@@ -936,7 +936,7 @@ const Roll = struct {
 
     fn begin(r: *Roll, c: Ctl, clock: Clock, h: *const Hist, m: usize, k: Keep) bool {
         if (!r.live and !c.on) return false;
-        const since = clock.into(@min(c.beats, 1))[0];
+        const since = clock.into(grain(c.beats))[0];
         const len = std.math.clamp(clock.into(c.beats)[1], 2 * xf, r.buf.len - xf);
         // Longer than what it kept, past its first pass: a new slice.
         const short = r.filled != r.p and r.filled < len + xf;
@@ -981,6 +981,14 @@ const Roll = struct {
         }
     }
 };
+
+/// Where a slice of `beats` starts: on the last of the beat's halves,
+/// quarters… that divides it, a beat at most (3/4: on a quarter).
+fn grain(beats: f32) f32 {
+    var q: f32 = 1;
+    while (q > 1.0 / 64.0 and @mod(beats, q) > 1e-4) q /= 2;
+    return q;
+}
 
 /// Each stretch of `beats`, from the beat, plays the one before it backwards.
 const Reverse = struct {
@@ -1542,6 +1550,26 @@ test "a roll repeats from the beat before it went on" {
     r.set(.roll, false, 1, 0.25);
     _ = r.run(x, y);
     try testing.expect(!r.chain.live[@intFromEnum(Kind.roll)]);
+}
+
+test "a roll of 3/4 of a beat repeats from the beat it went on just after" {
+    const gpa = testing.allocator;
+    var r: Run = try .init(gpa);
+    defer r.deinit(gpa);
+    const x = try gpa.alloc(V2, 4 * 44100);
+    defer gpa.free(x);
+    const y = try gpa.alloc(V2, x.len);
+    defer gpa.free(y);
+    ramp(x);
+    // Beat 2 at frame 44100, on 256 frames later: 3/4 of a beat (16538
+    // frames) from 44100 on, not from the last multiple of 3/4 (beat 1.5).
+    _ = r.run(x[0 .. 44100 + 256], y[0 .. 44100 + 256]);
+    r.set(.roll, true, 1, 0.75);
+    _ = r.run(x[44100 + 256 ..], y[44100 + 256 ..]);
+    const len = 16538;
+    for (3..7) |rep| for ([_]usize{ 100, 8000, 16400 }) |j| {
+        try testing.expectApproxEqAbs(x[44100 + j][0], y[44100 + rep * len + j][0], 1e-6);
+    };
 }
 
 test "a reverse plays each beat the one before backwards" {

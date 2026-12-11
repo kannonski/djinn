@@ -75,7 +75,7 @@ export interface DeckState {
   reach: Reach;
 }
 
-export type PlanKind = 'cut' | 'blend' | 'echo' | 'stems' | 'custom';
+export type PlanKind = 'cut' | 'blend' | 'echo' | 'stems' | 'custom' | 'roll';
 
 export interface PlanState {
   state: 'armed' | 'running';

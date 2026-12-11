@@ -48,6 +48,7 @@ export const ICONS = {
   blend: 'M3 17C9 17 15 7 21 7M3 7C9 7 15 17 21 17',
   echo: 'M5 6v12M10 8v8M15 10v4M20 11v2',
   stems: 'M4 6h16M4 10h11M4 14h14M4 18h8',
+  roll: 'M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3',
   lanes: 'M4 7h6l4 10h6M4 17h6l4-10h6',
 } as const;
 

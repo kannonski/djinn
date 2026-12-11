@@ -53,7 +53,9 @@
     const P = planShown();
     if (!P || !(P.inOk || P.peek || P.state !== 'plan')) return null;
     const end = Math.floor(tr.barsIn) + 1;
-    const len = Math.max(P.len, 1), overlap = P.kind !== 'cut' && P.kind !== 'echo';
+    const len = Math.max(P.len, 1), overlap = P.kind !== 'cut' && P.kind !== 'echo' && P.kind !== 'roll';
+    // A roll plays on A before its bar.
+    const pre = d === P.out && P.kind === 'roll' ? P.len : 0;
     const name = P.kind === 'custom' ? (trOf(P.tr)?.name ?? 'custom') : P.kind;
     let from: number, out: boolean, lo: number, hi: number;
     if (d === P.out) {
@@ -70,7 +72,7 @@
     // Moved by the DJ: the deck going out while not running, the one coming in while cued.
     const can = P.state !== 'running' && (out || !k.playing) && lo <= hi;
     const bar = dragBar ?? from;
-    return { out, bar, from, len, label: out ? (P.kind === 'cut' ? 'cut' : `${name} ${P.len}`) : 'in', l: xOf(bar), w: Math.max(0.6, xOf(Math.min(bar + len, end)) - xOf(bar)), can, lo, hi, armed: P.state !== 'plan' };
+    return { out, bar, from, len, label: out ? (P.kind === 'cut' ? 'cut' : `${name} ${P.len}`) : 'in', l: xOf(bar - pre), w: Math.max(0.6, pre ? xOf(bar) - xOf(bar - pre) : xOf(Math.min(bar + len, end)) - xOf(bar)), can, lo, hi, armed: P.state !== 'plan' };
   });
 
   /** Where bars can go: section starts and phrases, in [lo, hi]. */

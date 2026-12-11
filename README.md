@@ -21,9 +21,10 @@ page it serves, on the same computer or on a phone on the same Wi-Fi.
   jumps to one on the beat. You can rename, split and merge them.
 - **Stems** split live from where the deck plays (vocals, drums, bass, the
   rest), on pads and in transitions.
-- **Transitions**: cut, blend, echo out, stems swap, or your own, drawn in
+- **Transitions**: cut, blend, echo out, stems swap, roll (A rolls 3/4 of a
+  beat into the bar B drops on, B at its own tempo), or your own, drawn in
   Settings → Transitions as one ramp per control and deck, with an effect
-  over part of it. Drag where the mix starts along the track.
+  over part of it at its own beats. Drag where the mix starts along the track.
 - **Journey**: the next tracks to play from the one playing, steered by where
   the night goes (hold, lift, peak, ease, switch style), key, vocals and
   freshness.

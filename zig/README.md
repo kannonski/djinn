@@ -176,7 +176,8 @@ and why:
   - Repeats, from the chain's last 10 seconds: roll repeats `beats` from the
     beat (or part of one) before it went on; reverse plays each stretch of
     `beats`, from the beat, the one before it backwards; brake slows to a
-    stop over `beats`.
+    stop over `beats`. A roll of `beats` not a whole fraction of one starts
+    on the last of the beat's parts that divides it (3/4: a quarter).
   - Pitch, up or down by up to an octave: the deck's key-lock stretcher
     transposes it as it reads ahead, so it stays in time and in tune (on a
     440 Hz tone a delay-line shifter came out at 420); not while the record
@@ -412,8 +413,11 @@ rows of beats scrolling past now (bars taller), the bar's beats as boxes, or
 a needle (Settings, Display).
 
 The transition from the deck playing to the other: cut,
-blend, echo or stems and its length, A's sections still ahead (with the time
+blend, echo, stems or roll and its length, A's sections still ahead (with the time
 until each) to start on, then ARM (on that bar), now (on the next bar) or ×.
+A roll's length is how long A rolls 3/4 of a beat before the bar; A stops on
+it and B starts there at its own tempo, as after a cut. Cancelled, a plan lets
+its effect go at once. A transition from Settings may set its effect's beats.
 B comes in on the bar it is cued on, which its pads set, or on the section
 of a pick. Each deck: its name, ⓘ, the tempo large (its pitch under it),
 the key large (its name under it), ♪ (key lock), the beat counter and ⏏ (`unload`, refused while the deck plays: its marks are

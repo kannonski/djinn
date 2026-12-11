@@ -2,8 +2,8 @@
   // Settings → Transitions: the four built in, to look at and copy, and the
   // DJ's own as lanes: each control of each deck ramps once, its ends
   // dragged along the bars and up or down; an effect over a stretch.
-  import { FX_GROUPS, type FxKind } from '../lib/protocol';
-  import { BARS, BUILT_IN, EQ_LANES, STEM_LANES, TR, copyOf, download, saveSoon, stretch, upload, type Effect, type Lane, type Ramp, type Tr } from '../lib/transitions.svelte';
+  import { FX_BEATLESS, FX_GROUPS, type FxKind } from '../lib/protocol';
+  import { BARS, BUILT_IN, EQ_LANES, FX_STEPS, STEM_LANES, TR, beatsName, copyOf, download, saveSoon, stretch, upload, type Effect, type Lane, type Ramp, type Tr } from '../lib/transitions.svelte';
   import { COL } from '../lib/wave';
   import { pop } from '../lib/motion';
 
@@ -132,6 +132,14 @@
     menu = null;
     saveSoon();
   }
+  /** The effect's beats; null: the deck's own. */
+  function setBeats(side: Side, b: number | null) {
+    const x = own?.fx[side];
+    if (!x) return;
+    if (b == null) delete x.beats;
+    else x.beats = b;
+    saveSoon();
+  }
   function openMenu(e: MouseEvent, side: Side) {
     if (!own) return;
     const r = (e.currentTarget as Element).getBoundingClientRect(), box = (e.currentTarget as Element).closest('.tred')!.getBoundingClientRect();
@@ -242,20 +250,27 @@
         disabled={!own}
         style:top="{y + 1}px"
         style:left="{x ? (X(x.e) + 106 <= x1 ? X(x.e) + 6 : X(x.s) - 106 >= X0 ? X(x.s) - 100 : X(x.s) + 4) : X0 + 6}px"
-        onclick={(e) => openMenu(e, s)}>{x ? `${x.kind} ${Math.round(x.amount * 100)}%` : own ? '+ effect' : ''}</button
+        onclick={(e) => openMenu(e, s)}>{x ? `${x.kind}${x.beats ? ' ' + beatsName(x.beats) : ''} ${Math.round(x.amount * 100)}%` : own ? '+ effect' : ''}</button
       >
     {/each}
   </div>
 
   {#if menu}
     {@const m = menu}
+    {@const cur = own?.fx[m.side]}
     <div class="trmenu" transition:pop style:left="{m.x}px" style:top="{m.y}px">
       {#each FX_GROUPS as [g, ks] (g)}
         <div class="spc">
           {#each ks as k (k)}<button class="sty" class:on={own?.fx[m.side]?.kind === k} onclick={() => setEffect(m.side, k)}>{k}</button>{/each}
         </div>
       {/each}
-      {#if own?.fx[m.side]}<button class="sty trdel" onclick={() => setEffect(m.side, null)}>No effect</button>{/if}
+      {#if cur && !FX_BEATLESS.includes(cur.kind)}
+        <div class="spc" role="group" aria-label="Beats">
+          <button class="sty" class:on={!cur.beats} onclick={() => setBeats(m.side, null)}>deck's</button>
+          {#each FX_STEPS as b (b)}<button class="sty" class:on={cur.beats === b} onclick={() => setBeats(m.side, b)}>{beatsName(b)}</button>{/each}
+        </div>
+      {/if}
+      {#if cur}<button class="sty trdel" onclick={() => setEffect(m.side, null)}>No effect</button>{/if}
     </div>
   {/if}
 </div>

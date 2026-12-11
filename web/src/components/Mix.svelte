@@ -5,7 +5,7 @@
   // the pick chosen above the library.
   import { other, type FxKind } from '../lib/protocol';
   import { S, pos, send } from '../lib/live.svelte';
-  import { KINDS, PL, planSend, planShown, setKind, setLen } from '../lib/plan.svelte';
+  import { KINDS, PL, endsOnBar, planSend, planShown, setKind, setLen } from '../lib/plan.svelte';
   import { TR, lensOf, trOf } from '../lib/transitions.svelte';
   import { nextGo } from '../lib/next.svelte';
   import { barBeat, barNow, secOf } from '../lib/track.svelte';
@@ -29,7 +29,7 @@
     if (!running || !P) return [];
     const s = S()!, p = s.plan!;
     const tr = P.kind === 'custom' ? trOf(P.tr) : null;
-    const fxOf = (inc: boolean): FxKind | null => (tr ? (tr.fx[inc ? 'b' : 'a']?.kind ?? null) : P.kind === 'echo' && !inc ? 'echo' : null);
+    const fxOf = (inc: boolean): FxKind | null => (tr ? (tr.fx[inc ? 'b' : 'a']?.kind ?? null) : (P.kind === 'echo' || P.kind === 'roll') && !inc ? P.kind : null);
     const ctl = (inc: boolean) => {
       const c = tr ? ['gain', ...(tr.stems ? ['drums', 'bass', 'other', 'vocals'] : ['low', 'mid', 'high'])] : P.kind === 'blend' ? ['gain', 'low'] : P.kind === 'stems' ? ['drums', 'bass', 'other', 'vocals'] : ['gain'];
       return fxOf(inc) ? [...c, 'fx'] : c;
@@ -51,8 +51,10 @@
       small = (P.peek ? `loads ${to.toUpperCase()} · ` : '') + `in ${Math.max(0, Math.ceil(left))} bars · ${mmss(Math.max(0, secs))}`;
       const name = P.A.pads?.find((x) => x.bar === P.at)?.name, where = `${name ? name + ' ' : 'bar '}${P.at}`;
       big = armed ? where : PL.pend ? `loading ${to.toUpperCase()}` : `ARM · ${where}`;
+      // A roll: A rolling into the bar B drops on.
+      if (armed && P.kind === 'roll' && S()!.plan!.beat >= -P.len * 4) big = `rolling · ${to.toUpperCase()} on ${where}`;
       if (running) {
-        const len = P.kind === 'cut' ? 1 : P.len, b = S()!.plan!.beat / 4;
+        const len = endsOnBar(P.kind) ? 1 : P.len, b = S()!.plan!.beat / 4;
         big = `bar ${clamp(Math.floor(b) + 1, 1, len)} / ${len}`;
         const m = S()!.plan!.match, db = (x: number) => (x > 0 ? '+' : x < 0 ? '−' : '±') + Math.abs(x).toFixed(1);
         small = m ? `${to.toUpperCase()} ${db(m[0])} dB · L${db(m[1])} M${db(m[2])} H${db(m[3])}` : '';

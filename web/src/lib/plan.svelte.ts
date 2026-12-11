@@ -14,7 +14,11 @@ export const KINDS: { id: Exclude<PlanKind, 'custom'>; lens: number[]; len: numb
   { id: 'blend', lens: [8, 16, 32], len: 32 },
   { id: 'echo', lens: [1, 2, 4], len: 2 },
   { id: 'stems', lens: [8, 16, 32], len: 32 },
+  // How long A rolls before the bar B drops on.
+  { id: 'roll', lens: [1, 2, 4], len: 1 },
 ];
+/** Kinds that end on their bar: the outgoing deck stops there. */
+export const endsOnBar = (kind: PlanKind) => kind === 'cut' || kind === 'roll';
 type Pend = { id: number; to: DeckId; entry: number; arm: boolean; t: number };
 
 export const PL = $state({
@@ -75,11 +79,11 @@ export function planShown(): Shown | null {
   const tr = PL.kind === 'custom' ? PL.tr : null, gone = tr != null && !trOf(tr) && S()?.plan?.transition !== tr;
   const p = S()?.plan, kind = gone ? 'blend' : PL.kind, len = kind === 'cut' ? 0 : PL.len;
   let at: number;
-  // The engine's start once running, or when it picked the next bar.
-  if (p?.at != null && (p.state === 'running' || PL.follow)) at = Math.round(barOf(A, p.at));
+  // Armed or running: where the engine starts it.
+  if (p?.at != null) at = Math.round(barOf(A, p.at));
   // A bar chosen: while it is still ahead.
   else if (PL.at != null && PL.at >= nearest(out)) at = PL.at;
-  else at = PL.at != null ? Math.max(PL.at, soonest(out)) : latestAt(A, out, len);
+  else at = PL.at != null ? Math.max(PL.at, soonest(out)) : latestAt(A, out, endsOnBar(kind) ? 0 : len);
   const B = PL.pick != null ? (peeks.get(PL.pick)?.track ?? null) : decks[to];
   // Running, B plays from where the engine started it.
   const entry = PL.pick != null ? PL.entry : p?.state === 'running' && B?.gridOk ? Math.round(barOf(B, p.entry)) : (cueBar(to) ?? 1);

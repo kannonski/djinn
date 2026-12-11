@@ -1113,6 +1113,7 @@ pub const Proc = struct {
         }
         for (0..2) |i| if (r.seen[i]) {
             const d: u1 = @intCast(i);
+            r.release(e, par, d);
             r.leave(e, d, &p.left[d]);
             if (!p.playing[d]) p.putBack(e, par, d);
         };
@@ -2193,7 +2194,7 @@ const PlanRun = struct {
     /// The incoming deck at the outgoing one's level, flat, all stems.
     fn full(r: *const PlanRun, d: u1, c: plan.Control) f32 {
         return switch (c) {
-            .fx, .fx_amount => 1,
+            .fx, .fx_amount, .fx_beats => 1,
             .gain => r.had[1 - r.p.to][@intFromEnum(c)],
             .trim => if (d == r.p.to) r.match.?.trim else r.had[d][@intFromEnum(c)],
             else => if (d == r.p.to) 1 else r.had[d][@intFromEnum(c)],
@@ -2212,6 +2213,20 @@ const PlanRun = struct {
             else => return 1,
         };
         return std.math.pow(f32, m.eq[band], plan.presence(r.p, b));
+    }
+
+    /// Stopped midway: deck `d`'s effect as it was at once, not left on to
+    /// ring or repeat.
+    fn release(r: *PlanRun, e: *Engine, par: ?*Params, d: u1) void {
+        const fk = r.p.effect(d == r.p.to) orelse return;
+        for ([_]plan.Control{ .fx, .fx_amount, .fx_beats }) |c| {
+            const i = @intFromEnum(c);
+            const bit = @as(u16, 1) << @intCast(i);
+            if (r.set[d] & bit == 0) continue;
+            r.set[d] &= ~bit;
+            if (r.taken[d] & bit != 0 or control(&e.decks[d], c, fk) != r.wrote[d][i]) continue;
+            setControl(&e.decks[d], par, d, c, r.back[d][i], fk);
+        }
     }
 
     /// Stopped midway: deck `d`'s controls it set and left short of where
@@ -2282,12 +2297,13 @@ fn control(k: *const Deck, c: plan.Control, fk: ?effects.Kind) f32 {
         .drums, .bass, .vocals, .other => k.stems[stemOf(c)].load(.monotonic),
         .fx => if (fk) |x| @floatFromInt(@intFromBool(k.fx[@intFromEnum(x)].on.load(.monotonic))) else 0,
         .fx_amount => if (fk) |x| k.fx[@intFromEnum(x)].amount.load(.monotonic) else 0,
+        .fx_beats => if (fk) |x| k.fx[@intFromEnum(x)].beats.load(.monotonic) else 0,
     };
 }
 
 /// Sets `par` too, when the render already read the controls.
 fn setControl(k: *Deck, par: ?*Params, d: u1, c: plan.Control, v: f32, fk: ?effects.Kind) void {
-    const f: usize = if (fk) |x| @intFromEnum(x) else if (c == .fx or c == .fx_amount) return else 0;
+    const f: usize = if (fk) |x| @intFromEnum(x) else if (c == .fx or c == .fx_amount or c == .fx_beats) return else 0;
     switch (c) {
         .gain => k.gain.store(v, .monotonic),
         .trim => k.trim.store(v, .monotonic),
@@ -2297,6 +2313,7 @@ fn setControl(k: *Deck, par: ?*Params, d: u1, c: plan.Control, v: f32, fk: ?effe
         .drums, .bass, .vocals, .other => k.stems[stemOf(c)].store(v, .monotonic),
         .fx => k.fx[f].on.store(v >= 0.5, .monotonic),
         .fx_amount => k.fx[f].amount.store(v, .monotonic),
+        .fx_beats => k.fx[f].beats.store(v, .monotonic),
     }
     const q = par orelse return;
     switch (c) {
@@ -2312,6 +2329,7 @@ fn setControl(k: *Deck, par: ?*Params, d: u1, c: plan.Control, v: f32, fk: ?effe
         },
         .fx => q.fx[d][f].on = v >= 0.5,
         .fx_amount => q.fx[d][f].amount = v,
+        .fx_beats => q.fx[d][f].beats = v,
     }
 }
 
@@ -4069,6 +4087,50 @@ test "an echo plan rings A's echo out over B, then puts A's echo back" {
     try std.testing.expect(!proc.playing[0]);
     try std.testing.expectEqual(@as(f32, 0.8), e.decks[0].gain.load(.monotonic));
     try std.testing.expectEqual(effects.defaults[echo_fx].amount, e.decks[0].fx[echo_fx].amount.load(.monotonic));
+}
+
+test "a roll plan rolls A 3/4 of a beat over the bar before; B starts on the bar at its own tempo" {
+    const gpa = std.testing.allocator;
+    const rl = @intFromEnum(effects.Kind.roll);
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    e.startPlan(.{ .kind = .roll, .to = 1, .at = 16, .entry = 0, .beats = 4 });
+    renderTo(&e, proc, 0, 11.9);
+    try std.testing.expect(!e.decks[0].fx[rl].on.load(.monotonic));
+    renderTo(&e, proc, 0, 12.5);
+    try std.testing.expect(e.decks[0].fx[rl].on.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, plan.roll_beats), e.decks[0].fx[rl].beats.load(.monotonic));
+    try std.testing.expect(!proc.playing[1]);
+    renderTo(&e, proc, 0, 17);
+    try std.testing.expect(!proc.playing[0] and proc.playing[1]);
+    try std.testing.expectApproxEqAbs(@as(f64, 16), gridBeat(proc, 0), 0.02);
+    renderTo(&e, proc, 1, gridBeat(proc, 1) + 4);
+    // A gone on the bar: B at its own 126, not A's 120.
+    try std.testing.expectEqual(@as(f32, 0), e.decks[1].pitch.load(.monotonic));
+    // A's roll as it was, for its next track.
+    try std.testing.expect(!e.decks[0].fx[rl].on.load(.monotonic));
+    try std.testing.expectEqual(effects.defaults[rl].beats, e.decks[0].fx[rl].beats.load(.monotonic));
+}
+
+test "a roll plan cancelled while A rolls lets the roll go at once" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    const rl = @intFromEnum(effects.Kind.roll);
+    e.startPlan(.{ .kind = .roll, .to = 1, .at = 16, .entry = 0, .beats = 4 });
+    renderTo(&e, proc, 0, 13);
+    try std.testing.expect(e.decks[0].fx[rl].on.load(.monotonic));
+    e.cancelPlan();
+    renderTo(&e, proc, 0, 13.5);
+    try std.testing.expect(!e.decks[0].fx[rl].on.load(.monotonic));
+    try std.testing.expectEqual(effects.defaults[rl].beats, e.decks[0].fx[rl].beats.load(.monotonic));
+    try std.testing.expect(proc.playing[0] and !proc.playing[1]);
 }
 
 test "a custom plan moves each deck as its shape says, plays its effect, then puts it all back" {

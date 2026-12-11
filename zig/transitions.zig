@@ -1,7 +1,7 @@
 //! The transitions made in Settings, kept as the page sends them in
 //! `transitions.json` beside the other settings: each a name, a length in
-//! bars, EQ or stems, one ramp per control of each deck and an effect, with
-//! points in bars from its start. An armed plan of kind `custom` takes one
+//! bars, EQ or stems, one ramp per control of each deck and an effect (its
+//! beats: none, the deck's own), with points in bars from its start. An armed plan of kind `custom` takes one
 //! as a `plan.Shape`.
 
 const std = @import("std");
@@ -28,7 +28,7 @@ const Lanes = struct {
     other: ?Ramp = null,
 };
 
-const Effect = struct { kind: []const u8, s: f32, e: f32, amount: f32 };
+const Effect = struct { kind: []const u8, s: f32, e: f32, amount: f32, beats: f32 = 0 };
 
 pub const Transition = struct {
     id: []const u8,
@@ -69,7 +69,9 @@ pub fn shapeOf(t: Transition) plan.Shape {
         const v = x orelse continue;
         const kind = std.meta.stringToEnum(fx.Kind, v.kind) orelse continue;
         const s = at(v.s, n);
-        y.* = .{ .kind = kind, .s = s, .e = @max(s, at(v.e, n)), .amount = std.math.clamp(v.amount, 0, 1) };
+        const k = @intFromEnum(kind);
+        const beats = if (v.beats > 0) std.math.clamp(v.beats, fx.beats_min[k], fx.beats_max[k]) else 0;
+        y.* = .{ .kind = kind, .s = s, .e = @max(s, at(v.e, n)), .amount = std.math.clamp(v.amount, 0, 1), .beats = beats };
     }
     const len = @min(t.id.len, sh.id.len);
     @memcpy(sh.id[0..len], t.id[0..len]);
@@ -105,7 +107,8 @@ test "a transition from the page: points to fractions of its bars, levels and ef
         \\[{"id":"x1","name":"Club swap","bars":16,"stems":false,
         \\  "a":{"gain":[8,16,1,0],"low":[8,8,1,0]},
         \\  "b":{"gain":[0,8,0,1],"high":[0,20,2,-1]},
-        \\  "fx":{"a":{"kind":"echo","s":12,"e":14,"amount":0.7},"b":{"kind":"nope","s":0,"e":1,"amount":1}}}]
+        \\  "fx":{"a":{"kind":"echo","s":12,"e":14,"amount":0.7},"b":{"kind":"nope","s":0,"e":1,"amount":1}}},
+        \\ {"id":"r","bars":2,"fx":{"a":{"kind":"roll","s":1,"e":2,"amount":1,"beats":0.75},"b":{"kind":"echo","s":0,"e":1,"amount":1,"beats":99}}}]
     ;
     const sh = (try find(arena.allocator(), json, "x1")).?;
     try testing.expectEqual(plan.Ramp{ .s = 0.5, .e = 1, .from = 1, .to = 0 }, sh.ramps[0][@intFromEnum(plan.Lane.gain)].?);
@@ -115,6 +118,11 @@ test "a transition from the page: points to fractions of its bars, levels and ef
     try testing.expectEqual(fx.Kind.echo, sh.effects[0].?.kind);
     try testing.expectEqual(@as(f32, 0.75), sh.effects[0].?.s);
     try testing.expectEqual(@as(?plan.Effect, null), sh.effects[1]);
+    try testing.expectEqual(@as(f32, 0), sh.effects[0].?.beats);
+    // An effect's beats kept, in its range.
+    const r = (try find(arena.allocator(), json, "r")).?;
+    try testing.expectEqual(@as(f32, 0.75), r.effects[0].?.beats);
+    try testing.expectEqual(fx.beats_max[@intFromEnum(fx.Kind.echo)], r.effects[1].?.beats);
     try testing.expectEqualStrings("x1", sh.id[0..2]);
     try testing.expectEqual(null, try find(arena.allocator(), json, "x2"));
     try testing.expectError(error.UnexpectedToken, parse(arena.allocator(), "{}"));

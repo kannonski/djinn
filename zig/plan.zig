@@ -21,7 +21,13 @@ pub const Kind = enum(u8) {
     stems,
     /// As its `Shape` says, made in Settings; the tempo glides across.
     custom,
+    /// The outgoing deck rolls `roll_beats` from the bar `beats` before,
+    /// and stops on the bar, the incoming deck starting there.
+    roll,
 };
+
+/// A roll plan's slice: 3/4 of a beat, across the beat.
+pub const roll_beats = 0.75;
 
 /// What a custom transition moves on each deck: the gain and EQ, or the
 /// gain and stems.
@@ -32,8 +38,9 @@ pub const lanes = @typeInfo(Lane).@"enum".field_names.len;
 /// transition, fractions of its length; from one point, over a beat.
 pub const Ramp = struct { s: f32, e: f32, from: f32, to: f32 };
 
-/// An effect on between two points of a transition, at an amount.
-pub const Effect = struct { kind: fx.Kind, s: f32, e: f32, amount: f32 };
+/// An effect on between two points of a transition, at an amount, over
+/// `beats` (0: the deck's own).
+pub const Effect = struct { kind: fx.Kind, s: f32, e: f32, amount: f32, beats: f32 = 0 };
 
 const no_shape: Shape = .{};
 
@@ -57,7 +64,7 @@ pub const Plan = struct {
     /// The incoming deck's grid beat that lands there, a bar's first.
     entry: f64,
     /// How long both decks play, in the outgoing deck's beats; for `echo`,
-    /// how long its echo rings.
+    /// how long its echo rings; for `roll`, how long it rolls before.
     beats: f64,
     /// For `custom`. Not inline: the plan goes through the engine's
     /// command ring, and a larger one measured the mix 4% slower.
@@ -65,12 +72,16 @@ pub const Plan = struct {
 
     /// Beats before `at` it moves anything.
     pub fn pre(p: Plan) f64 {
-        return if (p.kind == .echo) 1 else 0;
+        return switch (p.kind) {
+            .echo => 1,
+            .roll => @max(p.beats, 1),
+            else => 0,
+        };
     }
 
-    /// Its length in beats: none for a cut.
+    /// Its length in beats from the bar: none for a cut or a roll.
     pub fn len(p: Plan) f64 {
-        return if (p.kind == .cut) 0 else @max(p.beats, 1);
+        return if (p.kind == .cut or p.kind == .roll) 0 else @max(p.beats, 1);
     }
 
     /// Whether the tempo glides from the outgoing deck's to the incoming
@@ -84,15 +95,16 @@ pub const Plan = struct {
     pub fn effect(p: Plan, in: bool) ?fx.Kind {
         return switch (p.kind) {
             .echo => if (in) null else .echo,
+            .roll => if (in) null else .roll,
             .custom => if (p.shape.effects[@intFromBool(in)]) |x| x.kind else null,
             else => null,
         };
     }
 };
 
-/// What of a deck a plan moves.
-/// What of a deck a plan moves; `fx` and `fx_amount` are its `effect`'s.
-pub const Control = enum { gain, low, drums, bass, vocals, other, fx, fx_amount, trim, mid, high };
+/// What of a deck a plan moves; `fx`, `fx_amount` and `fx_beats` are its
+/// `effect`'s.
+pub const Control = enum { gain, low, drums, bass, vocals, other, fx, fx_amount, trim, mid, high, fx_beats };
 pub const controls = @typeInfo(Control).@"enum".field_names.len;
 
 /// The echo's level while an echo plan has it on.
@@ -102,12 +114,19 @@ pub const echo_amount = 0.7;
 /// is `b` beats into plan `p`; null where the plan leaves it. A fraction
 /// of its level for gain, EQ and stems (the incoming deck's gain: of the
 /// outgoing deck's; its trim: of the one matching the outgoing deck's
-/// loudness); on (1) or off (0) for the echo.
+/// loudness); on (1) or off (0) for an effect.
 pub fn level(p: Plan, in: bool, c: Control, b: f64) ?f32 {
     const n = p.len();
     if (c == .trim) return if (in) 1 else null;
     return switch (p.kind) {
         .cut => if (in and c == .gain) 1 else null,
+        .roll => if (in) (if (c == .gain) 1 else null) else switch (c) {
+            // On from its first beat, on until the deck stops.
+            .fx => @floatFromInt(@intFromBool(b >= -p.pre())),
+            .fx_amount => 1,
+            .fx_beats => roll_beats,
+            else => null,
+        },
         .echo => switch (c) {
             .gain => if (in or b >= 0) @floatFromInt(@intFromBool(in)) else null,
             // On for a beat before the bar, then off: it rings on.
@@ -152,6 +171,7 @@ fn custom(sh: *const Shape, in: bool, c: Control, b: f64, n: f64) ?f32 {
             return @floatFromInt(@intFromBool(b >= @as(f64, x.s) * n and b < @as(f64, x.e) * n));
         },
         .fx_amount => return if (sh.effects[d]) |x| x.amount else null,
+        .fx_beats => return if (sh.effects[d]) |x| (if (x.beats > 0) x.beats else null) else null,
         .trim => unreachable,
         .gain => .gain,
         .drums => .drums,
@@ -192,7 +212,7 @@ fn hold(sh: *const Shape, b: f64, n: f64) f64 {
 pub fn presence(p: Plan, b: f64) f32 {
     const n = p.len();
     return @floatCast(switch (p.kind) {
-        .cut, .echo => 0,
+        .cut, .echo, .roll => 0,
         .blend => 1 - ease(b, bars(n / 2), n),
         .stems => blk: {
             const q = bars(n / 4);
@@ -277,6 +297,22 @@ test "an echo comes on a beat early and the outgoing deck stops on the bar" {
     try std.testing.expectEqual(@as(?f32, 1), level(p, true, .gain, 0));
 }
 
+test "a roll repeats 3/4 of a beat from a bar before, and the outgoing deck stops on the bar" {
+    const p: Plan = .{ .kind = .roll, .to = 1, .at = 32, .entry = 0, .beats = 4 };
+    try std.testing.expectEqual(@as(f64, 4), p.pre());
+    try std.testing.expectEqual(@as(f64, 0), p.len());
+    try std.testing.expect(!p.glides());
+    try std.testing.expectEqual(fx.Kind.roll, p.effect(false).?);
+    try std.testing.expectEqual(@as(?fx.Kind, null), p.effect(true));
+    try std.testing.expectEqual(@as(?f32, 0), level(p, false, .fx, -4.01));
+    try std.testing.expectEqual(@as(?f32, 1), level(p, false, .fx, -4));
+    try std.testing.expectEqual(@as(?f32, 1), level(p, false, .fx, 0));
+    try std.testing.expectEqual(@as(?f32, roll_beats), level(p, false, .fx_beats, -2));
+    try std.testing.expectEqual(@as(?f32, null), level(p, false, .gain, -2));
+    try std.testing.expectEqual(@as(?f32, 1), level(p, true, .gain, 0));
+    try std.testing.expectEqual(@as(?f32, null), level(p, true, .fx, 0));
+}
+
 /// A blend as a custom shape, 4 bars of 16.
 fn blendShape() Shape {
     var sh: Shape = .{};
@@ -309,11 +345,14 @@ test "a custom shape made like a blend moves as one, at any length" {
 test "a custom shape's effect plays its stretch; with stems the incoming EQ goes flat and the stems move" {
     var sh: Shape = .{ .stems = true };
     sh.effects[0] = .{ .kind = .reverb, .s = 0.75, .e = 1, .amount = 0.4 };
+    sh.effects[1] = .{ .kind = .roll, .s = 0, .e = 0.25, .amount = 1, .beats = 0.75 };
     sh.ramps[0][@intFromEnum(Lane.drums)] = .{ .s = 0, .e = 0.25, .from = 1, .to = 0 };
     sh.ramps[0][@intFromEnum(Lane.low)] = .{ .s = 0, .e = 1, .from = 1, .to = 0 };
     const p: Plan = .{ .kind = .custom, .to = 1, .at = 0, .entry = 0, .beats = 32, .shape = &sh };
     try std.testing.expectEqual(fx.Kind.reverb, p.effect(false).?);
-    try std.testing.expectEqual(@as(?fx.Kind, null), p.effect(true));
+    try std.testing.expectEqual(fx.Kind.roll, p.effect(true).?);
+    try std.testing.expectEqual(@as(?f32, null), level(p, false, .fx_beats, 24));
+    try std.testing.expectEqual(@as(?f32, 0.75), level(p, true, .fx_beats, 0));
     try std.testing.expectEqual(@as(?f32, 0), level(p, false, .fx, 23.9));
     try std.testing.expectEqual(@as(?f32, 1), level(p, false, .fx, 24));
     try std.testing.expectEqual(@as(?f32, 0.4), level(p, false, .fx_amount, 0));
