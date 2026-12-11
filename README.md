@@ -36,7 +36,9 @@ page it serves, on the same computer or on a phone on the same Wi-Fi.
   controller described in a JSON file in [controllers/](controllers/).
 - **Keyboard**: play, cue, sync, hot cues and loops, deck A under the left
   hand and B under the right, on any layout (Settings → Controls, or `?`).
-- **Phone**: scan the QR code in Settings to play from a phone.
+- **Phone**: scan the QR code in Settings to play from a phone, and mix a
+  blend, stems or your own transition by hand with one fader: djinn moves
+  the volumes, lows, stems and tempo where the transition has them.
 - **Recording**: REC records the set to a 24-bit WAV with its tracklist and
   a cue sheet, in Music/djinn Recordings.
 

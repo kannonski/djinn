@@ -458,6 +458,12 @@ until each) to start on, then ARM (on that bar), now (on the next bar) or ×.
 A roll's length is how long A rolls 3/4 of a beat before the bar; A stops on
 it and B starts there at its own tempo, as after a cut. Cancelled, a plan lets
 its effect go at once. A transition from Settings may set its effect's beats.
+On the phone, a blend, stems or custom transition can be ridden by hand
+(`plan_ride`): one fader from A to B; touched, the plan is armed and B starts
+on A's next bar; where the finger is, the controls and the tempo are where
+the plan has them that far through, held when it lets go, smoothed so that
+the whole way takes at least 0.25 s; at the end the plan is done. Run on lets
+A's beats take it on from there.
 B comes in on the bar it is cued on, which its pads set, or on the section
 of a pick. Each deck: its name, ⓘ, the tempo large (its pitch under it),
 the key large (its name under it), ♪ (key lock), the beat counter and ⏏ (`unload`, refused while the deck plays: its marks are

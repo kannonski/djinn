@@ -549,6 +549,8 @@ pub const Cmd = union(enum) {
     bar_jump: struct { deck: u1, to: ?f64, now: bool },
     plan: plan.Plan,
     plan_cancel,
+    /// How far into the plan, 0 to 1, by hand; < 0: on by its beats from there.
+    plan_ride: f32,
     /// The cue point of a track streaming in moved from `from` to `to`: the
     /// deck goes along if it holds the track, stopped at `from`.
     recue: struct { deck: u1, track: *Track, from: u64, to: u64 },
@@ -601,6 +603,8 @@ pub const Engine = struct {
     /// The running plan's match, dB: the incoming trim, then its lows, mids
     /// and highs; NaN without one.
     plan_match: [4]F32 = @splat(.init(std.math.nan(f32))),
+    /// Where the DJ's hand has the plan, 0 to 1; NaN while its beats run it.
+    plan_ride: F32 = .init(std.math.nan(f32)),
     // Large: last, out of the way of the rest.
     /// Where the plans sent hold their custom shapes, in turn, under `lock`;
     /// and the one running, the audio thread's.
@@ -715,6 +719,14 @@ pub const Engine = struct {
     /// where it is, and is the DJ's.
     pub fn cancelPlan(e: *Engine) void {
         e.send(.plan_cancel);
+    }
+
+    /// Takes a blend, stems or custom plan `x` (0 to 1) of the way through
+    /// by hand, a fader's worth: armed, it starts on the outgoing deck's
+    /// next bar; the controls and the tempo go where the plan has them there;
+    /// at 1 it is done. Null lets its beats run it on from where it is.
+    pub fn ridePlan(e: *Engine, x: ?f32) void {
+        e.send(.{ .plan_ride = if (x) |v| std.math.clamp(v, 0, 1) else -1 });
     }
 
     /// The cue button pressed (`down`) or released. Playing, it goes back to
@@ -951,6 +963,8 @@ pub const Proc = struct {
     /// A bar 1 moved: the follower lines up anew.
     realign: bool = false,
     glide: ?Glide = null,
+    /// How far through a plan ridden by hand is, 0 to 1: its glide keeps there.
+    ride_x: ?f64 = null,
     /// A handover not started yet: the deck it ends on, and its length.
     pending_glide: ?struct { to: u1, beats: f32 } = null,
     plan_run: ?PlanRun = null,
@@ -1110,9 +1124,17 @@ pub const Proc = struct {
                 e.plan_at.store(if (x.at) |a| @floatCast(a) else std.math.nan(f32), .monotonic);
                 e.plan_kind.store(x.kind, .monotonic);
                 e.plan_taken.store(0, .monotonic);
+                e.plan_ride.store(std.math.nan(f32), .monotonic);
                 e.plan_state.store(.armed, .monotonic);
             },
             .plan_cancel => if (p.plan_run != null) p.cancelPlan(e, null),
+            .plan_ride => |v| if (p.plan_run) |*r| if (r.p.glides() and !r.stopping) {
+                if (v < 0) {
+                    r.let_go = r.ride != null;
+                    r.ride = null;
+                } else r.ride = v;
+                e.plan_ride.store(if (r.ride) |x| @floatCast(x) else std.math.nan(f32), .monotonic);
+            },
         };
     }
 
@@ -1132,6 +1154,7 @@ pub const Proc = struct {
         };
         p.plan_run = null;
         e.plan_state.store(.idle, .monotonic);
+        e.plan_ride.store(std.math.nan(f32), .monotonic);
         for (&e.plan_match) |*v| v.store(std.math.nan(f32), .monotonic);
     }
 
@@ -1150,6 +1173,7 @@ pub const Proc = struct {
     /// the outgoing deck nears its bar, then the incoming deck starts and
     /// the controls move, until the outgoing deck stops.
     fn planStep(p: *Proc, e: *Engine, par: *Params, m: usize) void {
+        p.ride_x = null;
         const r = if (p.plan_run) |*x| x else return;
         const in = r.p.to;
         const out = 1 - in;
@@ -1159,6 +1183,7 @@ pub const Proc = struct {
             for (0..2) |i| p.left[i].mask &= ~r.set[i];
             p.plan_run = null;
             e.plan_state.store(.idle, .monotonic);
+            e.plan_ride.store(std.math.nan(f32), .monotonic);
             for (&e.plan_match) |*v| v.store(std.math.nan(f32), .monotonic);
             return;
         }
@@ -1176,9 +1201,25 @@ pub const Proc = struct {
         var b: f64 = undefined;
         if (r.start) |s| {
             b = pos + p.unrolled[out] - s;
+            if (r.let_go) {
+                // Let go: on by its beats from where the hand left it.
+                r.start = s + b - r.rb;
+                b = r.rb;
+                r.let_go = false;
+            } else if (r.ride) |x| {
+                // Smoothed: a step of the fader does not click.
+                const step = r.p.len() * @as(f64, @floatFromInt(m)) / (p.sr * ride_secs);
+                r.rb += std.math.clamp(x * r.p.len() - r.rb, -step, step);
+                b = r.rb;
+                p.ride_x = b / r.p.len();
+            } else r.rb = b;
         } else {
             // Its bar passed, or none asked for: the next one.
             if (r.at == null or pos - r.at.? > 0.5) r.at = nextBar(ot, pos, r.p.pre());
+            // Taken by hand before its bar: from the next one.
+            if (r.ride) |x| if (x > 0) {
+                r.at = @min(r.at.?, nextBar(ot, pos, r.p.pre()));
+            };
             const at = r.at.?;
             e.plan_at.store(@floatCast(at), .monotonic);
             b = pos - at;
@@ -1186,6 +1227,8 @@ pub const Proc = struct {
             if (b + ahead >= 0) {
                 // Started here: sync lines its bar up with the outgoing one's.
                 b = @max(b, 0);
+                r.rb = if (r.ride != null) 0 else b;
+                if (r.ride != null) b = 0;
                 r.start = at + p.unrolled[out];
                 const ig = it.beatGrid();
                 const entry = std.math.clamp(ig.frameAt(r.p.entry), 0, @as(f64, @floatFromInt(it.frames)));
@@ -1709,7 +1752,9 @@ pub const Proc = struct {
 
         var rates = out;
         var lr: f64 = l_rate;
-        if (p.glide) |g| {
+        if (p.glide) |*g| {
+            // Ridden by hand, as far as the plan is; let go, on from there.
+            if (p.ride_x) |q| g.start = beat[l] - q * g.beats;
             // From the leader's tempo to the follower's own, by whole-track
             // tempi when known (`span`): a stray beat would send it flying.
             const x = sync.smoothstep((beat[l] - g.start) / g.beats);
@@ -2127,6 +2172,9 @@ inline fn advance(h: u64, rate: f32) u64 {
     return if (s >= 0) h +| @as(u64, @intCast(s)) else h -| @as(u64, @intCast(-s));
 }
 
+/// A plan ridden by hand goes from end to end no quicker than this.
+const ride_secs = 0.25;
+
 /// Jumps, loops, starts and stops fade across this long.
 const fade_secs = 0.005;
 /// How long a record-driven double waits for its motor (Proc.rejoin).
@@ -2169,6 +2217,12 @@ const PlanRun = struct {
     taken: [2]u16 = .{ 0, 0 },
     /// Done, the outgoing deck stopping.
     stopping: bool = false,
+    /// Where the DJ's hand has it, 0 to 1 of its length; null: its beats.
+    ride: ?f64 = null,
+    /// Beats into it as ridden, and as run when not, to go on from.
+    rb: f64 = 0,
+    /// Let go: its beats run it on from `rb`.
+    let_go: bool = false,
     /// The incoming deck's trim and EQ that match it to the outgoing one,
     /// once started; null: as they are, flat.
     match: ?Match = null,
@@ -3924,6 +3978,59 @@ test "a jump now lands on its beat at once, as a hot cue; an unloaded deck stops
     try std.testing.expect(proc.tracks[0] == null and !proc.playing[0]);
     try std.testing.expect(e.loaded[0] == null);
     try std.testing.expect(!e.decks[0].playing.load(.monotonic));
+}
+
+test "a blend ridden by hand starts on A's next bar, stays where the fader has it, runs on when let go, and is done at the end" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    // Planned for bar 9, taken by hand on bar 2: from bar 3 (beat 8).
+    e.startPlan(.{ .kind = .blend, .to = 1, .at = 32, .entry = 8, .beats = 16 });
+    renderTo(&e, proc, 0, 5.2);
+    e.ridePlan(0.5);
+    renderTo(&e, proc, 0, 7.9);
+    try std.testing.expect(!proc.playing[1]);
+    renderTo(&e, proc, 0, 8.6);
+    try std.testing.expect(proc.playing[1]);
+    try std.testing.expectEqual(PlanState.running, e.plan_state.load(.monotonic));
+    try std.testing.expectApproxEqAbs(barAt(proc, 0), barAt(proc, 1), 0.01);
+    try std.testing.expectEqual(@as(f32, 0.5), e.plan_ride.load(.monotonic));
+
+    // Halfway, however long it is held: B all in, the lows not swapped,
+    // the tempo halfway from A's 120 to B's 126.
+    renderTo(&e, proc, 0, 14);
+    try std.testing.expectApproxEqAbs(@as(f32, 8), e.plan_beat.load(.monotonic), 1e-3);
+    try std.testing.expectEqual(@as(f32, 0.8), e.decks[1].gain.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 0.8), e.decks[0].gain.load(.monotonic));
+    try std.testing.expectEqual(@as(f32, 0), e.decks[1].eq[eq_low].load(.monotonic));
+    try std.testing.expectApproxEqAbs(@as(f32, 0.025), e.decks[0].pitch.load(.monotonic), 0.002);
+
+    // Back: B out again, A at its own tempo.
+    e.ridePlan(0);
+    renderTo(&e, proc, 0, 15);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), e.plan_beat.load(.monotonic), 1e-3);
+    try std.testing.expectEqual(@as(f32, 0), e.decks[1].gain.load(.monotonic));
+    try std.testing.expectApproxEqAbs(@as(f32, 0), e.decks[0].pitch.load(.monotonic), 0.002);
+
+    // Let go: on by A's beats from there.
+    e.ridePlan(null);
+    renderTo(&e, proc, 0, 19);
+    try std.testing.expectApproxEqAbs(@as(f32, 4), e.plan_beat.load(.monotonic), 0.1);
+    try std.testing.expect(std.math.isNan(e.plan_ride.load(.monotonic)));
+
+    // To the end by hand: done, B leads at its own tempo.
+    e.ridePlan(1);
+    var y: [512]f32 = undefined;
+    var i: usize = 0;
+    while (e.plan_state.load(.monotonic) != .idle and i < 400) : (i += 1) proc.render(&e, &y, 2);
+    try std.testing.expectEqual(PlanState.idle, e.plan_state.load(.monotonic));
+    try std.testing.expect(!proc.playing[0] and proc.playing[1]);
+    try std.testing.expect(e.decks[0].sync.load(.monotonic) and !e.decks[1].sync.load(.monotonic));
+    try std.testing.expectApproxEqAbs(@as(f32, 0), e.decks[1].pitch.load(.monotonic), 1e-3);
+    try std.testing.expect(std.math.isNan(e.plan_ride.load(.monotonic)));
 }
 
 test "a planned blend starts B on A's bar, swaps the lows mid-way and hands B the lead" {

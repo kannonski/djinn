@@ -116,6 +116,7 @@ The ones a controller uses most; `web/src/lib/protocol.ts` and `Command` in
 | `stem` | `deck`, `stem`, `value` 0–1 | |
 | `fx` | `deck`, `fx` (an effect), `on`, `value` | |
 | `plan` | `deck` (the one coming in), `kind`, `at`, `beats` | arms a transition; `plan_cancel` drops it |
+| `plan_ride` | `value` 0–1, or none | a blend, stems or custom transition that far through by hand (armed, it starts on the next bar); no value lets its beats run it on |
 
 ## Finding what a control sends
 

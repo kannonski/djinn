@@ -450,7 +450,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, pad_mode, rack, paddle, xfade, master, quantize, stem_echo, level_match, cue, hotcue, hotcue_clear, loop, loop_scale, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, analysis, sections, bpm_range, record },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, pad_mode, rack, paddle, xfade, master, quantize, stem_echo, level_match, cue, hotcue, hotcue_clear, loop, loop_scale, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, plan_ride, analysis, sections, bpm_range, record },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -511,6 +511,8 @@ pub const Server = struct {
             .stem_echo => return s.setStemEcho(c.on orelse return error.MissingValue),
             .level_match => return s.setLevelMatch(c.on orelse return error.MissingValue),
             .plan_cancel => return e.cancelPlan(),
+            // value: how far through by hand, 0 to 1; none: on by its beats
+            .plan_ride => return e.ridePlan(c.value),
             .analysis => return s.setAnalysis(c.pass orelse return error.MissingValue, c.on orelse return error.MissingValue),
             .bpm_range => return s.setBpmRange(c.range orelse return error.MissingValue),
             .rack => return s.setRack(c),
@@ -588,7 +590,7 @@ pub const Server = struct {
                     .shape = &shape,
                 });
             },
-            .xfade, .master, .quantize, .stem_echo, .level_match, .plan_cancel, .analysis, .bpm_range, .rack, .record => unreachable,
+            .xfade, .master, .quantize, .stem_echo, .level_match, .plan_cancel, .plan_ride, .analysis, .bpm_range, .rack, .record => unreachable,
         }
     }
 
@@ -1410,6 +1412,8 @@ pub const Server = struct {
         match: ?[4]f32,
         /// Kind custom: which of the transitions kept.
         transition: ?[]const u8,
+        /// Where the DJ's hand has it, 0 to 1; null while its beats run it.
+        ride: ?f32,
     };
 
     /// Under `e.lock`.
@@ -1445,6 +1449,10 @@ pub const Server = struct {
             },
             // In the engine's copy: held under the lock while written out.
             .transition = if (e.plan_kind.load(.monotonic) == .custom) std.mem.sliceTo(&e.plan_sent.?.shape.id, 0) else null,
+            .ride = blk: {
+                const x = e.plan_ride.load(.monotonic);
+                break :blk if (std.math.isNan(x)) null else x;
+            },
         };
     }
 

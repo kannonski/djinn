@@ -93,6 +93,8 @@ export interface PlanState {
   match: [number, number, number, number] | null;
   /** Kind custom: the id of the transition from Settings. */
   transition: string | null;
+  /** Where the DJ's hand has it, 0 to 1; null while its beats run it. */
+  ride: number | null;
 }
 
 export type Pass = 'analysis' | 'styles' | 'beats' | 'sections';
@@ -205,6 +207,8 @@ export type Command =
   | { type: 'bpm_range'; range: [number, number] }
   | { type: 'unload'; deck: DeckId }
   | { type: 'analysis'; pass: Pass; on: boolean }
+  /** Blend, stems or custom by hand, 0 to 1 of the way; no value: on by its beats from there. */
+  | { type: 'plan_ride'; value?: number }
   | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number; transition?: string }
   | { type: 'plan_cancel' }
   /** `name`: the file's, without its extension. */

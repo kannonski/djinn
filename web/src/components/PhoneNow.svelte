@@ -12,6 +12,7 @@
   import { bpmClass, bpmOff, clamp, keyColor, keyMatch, mmss } from '../lib/util';
   import { PH, deckName, spent, split } from '../lib/conduct.svelte';
   import Icon from './Icon.svelte';
+  import Ride from './Ride.svelte';
 
   // Re-read each frame while a deck moves.
   const P = $derived((void tick.n, S() ? planShown() : null));
@@ -96,6 +97,11 @@
     if (p && p.state === 'plan' && !PL.pend) p.peek ? nextGo(true) : planSend(p.at);
   }
   const toggle = () => ko?.loaded && send({ type: ko.playing ? 'pause' : 'play', deck: out });
+  // A blend, stems or custom mix can be ridden by hand.
+  const rideKind = $derived.by(() => {
+    const k = S()?.plan?.kind ?? P?.kind;
+    return k === 'blend' || k === 'stems' || k === 'custom' ? k : null;
+  });
 </script>
 
 <section class="pn-now">
@@ -184,6 +190,9 @@
           {/if}
         {/if}
       </div>
+      {#if rideKind && (ko?.playing || running) && next.ready && (S()?.plan || (P?.inOk && !P.peek))}
+        <Ride {out} {to} kind={rideKind} />
+      {/if}
     {:else}
       {#if last}<p class="pn-wait">Played out: {last}</p>{/if}
       <button class="pn-cta wide" onclick={() => (PH.tab = 'next')}><Icon name="route" />Pick what comes next</button>
