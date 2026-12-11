@@ -283,11 +283,25 @@ Zig's own math and the changes above, so outputs differ in the last bits
   it and says why (`record.failed`). Not with the decks split to a mixer in
   hardware (`record.can` false): nothing here hears that mix.
 
-The host logs, and Settings › Phones shows as a QR code, the page at this
-computer's IPv4 on the LAN (an Ethernet or Wi-Fi one first, never a VPN's,
-`zig/lan.zig`), read again each time Settings asks; `<hostname>.local`,
-which macOS and Avahi answer, under it. Android browsers don't all resolve
-`.local` names. Not ported yet: WASM build.
+The host logs the page at this computer's IPv4 on the LAN (an Ethernet or
+Wi-Fi one first, never a VPN's, `zig/lan.zig`), read again each time
+Settings asks. Android browsers don't all resolve `<hostname>.local`, which
+macOS and Avahi answer. Not ported yet: WASM build.
+
+Only the page on this computer and the phones paired with it drive djinn
+(`zig/guard.zig`); anyone else on the network gets the page and its pairing
+screen, and a 401 from the control plane. This computer's page is one
+reached over loopback by a loopback name (`localhost`, `127.x`, `[::1]`):
+a site that rebinds its own name to 127.0.0.1 is not. Settings › Phones
+shows a six-digit code, as a QR code of the page's address with it and as
+digits: it pairs one phone, for 3 minutes, and five wrong guesses drop it.
+The phone gets a random token in an `HttpOnly`, `SameSite=Lax` cookie;
+djinn keeps its SHA-256 in `phones` in the config folder. Forgetting a
+phone there closes its page within a second. Any request another site's
+page makes (`Sec-Fetch-Site: cross-site`, or an `Origin` not the page's)
+is refused, so a site open in a browser here or on a paired phone can't
+drive djinn either. The page is plain HTTP: on a network you don't trust,
+a phone's cookie can be read off the air.
 
 ## Library
 

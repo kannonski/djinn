@@ -245,6 +245,7 @@ fn play(init: std.process.Init, bundled: bool) !bool {
     defer server.deinit();
     server.places_file = places_file;
     server.config_dir = config_dir;
+    server.guard.open(config_dir);
     server.library_root = library_path;
     server.home = home;
     server.port = port;
@@ -486,6 +487,7 @@ test {
     _ = @import("server.zig");
     _ = @import("library.zig");
     _ = @import("share.zig");
+    _ = @import("guard.zig");
     _ = @import("pack.zig");
     _ = @import("places.zig");
     _ = @import("config.zig");

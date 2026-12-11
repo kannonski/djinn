@@ -58,13 +58,16 @@ const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
 
 export const TR = $state({ list: [] as Tr[], shared: [] as Tr[] });
 
-/** transitions/ in the repo, built in: to copy from, like the four. */
-fetch('/api/transitions/shared')
-  .then((r) => (r.ok ? r.json() : []))
-  .then((l: Tr[]) => (TR.shared = l))
-  .catch(() => {});
+let gen = -1, saving = 0, savedAt = -Infinity, sharedAsked = false;
 
-let gen = -1, saving = 0, savedAt = -Infinity;
+/** transitions/ in the repo, built in: to copy from, like the four. */
+function loadShared() {
+  sharedAsked = true;
+  fetch('/api/transitions/shared')
+    .then((r) => (r.ok ? r.json() : []))
+    .then((l: Tr[]) => (TR.shared = l))
+    .catch(() => {});
+}
 
 async function load() {
   const r = await fetch('/api/transitions').catch(() => null);
@@ -73,6 +76,8 @@ async function load() {
 
 // Kept again when they change elsewhere; not while this page saves its own.
 onState((s) => {
+  // Once djinn answers: a phone not yet paired is refused.
+  if (!sharedAsked) loadShared();
   if (s.transitions === gen) return;
   gen = s.transitions;
   if (!saving && performance.now() - savedAt > 1500) load();

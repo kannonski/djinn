@@ -1,5 +1,15 @@
 //! Control plane for the page, on std.http:
 //!
+//! Only the page on this computer and the phones paired with it may use
+//! these; anyone else on the network gets the page and the pairing (guard.zig):
+//!
+//!   GET  /api/pair      {"paired", "desk"}: whether this browser may
+//!   POST /api/pair      {"code"}: the code Settings → Phones shows; paired,
+//!                       a cookie holds its token
+//!   GET  /api/phones    {"address", "code", "phones": [{"id", "name", "since"}, …]}
+//!                       the code to pair with (a new one when none is good)
+//!                       and the phones paired; this computer's page only
+//!   POST /api/phones    {"forget": id}: that phone unpaired, its page closed
 //!   GET  /ws            WebSocket: commands in, state out at 30 Hz, each followed
 //!                       by the stems' waveform blocks split since (`stemPieces`)
 //!   POST /upload/:deck  multipart file → decode, analyse, load
@@ -65,6 +75,7 @@ const words_mod = @import("words.zig");
 const places = @import("places.zig");
 const config = @import("config.zig");
 const lan = @import("lan.zig");
+const guard = @import("guard.zig");
 const lib_none = @import("library.zig").none;
 const Lists = @import("lists.zig").Lists;
 const follow = @import("follow.zig");
@@ -115,6 +126,8 @@ pub const Server = struct {
     beats: ?beatcache.Cache = null,
     /// What a controller browses, if any.
     library: ?*Library = null,
+    /// Who may drive djinn.
+    guard: guard.Guard,
     /// The page by this computer's name on the LAN (`<host>.local`).
     address: []const u8 = "",
     /// The controller djinn drives, while it does.
@@ -229,6 +242,7 @@ pub const Server = struct {
             .sections = section_cache,
             .spec = .{ .engine = engine },
             .recorder = .{ .gpa = gpa, .io = io, .tap = &engine.rec },
+            .guard = .init(gpa, io, null),
         };
     }
 
@@ -250,6 +264,7 @@ pub const Server = struct {
         if (s.sections) |c| c.dir.close(s.io);
         for (s.secs) |x| s.gpa.free(x.list);
         s.plan_ids.deinit(s.gpa);
+        s.guard.deinit();
         s.gpa.free(s.index_html);
     }
 
@@ -293,19 +308,33 @@ pub const Server = struct {
         while (true) {
             var req = hs.receiveHead() catch return;
             // Ends the connection after a WebSocket closes, too.
-            s.route(&req) catch |err| return log.debug("connection: {t}", .{err});
+            s.route(&req, stream.socket.address) catch |err| return log.debug("connection: {t}", .{err});
         }
     }
 
-    fn route(s: *Server, req: *Request) !void {
+    fn route(s: *Server, req: *Request, peer: Io.net.IpAddress) !void {
         const target = req.head.target;
         const path = target[0 .. std.mem.findScalar(u8, target, '?') orelse target.len];
         const get = req.head.method == .GET;
         const post = req.head.method == .POST;
-        if (eql(path, "/ws")) return switch (req.upgradeRequested()) {
-            .websocket => |key| s.webSocket(req, key orelse return text(req, .bad_request, "missing sec-websocket-key")),
-            else => text(req, .bad_request, "websocket only"),
-        };
+        if (controls(path)) {
+            const from: guard.From = .of(req, peer);
+            const who = s.guard.who(from) orelse return refuse(req, .forbidden, "another site's page");
+            if (eql(path, "/api/pair")) {
+                if (get) return s.pairState(req, who);
+                if (post) return s.pairPhone(req, who, from.agent);
+            }
+            if (who == .none) return refuse(req, .unauthorized, "not paired: Settings → Phones on djinn");
+            if (eql(path, "/api/phones")) {
+                if (who != .desk) return refuse(req, .forbidden, "phones are paired on djinn's own computer");
+                if (get) return s.phonesGet(req);
+                if (post) return s.phonesForget(req);
+            }
+            if (eql(path, "/ws")) return switch (req.upgradeRequested()) {
+                .websocket => |key| s.webSocket(req, key orelse return text(req, .bad_request, "missing sec-websocket-key"), who),
+                else => text(req, .bad_request, "websocket only"),
+            };
+        }
         if (get and eql(path, "/api/status")) return s.status(req);
         if (get and eql(path, "/api/devices")) return s.devices(req);
         if (get and eql(path, "/api/settings")) return s.settings(req);
@@ -342,21 +371,23 @@ pub const Server = struct {
 
     // WebSocket
 
-    fn webSocket(s: *Server, req: *Request, key: []const u8) !void {
+    fn webSocket(s: *Server, req: *Request, key: []const u8, who: guard.Who) !void {
         var ws = try req.respondWebSocket(.{ .key = key });
         try ws.flush();
-        // The push task is the only writer while this one reads.
-        var push = try s.io.concurrent(pushState, .{ s, &ws });
+        // The push task is the only writer while this one reads; it closes a forgotten phone's.
+        var gone: std.atomic.Value(bool) = .init(false);
+        var push = try s.io.concurrent(pushState, .{ s, &ws, who, &gone });
         const err = while (true) {
             const msg = ws.readSmallMessage() catch |err| break err;
+            if (gone.load(.acquire)) break error.ConnectionClose;
             if (msg.opcode == .text) s.command(msg.data);
         };
         push.cancel(s.io) catch {};
-        if (err == error.ConnectionClose) ws.writeMessage("", .connection_close) catch {};
+        if (err == error.ConnectionClose and !gone.load(.acquire)) ws.writeMessage("", .connection_close) catch {};
         return error.WebSocketClosed;
     }
 
-    fn pushState(s: *Server, ws: *http.Server.WebSocket) Io.Cancelable!void {
+    fn pushState(s: *Server, ws: *http.Server.WebSocket, who: guard.Who, gone: *std.atomic.Value(bool)) Io.Cancelable!void {
         var buf: [8192]u8 = undefined;
         var sent: [2]StemsSent = .{ .{}, .{} };
         defer for (&sent) |*x| x.deinit(s.gpa);
@@ -364,7 +395,13 @@ pub const Server = struct {
         defer out.deinit();
         var ends: std.ArrayList(usize) = .empty;
         defer ends.deinit(s.gpa);
-        while (true) {
+        var tick: u32 = 0;
+        while (true) : (tick +%= 1) {
+            if (who == .phone and tick % 30 == 0 and !s.guard.paired(who.phone)) {
+                gone.store(true, .release);
+                ws.writeMessage("", .connection_close) catch {};
+                return;
+            }
             var w: Io.Writer = .fixed(&buf);
             out.clearRetainingCapacity();
             ends.clearRetainingCapacity();
@@ -2250,13 +2287,78 @@ pub const Server = struct {
         try respondJson(req, body.written());
     }
 
+    /// By its address on the LAN now, for phones that can't resolve the name.
+    fn lanUrl(s: *Server, buf: *[32]u8) []const u8 {
+        var ip_buf: [15]u8 = undefined;
+        return if (lan.address(&ip_buf)) |ip| std.fmt.bufPrint(buf, "http://{s}:{d}", .{ ip, s.port }) catch s.address else s.address;
+    }
+
+    fn pairState(s: *Server, req: *Request, who: guard.Who) !void {
+        _ = s;
+        return respondJson(req, switch (who) {
+            .desk => "{\"paired\":true,\"desk\":true}",
+            .phone => "{\"paired\":true,\"desk\":false}",
+            .none => "{\"paired\":false,\"desk\":false}",
+        });
+    }
+
+    fn pairPhone(s: *Server, req: *Request, who: guard.Who, agent: ?[]const u8) !void {
+        if (who != .none) return s.pairState(req, who);
+        var buf: [256]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        var body_buf: [256]u8 = undefined;
+        var body: Io.Writer = .fixed(&body_buf);
+        _ = r.streamRemaining(&body) catch return refuse(req, .payload_too_large, "body too large");
+        var fba_buf: [512]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
+        const c = std.json.parseFromSliceLeaky(struct { code: []const u8 }, fba.allocator(), body.buffered(), .{ .ignore_unknown_fields = true }) catch return text(req, .bad_request, "code?");
+        const tok = s.guard.pair(c.code, agent) catch |err| return switch (err) {
+            error.NoCode => text(req, .forbidden, "That code was used or has expired: Settings → Phones on djinn shows a new one."),
+            error.WrongCode => text(req, .forbidden, "Wrong code."),
+            error.TooMany => text(req, .forbidden, "Too many phones paired: forget one in Settings → Phones."),
+            else => text(req, .internal_server_error, @errorName(err)),
+        };
+        var cookie_buf: [160]u8 = undefined;
+        // 400 days, the longest browsers keep a cookie.
+        const cookie = try std.fmt.bufPrint(&cookie_buf, "{s}={s}; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax", .{ guard.cookie, &tok });
+        try req.respond("{\"paired\":true,\"desk\":false}", .{ .extra_headers = &.{
+            .{ .name = "content-type", .value = "application/json" },
+            .{ .name = "cache-control", .value = "no-store" },
+            .{ .name = "set-cookie", .value = cookie },
+        } });
+    }
+
+    fn phonesGet(s: *Server, req: *Request) !void {
+        var body: Io.Writer.Allocating = .init(s.gpa);
+        defer body.deinit();
+        var url_buf: [32]u8 = undefined;
+        const w = &body.writer;
+        try w.writeAll("{\"address\":");
+        try std.json.Stringify.encodeJsonString(s.lanUrl(&url_buf), .{}, w);
+        try w.print(",\"code\":\"{s}\",\"phones\":", .{&s.guard.showCode()});
+        try s.guard.writePhones(w);
+        try w.writeByte('}');
+        try respondJson(req, body.written());
+    }
+
+    fn phonesForget(s: *Server, req: *Request) !void {
+        var buf: [256]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        var body_buf: [256]u8 = undefined;
+        var body: Io.Writer = .fixed(&body_buf);
+        _ = r.streamRemaining(&body) catch return text(req, .payload_too_large, "body too large");
+        var fba_buf: [512]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
+        const c = std.json.parseFromSliceLeaky(struct { forget: []const u8 }, fba.allocator(), body.buffered(), .{ .ignore_unknown_fields = true }) catch return text(req, .bad_request, "forget?");
+        if (!s.guard.forget(c.forget)) return text(req, .not_found, "no such phone");
+        try respondJson(req, "{}");
+    }
+
     fn settings(s: *Server, req: *Request) !void {
         var body: Io.Writer.Allocating = .init(s.gpa);
         defer body.deinit();
-        // By its address on the LAN now, for phones that can't resolve the name.
-        var ip_buf: [15]u8 = undefined;
         var url_buf: [32]u8 = undefined;
-        const url = if (lan.address(&ip_buf)) |ip| std.fmt.bufPrint(&url_buf, "http://{s}:{d}", .{ ip, s.port }) catch s.address else s.address;
+        const url = s.lanUrl(&url_buf);
         try writeJson(&body.writer, .{
             .library = if (s.library) |l| l.root else null,
             .address = url,
@@ -2398,6 +2500,19 @@ fn deckOf(name: []const u8) ?u1 {
 
 fn badDeck(req: *Request) !void {
     return text(req, .bad_request, "deck must be 'a' or 'b'");
+}
+
+/// What a phone needs pairing for: all but the page itself.
+fn controls(path: []const u8) bool {
+    const starts = std.mem.startsWith;
+    return eql(path, "/ws") or starts(u8, path, "/api/") or starts(u8, path, "/track/") or
+        starts(u8, path, "/stems/") or starts(u8, path, "/sections/") or starts(u8, path, "/upload/");
+}
+
+/// Then the connection ends: a body sent along is not read.
+fn refuse(req: *Request, status: http.Status, why: []const u8) !void {
+    try req.respond(why, .{ .status = status, .keep_alive = false, .extra_headers = &.{.{ .name = "content-type", .value = "text/plain" }} });
+    return error.Refused;
 }
 
 fn text(req: *Request, status: http.Status, body: []const u8) !void {

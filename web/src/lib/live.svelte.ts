@@ -8,6 +8,10 @@ export const live = $state({
   connected: false,
   /** Bumped on each (re)connection: what was fetched may be stale. */
   epoch: 0,
+  /** This browser may drive djinn: its own computer's, or a phone paired with it. */
+  paired: true,
+  /** Why the last pairing failed. */
+  pairErr: '',
 });
 
 // The last state, replaced whole at each message: raw, as a new object 30
@@ -31,7 +35,11 @@ export function onPiece(f: (b: ArrayBuffer) => void) {
   return () => pieceListeners.delete(f);
 }
 
-export function connect() {
+export async function connect() {
+  const p = await pairedNow().catch(() => null);
+  if (p == null) return void setTimeout(connect, 1000);
+  live.paired = p;
+  if (!p) return;
   ws = new WebSocket(`ws://${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
@@ -53,6 +61,25 @@ export function connect() {
     for (const f of listeners) f(s);
     reloadIfStale(s);
   };
+}
+
+// The code in the address djinn's QR code opens is tried first.
+async function pairedNow(): Promise<boolean> {
+  const q = new URLSearchParams(location.search), code = q.get('pair');
+  if (code) {
+    q.delete('pair');
+    history.replaceState(null, '', location.pathname + (q.size ? `?${q}` : '') + location.hash);
+    if (await pair(code)) return true;
+  }
+  const r = await fetch('/api/pair');
+  return r.ok && (await r.json()).paired;
+}
+
+/** Pairs this browser with the code djinn shows; false, and `live.pairErr` says why. */
+export async function pair(code: string): Promise<boolean> {
+  const r = await fetch('/api/pair', { method: 'POST', body: JSON.stringify({ code }) }).catch(() => null);
+  live.pairErr = r?.ok ? '' : r ? await r.text() : 'djinn did not answer';
+  return !!r?.ok;
 }
 
 export const send = (c: Command) => ws?.readyState === 1 && ws.send(JSON.stringify(c));

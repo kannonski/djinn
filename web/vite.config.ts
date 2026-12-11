@@ -3,7 +3,8 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 // `npm run dev` serves the page with hot reload against a running djinn.
 const djinn = process.env.DJINN ?? 'http://127.0.0.1:8093';
-const api = { target: djinn, changeOrigin: true };
+// The Host kept: djinn tells its own computer's page from a phone's by it.
+const api = { target: djinn };
 
 export default defineConfig({
   plugins: [svelte()],

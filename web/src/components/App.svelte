@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fold, rise } from '../lib/motion';
   import { DECKS } from '../lib/protocol';
-  import { S } from '../lib/live.svelte';
+  import { S, live } from '../lib/live.svelte';
   import { JY } from '../lib/journey.svelte';
   import { planUseful } from '../lib/plan.svelte';
   import { phoneView, setDesk, PHONE, setLibW, ui } from '../lib/ui.svelte';
@@ -16,6 +16,7 @@
   import Journey from './Journey.svelte';
   import Rack from './Rack.svelte';
   import Phone from './Phone.svelte';
+  import Pair from './Pair.svelte';
   import Icon from './Icon.svelte';
   import { keyDown, keyUp, letGo } from '../lib/keys.svelte';
 
@@ -45,7 +46,9 @@
   </section>
 {/snippet}
 
-{#if phone}
+{#if !live.paired}
+  <Pair />
+{:else if phone}
   <Phone />
 {:else}
   {#if PHONE.narrow}<button class="ph-back" onclick={() => setDesk(false)}><Icon name="smartphone" />Conduct</button>{/if}

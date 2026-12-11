@@ -211,7 +211,25 @@
     ['fx', 'Depth · Joystick ▴ ▾', 'the armed effects’ amount · beats'],
   ];
 
-  const code = $derived(info?.address ? qr(info.address) : null);
+  // Phones pair from this computer's page; each code pairs one.
+  type Pairing = { address: string; code: string; phones: { id: string; name: string; since: number }[] };
+  let pairing = $state<Pairing | null>(null);
+  async function loadPairing() {
+    const r = await fetch('/api/phones').catch(() => null);
+    pairing = r?.ok ? await r.json() : null;
+  }
+  $effect(() => {
+    if (!ui.settings || sec !== 'phones') return;
+    loadPairing();
+    const t = setInterval(loadPairing, 2000);
+    return () => clearInterval(t);
+  });
+  async function forget(id: string) {
+    await fetch('/api/phones', { method: 'POST', body: JSON.stringify({ forget: id }) }).catch(() => null);
+    loadPairing();
+  }
+  const since = (t: number) => new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  const code = $derived(pairing ? qr(`${pairing.address}/?pair=${pairing.code}`) : null);
   const qrPath = $derived(code ? code.flatMap((row, y) => row.map((d, x) => (d ? `M${x + 4} ${y + 4}h1v1h-1Z` : ''))).join('') : '');
 </script>
 
@@ -466,15 +484,32 @@
           {/each}
         </div>
       {:else if sec === 'phones'}
-        {#if info?.address}
+        {#if pairing}
           <div class="sphone">
             {#if code}
-              <svg class="sqr" viewBox="0 0 {code.length + 8} {code.length + 8}" role="img" aria-label={info.address}>
+              <svg class="sqr" viewBox="0 0 {code.length + 8} {code.length + 8}" role="img" aria-label="Pairing code {pairing.code}">
                 <rect width="100%" height="100%" fill="#fff" /><path d={qrPath} fill="#000" />
               </svg>
             {/if}
+            <b class="spcode">{pairing.code.slice(0, 3)} {pairing.code.slice(3)}</b>
+            <small>Scan it with the phone's camera, or open {pairing.address.replace(/^http:\/\//, '')} there and type the code.</small>
+          </div>
+          <h3>Paired</h3>
+          <div class="scards">
+            {#each pairing.phones as x (x.id)}
+              <div class="scard static">
+                <Icon name="smartphone" />
+                <span class="sname"><b>{x.name}</b><small>since {since(x.since)}</small></span>
+                <button class="sforget" onclick={() => forget(x.id)}>Forget</button>
+              </div>
+            {:else}
+              <p class="snote">None yet: only this computer drives djinn.</p>
+            {/each}
+          </div>
+        {:else if info?.address}
+          <div class="sphone">
             <b>{info.address.replace(/^http:\/\//, '')}</b>
-            {#if info.name && info.name !== info.address}<small>{info.name.replace(/^http:\/\//, '')}</small>{/if}
+            <small>Phones are paired in Settings on djinn's own computer.</small>
           </div>
         {/if}
       {/if}
