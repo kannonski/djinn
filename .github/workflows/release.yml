@@ -75,7 +75,8 @@ jobs:
   mac:
     name: mac · arm64
     needs: weights
-    runs-on: macos-15
+    # Xcode 26's SDK, which MLX's Metal kernels need.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
@@ -87,7 +88,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Metal compiler
-        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+        run: xcrun metal -v || xcodebuild -downloadComponent MetalToolchain
       - run: npm ci
         working-directory: web
       - uses: actions/download-artifact@v4
@@ -127,7 +128,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'EOF'
-          **Mac** (Apple silicon, macOS 13 or later): `seyir-*-macos-arm64.zip`, seyir.app with the models built in. Unzip it into Applications. It is not notarized: the first time, open it from the right-click menu, or allow it in System Settings → Privacy & Security.
+          **Mac** (Apple silicon, macOS 26 or later): `seyir-*-macos-arm64.zip`, seyir.app with the models built in. Unzip it into Applications. It is not notarized: the first time, open it from the right-click menu, or allow it in System Settings → Privacy & Security.
 
           **Linux** (x86-64 with AVX2, or arm64; glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and later): one binary with the models built in, nothing to download after.
 

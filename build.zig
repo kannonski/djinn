@@ -163,16 +163,29 @@ fn mlxCpu(b: *std.Build, target: std.Build.ResolvedTarget) ?*std.Build.Step.Comp
 /// their weights, MLX and FFmpeg built in, from source (zig/bundle/). On
 /// Linux, MLX for the CPU, for the CPU it is built for (native unless
 /// -Dcpu), and OpenBLAS linked in from the system's static library.
+/// The bundle's oldest macOS: MLX's Metal kernels need its SDK, and native
+/// would be the building Mac's own.
+const mac_min: std.SemanticVersion = .{ .major = 26, .minor = 0, .patch = 0 };
+
 fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
     const mac = native.result.os.tag == .macos;
     // M1 baseline: the one binary runs on every Apple silicon Mac.
     var query = native.query;
-    if (mac) query.cpu_model = .{ .explicit = &std.Target.aarch64.cpu.apple_m1 };
+    if (mac) {
+        query.cpu_model = .{ .explicit = &std.Target.aarch64.cpu.apple_m1 };
+        query.os_version_min = .{ .semver = mac_min };
+    }
     const target = b.resolveTargetQuery(query);
     const step = b.step("bundle", if (mac) "Build seyir as one binary (needs Xcode's Metal compiler)" else "Build seyir as one binary (needs a static OpenBLAS: libopenblas-dev, or openblas-static)");
     const home = b.graph.environ_map.get("HOME") orelse "";
     const weights = b.option([]const u8, "weights", "the tools' weights (default ~/.cache/seyir, then ~/.cache/torch/hub/checkpoints)") orelse b.fmt("{s}/.cache/seyir", .{home});
     const openblas_option = if (mac) null else b.option([]const u8, "openblas", "the bundle's static OpenBLAS on Linux (default: the system's libopenblas.a)");
+    // A set oldest macOS is not native, so Zig leaves the SDK to us.
+    var sdk: ?[]const u8 = null;
+    if (mac) sdk = std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result) orelse {
+        step.dependOn(&b.addFail("bundle: no macOS SDK: xcode-select --install").step);
+        return;
+    };
     const ffmpeg_dep = b.lazyDependency("ffmpeg", .{});
     const deps: [5]?*std.Build.Dependency = .{ b.lazyDependency("mlx", .{}), b.lazyDependency("mlx_c", .{}), if (mac) b.lazyDependency("metal_cpp", .{}) else null, b.lazyDependency("json", .{}), b.lazyDependency("fmt", .{}) };
     for (deps, 0..) |d, i| if (d == null and (mac or i != 2)) return;
@@ -189,9 +202,11 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
     addSoxr(b, seyir);
     addMiniaudio(b, seyir);
     addConfig(b, seyir, true);
-    seyir.linkLibrary(bundle_ffmpeg.library(b, target, ffmpeg_dep orelse return));
+    const ffmpeg = bundle_ffmpeg.library(b, target, ffmpeg_dep orelse return);
+    seyir.linkLibrary(ffmpeg);
 
     const mod = appModule(b, "zig/bundle.zig", target, seyir);
+    if (sdk) |s| for ([_]*std.Build.Module{ seyir, ffmpeg.root_module, mod }) |m| useSdk(b, m, s);
     const bundle_options = b.addOptions();
     bundle_options.addOption(bool, "mlx", true);
     bundle_options.addOption(bool, "mlx_cpu", !mac);
@@ -200,6 +215,7 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
     mod.link_libcpp = true;
     if (mac) {
         const mlx = bundle_mlx.build(b, target, .{ .mlx = deps[0].?, .mlx_c = deps[1].?, .metal_cpp = deps[2].?, .json = deps[3].?, .fmt = deps[4].? });
+        useSdk(b, mlx.lib.root_module, sdk.?);
         for (mlx.includes) |p| mod.addIncludePath(p);
         mod.addCSourceFile(.{ .file = b.path("zig/bundle/metallib.cpp"), .flags = &.{"-std=c++20"} });
         mod.linkLibrary(mlx.lib);
@@ -256,6 +272,13 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
     addApp(b, exe);
 }
 
+/// The macOS SDK's headers, frameworks and libraries, for `mod`.
+fn useSdk(b: *std.Build, mod: *std.Build.Module, sdk: []const u8) void {
+    mod.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/include" }) });
+    mod.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
+    mod.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
+}
+
 /// The system's static OpenBLAS for `target`.
 fn staticOpenblas(b: *std.Build, target: std.Build.ResolvedTarget) ?[]const u8 {
     const triple = b.fmt("{t}-linux-gnu", .{target.result.cpu.arch});
@@ -287,14 +310,14 @@ fn addApp(b: *std.Build, exe: *std.Build.Step.Compile) void {
         \\  <key>CFBundlePackageType</key><string>APPL</string>
         \\  <key>CFBundleShortVersionString</key><string>{s}</string>
         \\  <key>CFBundleVersion</key><string>{s}</string>
-        \\  <key>LSMinimumSystemVersion</key><string>13.0</string>
+        \\  <key>LSMinimumSystemVersion</key><string>{d}.{d}</string>
         \\  <key>LSUIElement</key><true/>
         \\  <key>NSHighResolutionCapable</key><true/>
         \\  <key>NSLocalNetworkUsageDescription</key><string>Phones on the network play seyir.</string>
         \\</dict>
         \\</plist>
         \\
-    , .{ version, version }));
+    , .{ version, version, mac_min.major, mac_min.minor }));
     const parts = [_]*std.Build.Step{
         &b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = contents ++ "/MacOS" } } }).step,
         &b.addInstallFile(plist, contents ++ "/Info.plist").step,

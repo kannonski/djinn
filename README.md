@@ -103,7 +103,7 @@ What is missing on Linux and Windows, and where to start:
 Each [release](https://github.com/kannonski/seyir/releases) has seyir with
 the models built in, nothing to download after:
 
-- **Mac** (Apple silicon, macOS 13 or later): `seyir-*-macos-arm64.zip`.
+- **Mac** (Apple silicon, macOS 26 or later): `seyir-*-macos-arm64.zip`.
   Unzip seyir.app into Applications. It is not notarized: the first time,
   open it from the right-click menu, or allow it in System Settings →
   Privacy & Security.
