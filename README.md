@@ -8,7 +8,7 @@ A DJ app that listens to your music before you play it. seyir finds each
 track's beats, bars, sections, key, styles and moods ahead of time, splits
 stems live, and helps you go from one track to the next: it suggests where
 the night can go, lines the mix up on a phrase, and plays the transition you
-picked or drew yourself.
+picked or drew yourself. It scratches too, on the beat, from pads.
 
 The engine is written in Zig and owns the sound card; the interface is a web
 page it serves, on the same computer or on a phone on the same Wi-Fi.
@@ -18,24 +18,44 @@ page it serves, on the same computer or on a phone on the same Wi-Fi.
 ## What it does
 
 - **Two decks** with beat grids, a bar 1 you can correct, hot cues, loops,
-  key lock, sync, and a 3-band isolator EQ, filter and trim per deck.
+  key lock (on by default), sync, and a 3-band isolator EQ, filter and trim
+  per deck. Each deck's pads switch between cues, sections, stems and
+  scratch.
 - **Sections** (intro, verse, drop, breakdown…) drawn along each track; a pad
   jumps to one on the beat. You can rename, split and merge them.
 - **Stems** split live from where the deck plays (vocals, drums, bass, the
   rest), on pads and in transitions.
+- **Scratching**: 22 techniques (baby, chirp, transformer, flares, crab,
+  tear, clover, swirl, scribble, autobahn, swing flare…), each written as a
+  score against the beat and drawn as turntablists write it. Hold a pad and
+  the deck scratches; let go and a playing deck slips back to where its
+  track would be. Velocity and length are set per deck. Scratch sounds,
+  short files of your own (an "ah", a "fresh"), load onto a deck like a
+  track; an empty pad adds one.
 - **Transitions**: cut, blend, echo out, stems swap, roll (A rolls 3/4 of a
-  beat into the bar B drops on, B at its own tempo), or your own, drawn in
-  Settings → Transitions as one ramp per control and deck, with an effect
-  over part of it at its own beats. Drag where the mix starts along the track.
+  beat into the bar B drops on, B at its own tempo), scratch (B's sound
+  scratched over A's last beats with the techniques you pick, let go on the
+  bar), or your own, drawn in Settings → Transitions as one ramp per control
+  and deck, with an effect over part of it at its own beats. Drag where the
+  mix starts along the track.
 - **Journey**: the next tracks to play from the one playing, steered by where
   the night goes (hold, lift, peak, ease, switch style), key, vocals and
   freshness.
 - **Library** of any size, with gigs and crates (a crate from a few words),
   search, history, crates sent to Serato, and crates, playlists, hot cues
   and loops brought in from Serato DJ or rekordbox.
-- **18 effects** in a rack of six, on the beat.
+- **18 effects** in a rack of six, on the beat; the rack turns into a
+  scratch section with every technique.
+- **Master** volume over its level meter in dB, red when it clips.
+- **Layouts**: lanes, mix ⇄ dig, a side library, and a mixer on screen
+  (trim, EQ, filter, channel faders, crossfader and a pitch fader per deck)
+  for playing without a controller.
 - **Controllers**: a Rane ONE MKII with its motor platters, or any MIDI
-  controller described in a JSON file in [controllers/](controllers/).
+  controller described in a JSON file in [controllers/](controllers/). On
+  the Rane, SCRATCH puts up the scratch sounds and SHIFT + SCRATCH the
+  techniques, paged with PARAM ◂ ▸; the pitch fader sets their velocity and
+  the bend buttons their length. Key lock holds while the motor turns the
+  record, so the pitch fader never moves the key.
 - **Keyboard**: play, cue, sync, hot cues and loops, deck A under the left
   hand and B under the right, on any layout (Settings → Controls, or `?`).
 - **Phone**: pair a phone with the code in Settings → Phones, scanned or
