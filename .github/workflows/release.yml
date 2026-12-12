@@ -8,8 +8,26 @@ on:
   workflow_dispatch:
 
 jobs:
+  # The models' weights fetched once, the same for every build.
+  weights:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: weights
+          key: weights-${{ hashFiles('scripts/fetch-weights.sh') }}
+      - run: scripts/fetch-weights.sh weights
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weights
+          path: weights
+          retention-days: 1
+          compression-level: 0
+
   linux:
     name: linux · ${{ matrix.arch }}
+    needs: weights
     strategy:
       fail-fast: false
       matrix:
@@ -35,12 +53,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
       - run: npm ci
         working-directory: web
-      - uses: actions/cache@v4
+      - uses: actions/download-artifact@v4
         with:
-          path: ~/.cache/seyir
-          key: weights-${{ hashFiles('scripts/fetch-weights.sh') }}
-      - run: scripts/fetch-weights.sh
-      - run: zig build bundle -Dcpu=${{ matrix.cpu }}
+          name: weights
+          path: weights
+      - run: zig build bundle -Dcpu=${{ matrix.cpu }} -Dweights="$PWD/weights"
       - name: Runs
         run: |
           zig-out/bundle/seyir --help 2>&1 | grep '^usage: seyir'
@@ -57,6 +74,7 @@ jobs:
 
   mac:
     name: mac · arm64
+    needs: weights
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -72,12 +90,11 @@ jobs:
         run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
       - run: npm ci
         working-directory: web
-      - uses: actions/cache@v4
+      - uses: actions/download-artifact@v4
         with:
-          path: ~/.cache/seyir
-          key: weights-${{ hashFiles('scripts/fetch-weights.sh') }}
-      - run: scripts/fetch-weights.sh
-      - run: zig build app
+          name: weights
+          path: weights
+      - run: zig build app -Dweights="$PWD/weights"
       - name: Package
         run: |
           v="${GITHUB_REF_NAME#v}"
@@ -102,6 +119,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: '{linux,mac}-*'
           path: dist
           merge-multiple: true
       - name: Release
