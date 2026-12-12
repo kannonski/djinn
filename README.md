@@ -13,7 +13,7 @@ picked or drew yourself. It scratches too, on the beat, from pads.
 The engine is written in Zig and owns the sound card; the interface is a web
 page it serves, on the same computer or on a phone on the same Wi-Fi.
 
-![Two decks with their sections, stem pads on deck B, the effects rack, a blend armed for bar 97, and the library searched for "house"](docs/screens/mix.png)
+![Two decks with their sections, stem pads on deck B, the master volume on top, the effects rack, a blend armed for bar 97, and the library searched for "house"](docs/screens/mix.png)
 
 ## What it does
 
