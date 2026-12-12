@@ -874,9 +874,8 @@ and MoisesDB) on the GPU, through Apple's MLX C API (`zig/stems/`). It needs
 `~/.cache/seyir`:
 
 ```sh
-f=scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt
-curl -fL --create-dirs -o ~/.cache/seyir/$f \
-  https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/$f
+curl -fL --create-dirs -o ~/.cache/seyir/scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt \
+  https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/scformer_fp16_musdb_moises_sdr_9.3759.ckpt
 ```
 
 ```sh

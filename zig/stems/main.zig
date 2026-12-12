@@ -17,7 +17,7 @@ const builtin = @import("builtin");
 const Io = std.Io;
 
 pub const checkpoint = "scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt";
-const checkpoint_url = "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/";
+const checkpoint_url = "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/scformer_fp16_musdb_moises_sdr_9.3759.ckpt";
 
 const usage =
     \\usage: seyir-stems [options] FILE
@@ -174,7 +174,7 @@ pub fn main(init: std.process.Init) !void {
 pub fn found(io: Io, arena: std.mem.Allocator, home: []const u8) ![]const u8 {
     const p = try std.fmt.allocPrint(arena, "{s}/.cache/seyir/{s}", .{ home, checkpoint });
     if (Io.Dir.cwd().access(io, p, .{})) |_| return p else |_| {}
-    std.debug.print("No SCNet Roformer checkpoint found. MSST's is 40 MB:\n  curl -fL --create-dirs -o ~/.cache/seyir/{s} {s}{s}\n", .{ checkpoint, checkpoint_url, checkpoint });
+    std.debug.print("No SCNet Roformer checkpoint found. MSST's is 40 MB:\n  curl -fL --create-dirs -o ~/.cache/seyir/{s} {s}\n", .{ checkpoint, checkpoint_url });
     return error.NoWeights;
 }
 

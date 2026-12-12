@@ -14,7 +14,7 @@ dir="${1:-$HOME/.cache/seyir}"
 ess=https://essentia.upf.edu/models
 hf=https://huggingface.co
 files=(
-  "scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt"
+  "scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/scformer_fp16_musdb_moises_sdr_9.3759.ckpt"
   "beat_this-final0.ckpt https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt"
   "maest-519l/model.safetensors $hf/mtg-upf/discogs-maest-30s-pw-129e-519l/resolve/main/model.safetensors"
   "maest-519l/config.json $hf/mtg-upf/discogs-maest-30s-pw-129e-519l/resolve/main/config.json"
@@ -43,7 +43,7 @@ for entry in "${files[@]}"; do
   else
     mkdir -p "$(dirname "$dir/$name")"
     echo "get  $name"
-    curl -fL $progress -o "$dir/$name.part" "$url" && mv "$dir/$name.part" "$dir/$name"
+    curl -fL $progress -o "$dir/$name.part" "$url" && mv "$dir/$name.part" "$dir/$name" || { echo "failed $name  $url" >&2; failed=1; }
   fi
 done
 [ $failed = 0 ] && [ $onnx = 1 ] || exit $failed
