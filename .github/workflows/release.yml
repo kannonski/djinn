@@ -1,0 +1,81 @@
+name: release
+
+# A v* tag: the Linux bundle for x86-64 and arm64, as tarballs and .debs, on
+# that tag's release. Run by hand: the same packages, as the run's artifacts.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: linux · ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04: its glibc, 2.35, is the oldest the packages run on.
+          - arch: x86_64
+            runner: ubuntu-22.04
+            cpu: x86_64_v3
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+            cpu: baseline
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
+      - run: npm ci
+        working-directory: web
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/seyir
+          key: weights-${{ hashFiles('scripts/fetch-weights.sh') }}
+      - run: scripts/fetch-weights.sh
+      - run: zig build bundle -Dcpu=${{ matrix.cpu }}
+      - name: Runs
+        run: zig-out/bundle/seyir --help 2>&1 | grep '^usage: seyir'
+      - name: Package
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          [ "$GITHUB_REF_TYPE" = tag ] || v="$(sed -n 's/^ *\.version = "\(.*\)",/\1/p' build.zig.zon)~${GITHUB_SHA::7}"
+          scripts/linux-package.sh "$v"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          **Linux** (x86-64 with AVX2, or arm64; glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and later): one binary with the models built in, nothing to download after.
+
+          - `.deb`: `sudo apt install ./seyir_*.deb`, then seyir from the applications menu, or `seyir` in a terminal and http://localhost:8080 in a browser.
+          - `.tar.gz`: unpack, run `./seyir`, open http://localhost:8080.
+
+          Two of the built-in models (MAEST, EffNet-Discogs) are for non-commercial use only: see THIRD_PARTY_NOTICES.md.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* --title "seyir ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag

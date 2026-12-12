@@ -210,8 +210,12 @@ on MLX unless ONNX Runtime is there too.
 
 On macOS, seyir.app runs without a Terminal and keeps an item in the menu bar
 (`zig/app.zig`). Linux and Windows run the host from a terminal and open
-`http://localhost:8080` in a browser; a tray icon or a desktop file would be
-welcome.
+`http://localhost:8080` in a browser; the Linux `.deb`'s desktop file does
+both. A tray icon would be welcome.
+
+A `v*` tag builds the Linux bundle for x86-64 and arm64 on Ubuntu 22.04
+(`.github/workflows/release.yml`) and puts `scripts/linux-package.sh`'s
+tarballs and `.deb`s on the release.
 
 ## Tell us
 
