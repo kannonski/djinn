@@ -67,12 +67,17 @@ const mode_hot_cue = 0;
 /// SAVED LOOP: the sections.
 const mode_sections = 13;
 const mode_stems = 12;
+/// SCRATCH: the scratch sounds; with SHIFT it sends its own note, the techniques.
+const mode_scratch = 11;
+const mode_techniques = 17;
 /// Stems mode, pads 1-4 and their colours (as the page draws them, COL).
 const pad_stems = [4]seyir.engine.Stem{ .vocals, .other, .bass, .drums };
 const stem_colours = [4]u8{ 0x36, 0x0E, 0x17, 0x3D };
 /// Pads 5-8.
 const pad_presets = [4]seyir.engine.StemPreset{ .acapella, .instrumental, .beat, .all };
 const dim = 0x40;
+/// The technique pads: orange, white while held.
+const technique_colour = 0x38;
 
 /// Pad `n` of any page.
 fn padSlot(n: u8) ?u3 {
@@ -111,6 +116,8 @@ pub const Rane = struct {
     // The controller's thread
     shift: bool = false,
     cue_held: [2]bool = .{ false, false },
+    /// The technique each pad took when pressed, to let go of it whatever page is shown since.
+    tech_down: [2][8]u8 = @splat(@splat(seyir.scratch.none)),
     /// When each deck's knob was last pushed (ns, awake clock).
     pushed: [2]i96 = .{ 0, 0 },
     tempo: [2][2]u8 = @splat(.{ 64, 0 }),
@@ -239,8 +246,12 @@ pub const Rane = struct {
                     },
                     2 => if (down) r.toggleSync(d),
                     6 => if (down) r.push(d),
-                    11 => r.bent[d] = if (down) bend else 0,
-                    12 => r.bent[d] = if (down) -bend else 0,
+                    // Playing techniques: the length of their strokes.
+                    11, 12 => if (r.server.pad_mode[d].load(.monotonic) == .techniques) {
+                        if (down) r.stepLength(d, m[1] == 11);
+                    } else {
+                        r.bent[d] = if (!down) 0 else if (m[1] == 11) bend else -bend;
+                    },
                     43 => if (down) {
                         r.range[d] = (r.range[d] + 1) % ranges.len;
                         log.info("deck {c}: tempo range ±{d}%", .{ deckName(d), ranges[r.range[d]] * 100 });
@@ -268,22 +279,29 @@ pub const Rane = struct {
             },
             4, 5 => {
                 const d: u1 = @intCast(ch - 4);
-                if (down) if (padSlot(m[1])) |slot| {
-                    switch (r.server.pad_mode[d].load(.monotonic)) {
+                if (!note) {} else if (padSlot(m[1])) |slot| {
+                    const mode = r.server.pad_mode[d].load(.monotonic);
+                    if (mode == .techniques) r.techniquePad(d, slot, down) else if (down) switch (mode) {
                         .stems => r.stemPad(d, slot),
                         .cues => if (r.loaded(d)) r.cuePad(d, slot),
                         .sections => r.sectionPad(d, slot),
-                    }
-                } else switch (m[1]) {
-                    mode_stems => r.server.pad_mode[d].store(if (r.server.pad_mode[d].load(.monotonic) == .stems) .cues else .stems, .monotonic),
-                    mode_sections => r.server.pad_mode[d].store(.sections, .monotonic),
+                        .scratch => r.soundPad(d, slot),
+                        .techniques => unreachable,
+                    };
+                } else if (down) switch (m[1]) {
+                    mode_stems => r.server.setPadMode(d, if (r.server.pad_mode[d].load(.monotonic) == .stems) .cues else .stems),
+                    mode_sections => r.server.setPadMode(d, .sections),
+                    mode_scratch => r.server.setPadMode(d, if (r.shift) .techniques else .scratch),
+                    mode_techniques => r.server.setPadMode(d, .techniques),
                     // HOT CUE, and the modes seyir has not: the pads cue.
-                    mode_hot_cue, 7, 11 => r.server.pad_mode[d].store(.cues, .monotonic),
+                    mode_hot_cue, 7 => r.server.setPadMode(d, .cues),
                     63 => e.loop(d, r.loop_beats[d]),
                     52 => r.resizeLoop(d, 0.5),
                     53 => r.resizeLoop(d, 2),
-                    // SHIFT + PARAM ◂ / ▸: bar 1 a beat earlier / later.
-                    40, 41 => if (r.shift and r.loaded(d)) e.shiftBar(d, if (m[1] == 40) -1 else 1),
+                    // SHIFT + PARAM ◂ / ▸: bar 1 a beat earlier / later; in MOVES, PARAM pages the techniques.
+                    40, 41 => if (r.shift) {
+                        if (r.loaded(d)) e.shiftBar(d, if (m[1] == 40) -1 else 1);
+                    } else if (r.server.pad_mode[d].load(.monotonic) == .techniques) r.server.stepTechniquePage(d, if (m[1] == 40) -1 else 1),
                     else => {},
                 };
             },
@@ -361,6 +379,45 @@ pub const Rane = struct {
         if (slot < 4) k.toggleStem(pad_stems[slot]) else k.toggleStemPreset(pad_presets[slot - 4]);
     }
 
+    /// Deck `d`'s techniques a length longer, or shorter.
+    fn stepLength(r: *Rane, d: u1, up: bool) void {
+        const k = &r.engine.decks[d];
+        const now = k.scr_length.load(.monotonic);
+        const ls = seyir.scratch.lengths;
+        var to = if (up) ls[ls.len - 1] else ls[0];
+        if (up) {
+            for (ls) |l| if (l > now + 1e-3) {
+                to = l;
+                break;
+            };
+        } else {
+            var i = ls.len;
+            while (i > 0) : (i -= 1) if (ls[i - 1] < now - 1e-3) {
+                to = ls[i - 1];
+                break;
+            };
+        }
+        k.setScratchFeel(null, to);
+    }
+
+    /// A technique pad: deck `d` scratched while it is held.
+    fn techniquePad(r: *Rane, d: u1, slot: u3, down: bool) void {
+        const k = &r.engine.decks[d];
+        if (down) {
+            const t = seyir.scratch.onPad(r.server.technique_page[d].load(.monotonic), slot) orelse return;
+            r.tech_down[d][slot] = t;
+            if (r.loaded(d)) k.scratch.store(t, .monotonic);
+        } else {
+            _ = k.scratch.cmpxchgStrong(r.tech_down[d][slot], seyir.scratch.none, .monotonic, .monotonic);
+            r.tech_down[d][slot] = seyir.scratch.none;
+        }
+    }
+
+    /// A scratch bank pad: its sound onto the deck, as its track.
+    fn soundPad(r: *Rane, d: u1, slot: u3) void {
+        r.server.loadSound(d, slot) catch |err| log.warn("scratch pad: {t}", .{err});
+    }
+
     /// A hot cue pad: the cue there, or one set here. SHIFT clears it.
     fn cuePad(r: *Rane, d: u1, slot: u3) void {
         r.engine.hotCue(d, slot, r.shift);
@@ -395,6 +452,14 @@ pub const Rane = struct {
         const now = x * ranges[r.range[d]];
         r.fader[d] = now;
         const k = &r.engine.decks[d];
+        if (r.server.pad_mode[d].load(.monotonic) == .techniques) {
+            // The techniques' velocity, ×1 at the detent; the pitch picks up
+            // again where the fader meets it.
+            const n: f32 = if (x < 0) 3 else 4;
+            k.setScratchFeel(seyir.scratch.speeds[@intFromFloat(3 + @round(x * n))], null);
+            r.caught[d] = false;
+            return;
+        }
         if (k.sync.load(.monotonic)) return;
         if (!r.caught[d]) {
             const p = k.pitch.load(.monotonic);
@@ -520,11 +585,14 @@ pub const Rane = struct {
             r.led(pc, mode_hot_cue, if (mode == .cues) 127 else 1);
             r.led(pc, mode_sections, if (mode == .sections) 127 else 1);
             r.led(pc, mode_stems, if (mode == .stems) 127 else 1);
+            r.led(pc, mode_scratch, if (mode == .scratch or mode == .techniques) 127 else 1);
             for (0..8) |slot| {
                 const v: u8 = switch (mode) {
                     .stems => stemPadColour(k, @intCast(slot), preset),
                     .cues => if (hot[slot]) cue_colours[slot] else 0,
                     .sections => if (slot < n_pads) sectionColour(pads[slot].label) else 0,
+                    .scratch => if (r.server.deck_sound[d].load(.monotonic) == slot) 0x3F else if (r.server.bank_mask.load(.monotonic) & (@as(u8, 1) << @intCast(slot)) != 0) cue_colours[slot] | dim else 0,
+                    .techniques => if (seyir.scratch.onPad(r.server.technique_page[d].load(.monotonic), @intCast(slot))) |t| (if (k.scratch.load(.monotonic) == t) 0x3F else technique_colour | dim) else 0,
                 };
                 // On every page: which one the Rane shows is its own.
                 for (pad_pages) |base| r.led(pc, base + @as(u8, @intCast(slot)), v);

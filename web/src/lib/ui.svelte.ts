@@ -2,6 +2,7 @@
 import { moving, onState } from './live.svelte';
 import { store, stored } from './util';
 import type { Mode } from './wave';
+import type { DeckId } from './protocol';
 
 export const SECS = ['audio', 'ctrl', 'lib', 'look', 'fx', 'mix', 'phones'] as const;
 export type Sec = (typeof SECS)[number];
@@ -16,9 +17,9 @@ export const ASPECTS = ['sound', 'bpm', 'key', 'beats', 'style', 'mood', 'energy
 export type Aspect = (typeof ASPECTS)[number];
 /** Lanes: each deck in its wave; Mix ⇄ Dig: lanes that fold into strips
  * while browsing; Side: the library in a column beside the decks. */
-export const LAYOUTS = ['lanes', 'mixdig', 'side'] as const;
+export const LAYOUTS = ['lanes', 'mixdig', 'side', 'mixer'] as const;
 export type Layout = (typeof LAYOUTS)[number];
-export const LAYOUT_NAME: Record<Layout, string> = { lanes: 'Lanes', mixdig: 'Mix ⇄ Dig', side: 'Side library' };
+export const LAYOUT_NAME: Record<Layout, string> = { lanes: 'Lanes', mixdig: 'Mix ⇄ Dig', side: 'Side library', mixer: 'Mixer on screen' };
 
 export const ui = $state({
   wave: stored<Mode>('seyir-wave', 'stems', (s) => (s === 'freq' ? 'freq' : 'stems')),
@@ -40,6 +41,9 @@ export const ui = $state({
   dig: false,
   /** The FX rack under the decks. */
   rack: stored<boolean>('seyir-rack', true, (s) => s !== 'false'),
+  /** The scratch section in the rack's place; the deck its pads scratch. */
+  scratch: stored<boolean>('seyir-scratch', false, (s) => s === 'true'),
+  scratchDeck: stored<DeckId>('seyir-scratch-deck', 'b', (s) => (s === 'a' ? 'a' : 'b')),
   /** Side: the library column's width (px). */
   libW: stored<number>('seyir-libw', 540, (s) => (+s >= 320 && +s <= 1400 ? +s : 540)),
 });
@@ -109,6 +113,14 @@ export function setLibW(w: number) {
 export function setRack(on: boolean) {
   ui.rack = on;
   store('seyir-rack', String(on));
+}
+export function setScratch(on: boolean) {
+  ui.scratch = on;
+  store('seyir-scratch', String(on));
+}
+export function setScratchDeck(d: DeckId) {
+  ui.scratchDeck = d;
+  store('seyir-scratch-deck', d);
 }
 
 export function setSec(s: Sec) {

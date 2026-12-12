@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const fx = @import("fx.zig");
+const scratch = @import("scratch.zig");
 
 pub const Kind = enum(u8) {
     /// The incoming deck starts on the bar, the outgoing one stops there.
@@ -24,6 +25,10 @@ pub const Kind = enum(u8) {
     /// The outgoing deck rolls `roll_beats` from the bar `beats` before,
     /// and stops on the bar, the incoming deck starting there.
     roll,
+    /// The incoming deck's sound at its entry is scratched over the
+    /// outgoing deck's last `beats`, as its `Shape`'s session says, and let
+    /// go on the bar, the outgoing deck stopping there.
+    scratch,
 };
 
 /// A roll plan's slice: 3/4 of a beat, across the beat.
@@ -52,6 +57,8 @@ pub const Shape = struct {
     effects: [2]?Effect = .{ null, null },
     /// The page's name for it.
     id: [24]u8 = @splat(0),
+    /// For `scratch`: the techniques, in turn.
+    session: scratch.Session = @splat(scratch.none),
 };
 
 pub const Plan = struct {
@@ -66,7 +73,7 @@ pub const Plan = struct {
     /// How long both decks play, in the outgoing deck's beats; for `echo`,
     /// how long its echo rings; for `roll`, how long it rolls before.
     beats: f64,
-    /// For `custom`. Not inline: the plan goes through the engine's
+    /// For `custom` and `scratch`. Not inline: the plan goes through the engine's
     /// command ring, and a larger one measured the mix 4% slower.
     shape: *const Shape = &no_shape,
 
@@ -74,14 +81,14 @@ pub const Plan = struct {
     pub fn pre(p: Plan) f64 {
         return switch (p.kind) {
             .echo => 1,
-            .roll => @max(p.beats, 1),
+            .roll, .scratch => @max(p.beats, 1),
             else => 0,
         };
     }
 
-    /// Its length in beats from the bar: none for a cut or a roll.
+    /// Its length in beats from the bar: none for a cut, a roll or a scratch.
     pub fn len(p: Plan) f64 {
-        return if (p.kind == .cut or p.kind == .roll) 0 else @max(p.beats, 1);
+        return if (p.kind == .cut or p.kind == .roll or p.kind == .scratch) 0 else @max(p.beats, 1);
     }
 
     /// Whether the tempo glides from the outgoing deck's to the incoming
@@ -120,6 +127,8 @@ pub fn level(p: Plan, in: bool, c: Control, b: f64) ?f32 {
     if (c == .trim) return if (in) 1 else null;
     return switch (p.kind) {
         .cut => if (in and c == .gain) 1 else null,
+        // The incoming deck heard from its scratch's first beat.
+        .scratch => if (in and c == .gain) 1 else null,
         .roll => if (in) (if (c == .gain) 1 else null) else switch (c) {
             // On from its first beat, on until the deck stops.
             .fx => @floatFromInt(@intFromBool(b >= -p.pre())),
@@ -212,7 +221,7 @@ fn hold(sh: *const Shape, b: f64, n: f64) f64 {
 pub fn presence(p: Plan, b: f64) f32 {
     const n = p.len();
     return @floatCast(switch (p.kind) {
-        .cut, .echo, .roll => 0,
+        .cut, .echo, .roll, .scratch => 0,
         .blend => 1 - ease(b, bars(n / 2), n),
         .stems => blk: {
             const q = bars(n / 4);

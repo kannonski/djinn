@@ -5,13 +5,14 @@
   // the pick chosen above the library.
   import { other, type FxKind } from '../lib/protocol';
   import { S, pos, send } from '../lib/live.svelte';
-  import { KINDS, PL, endsOnBar, planSend, planShown, setKind, setLen } from '../lib/plan.svelte';
+  import { KINDS, PL, endsOnBar, planSend, planShown, playsBefore, setKind, setLen } from '../lib/plan.svelte';
   import { TR, lensOf, trOf } from '../lib/transitions.svelte';
   import { nextGo } from '../lib/next.svelte';
   import { barBeat, barNow, secOf } from '../lib/track.svelte';
   import { tick } from '../lib/ui.svelte';
   import { clamp, mmss } from '../lib/util';
   import Icon from './Icon.svelte';
+  import Techniques from './Techniques.svelte';
 
 
   // Re-read with each state and frame: the plan moves with the decks.
@@ -51,8 +52,8 @@
       small = (P.peek ? `loads ${to.toUpperCase()} · ` : '') + `in ${Math.max(0, Math.ceil(left))} bars · ${mmss(Math.max(0, secs))}`;
       const name = P.A.pads?.find((x) => x.bar === P.at)?.name, where = `${name ? name + ' ' : 'bar '}${P.at}`;
       big = armed ? where : PL.pend ? `loading ${to.toUpperCase()}` : `ARM · ${where}`;
-      // A roll: A rolling into the bar B drops on.
-      if (armed && P.kind === 'roll' && S()!.plan!.beat >= -P.len * 4) big = `rolling · ${to.toUpperCase()} on ${where}`;
+      // A roll: A rolling into the bar B drops on; a scratch: B scratched over it.
+      if (armed && playsBefore(P.kind) && S()!.plan!.beat >= -P.len * 4) big = `${P.kind === 'roll' ? 'rolling' : 'scratching'} · ${to.toUpperCase()} on ${where}`;
       if (running) {
         const len = endsOnBar(P.kind) ? 1 : P.len, b = S()!.plan!.beat / 4;
         big = `bar ${clamp(Math.floor(b) + 1, 1, len)} / ${len}`;
@@ -85,6 +86,7 @@
       <button class="pbtn pl" class:on={v === PL.len} aria-pressed={v === PL.len} disabled={running} onclick={() => setLen(v)}>{v === 1 ? '1 bar' : v + ' bars'}</button>
     {/each}
   </div>
+  {#if PL.kind === 'scratch'}<Techniques disabled={running} />{/if}
   <div class="pfaders" hidden={!running}>
     {#each faders as g}
       <div class="pfg">

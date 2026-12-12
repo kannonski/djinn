@@ -10,10 +10,13 @@
   import Zoom from './Zoom.svelte';
   import StemPads from './StemPads.svelte';
   import CuePads from './CuePads.svelte';
+  import SoundPads from './SoundPads.svelte';
+  import TechniquePads from './TechniquePads.svelte';
   import SectionLane from './SectionLane.svelte';
   import SectionMenu from './SectionMenu.svelte';
   import { openInfo } from '../lib/info.svelte';
   import Icon from './Icon.svelte';
+  import type { IconName } from '../lib/icons';
 
   // card: under the waves; lane: in its own wave, beside its pads; strip: one line.
   let { d, look = 'card' }: { d: DeckId; look?: 'card' | 'lane' | 'strip' } = $props();
@@ -24,8 +27,14 @@
   // A server's track on its way, or why it did not come.
   const coming = $derived(k?.fetch && !k.fetch.failed ? (k.fetch.total ? k.fetch.got / k.fetch.total : 0) : null);
   const fetching = $derived(k?.fetch ? `☁ ${k.fetch.name} · ${k.fetch.failed || `${Math.round((coming ?? 0) * 100)}%`}` : null);
-  const MODES: [PadMode, string][] = [['cues', 'CUES'], ['sections', 'SECTIONS'], ['stems', 'STEMS']];
-  const mode = $derived(k?.loaded ? (k.pads === 'stems' && k.stems === 'unavailable' ? 'cues' : k.pads) : 'cues');
+  // Cues in words, the rest drawn: the scratch a hand on the record in MOVES.
+  const MODES: [PadMode, string, IconName | null][] = [['cues', 'CUES', null], ['sections', 'Sections', 'sections'], ['stems', 'Stems', 'stems'], ['scratch', 'Scratch sounds', 'scratch']];
+  // An empty deck has only its cue pads and the scratch sounds to load.
+  const mode = $derived(k?.loaded ? (k.pads === 'stems' && k.stems === 'unavailable' ? 'cues' : k.pads) : k?.pads === 'scratch' || k?.pads === 'techniques' ? 'scratch' : 'cues');
+  // SCRATCH: the sounds to load; again, or with shift, the techniques (the Rane's SHIFT + SCRATCH).
+  const next = (m: PadMode, shift: boolean): PadMode => (m !== 'scratch' ? m : mode === 'scratch' ? 'techniques' : mode === 'techniques' ? 'scratch' : shift ? 'techniques' : 'scratch');
+  const lit = (m: PadMode) => mode === m || (m === 'scratch' && mode === 'techniques');
+  const offered = (m: PadMode) => (k?.loaded ? m !== 'stems' || k.stems !== 'unavailable' : m === 'cues' || m === 'scratch');
   const pct = (p: number) => `${p < 0 ? '−' : '+'}${Math.abs(p * 100).toFixed(1)}%`;
   const keyName = (key: string | undefined) => (key || '').replace(/^([A-G])b/, '$1♭').replace('#', '♯');
   let over = $state(false);
@@ -166,16 +175,27 @@
   </button>
 {/snippet}
 {#snippet pads()}
-  {#if k?.loaded}
+  {#if k}
     <div class="pmode" role="group" aria-label="Pads">
-      {#each MODES as [m, name] (m)}
-        {#if m !== 'stems' || k.stems !== 'unavailable'}
-          <button class="pbtn" class:on={mode === m} aria-pressed={mode === m} onclick={() => send({ type: 'pad_mode', deck: d, pads: m })}>{name}</button>
+      {#each MODES as [m, name, icon] (m)}
+        {#if offered(m)}
+          {@const moves = m === 'scratch' && mode === 'techniques'}
+          {@const label = moves ? 'Moves' : name}
+          <button
+            class="pbtn"
+            class:on={lit(m)}
+            class:lit={m === 'scratch' && k.sound != null}
+            aria-pressed={lit(m)}
+            aria-label={label}
+            title={m === 'scratch' ? `${label} · again: ${moves ? 'the sounds' : 'the moves'}` : label}
+            onclick={(e) => send({ type: 'pad_mode', deck: d, pads: next(m, e.shiftKey) })}
+            >{#if icon}<Icon name={moves ? 'hand' : icon} />{:else}{name}{/if}</button
+          >
         {/if}
       {/each}
     </div>
   {/if}
-  {#if mode === 'stems'}<StemPads {d} />{:else if mode === 'sections'}<Pads {d} />{:else}<CuePads {d} />{/if}
+  {#if mode === 'stems'}<StemPads {d} />{:else if mode === 'sections'}<Pads {d} />{:else if mode === 'scratch'}<SoundPads {d} />{:else if mode === 'techniques'}<TechniquePads {d} />{:else}<CuePads {d} />{/if}
 {/snippet}
 
 <section

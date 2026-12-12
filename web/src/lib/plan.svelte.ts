@@ -8,6 +8,7 @@ import { S, onState, send } from './live.svelte';
 import { barBeat, barNow, barOf, beatAt, decks, peeks, phraseOf, Track } from './track.svelte';
 import { redraw } from './ui.svelte';
 import { trOf } from './transitions.svelte';
+import { store, stored } from './util';
 
 export const KINDS: { id: Exclude<PlanKind, 'custom'>; lens: number[]; len: number }[] = [
   { id: 'cut', lens: [], len: 0 },
@@ -16,9 +17,13 @@ export const KINDS: { id: Exclude<PlanKind, 'custom'>; lens: number[]; len: numb
   { id: 'stems', lens: [8, 16, 32], len: 32 },
   // How long A rolls before the bar B drops on.
   { id: 'roll', lens: [1, 2, 4], len: 1 },
+  // How long B's sound is scratched over A before it is let go on the bar.
+  { id: 'scratch', lens: [1, 2], len: 1 },
 ];
 /** Kinds that end on their bar: the outgoing deck stops there. */
-export const endsOnBar = (kind: PlanKind) => kind === 'cut' || kind === 'roll';
+export const endsOnBar = (kind: PlanKind) => kind === 'cut' || kind === 'roll' || kind === 'scratch';
+/** Kinds that play before their bar, `len` bars: a roll on A, a scratch of B over it. */
+export const playsBefore = (kind: PlanKind) => kind === 'roll' || kind === 'scratch';
 type Pend = { id: number; to: DeckId; entry: number; arm: boolean; t: number };
 
 export const PL = $state({
@@ -41,6 +46,8 @@ export const PL = $state({
   pend: null as Pend | null,
   /** The engine picked the next bar to start on. */
   follow: false,
+  /** Kind scratch: the techniques B's sound is scratched with, in turn (zig/scratch.zig). */
+  session: stored<string[]>('seyir.session', ['baby', 'chirp']),
 });
 // What this page last sent, so the engine's echo of it is not taken back in.
 let sent = '', sentAt = 0;
@@ -104,7 +111,8 @@ export function planUseful(): boolean {
 /** The first bar of deck `d` a plan can still start on. */
 const nearest = (d: DeckId) => Math.floor(barNow(d)) + 2;
 
-const planKey = (kind: string, tr: string | null, to: DeckId, entry: number, beats: number) => `${kind}|${tr ?? ''}|${to}|${Math.round(entry * 4)}|${Math.round(beats)}`;
+const planKey = (kind: string, tr: string | null, to: DeckId, entry: number, beats: number, session: string[] | null) =>
+  `${kind}|${tr ?? ''}|${to}|${Math.round(entry * 4)}|${Math.round(beats)}|${kind === 'scratch' ? (session ?? []).join(',') : ''}`;
 
 /** The plan to the engine, starting on A's bar `at` (null: the next bar),
  * B coming in on bar `entry` (else as shown). */
@@ -112,8 +120,9 @@ export function planSend(at: number | null, entryBar?: number) {
   const P = planShown(), B = P && decks[P.to];
   if (!P?.inOk || !B?.gridOk) return;
   const beats = P.kind === 'cut' ? 0 : P.len * 4, entry = barBeat(B, entryBar ?? P.entry);
-  send({ type: 'plan', kind: P.kind, deck: P.to, at: at === null ? undefined : barBeat(P.A, at), entry, beats, transition: P.tr ?? undefined });
-  sent = planKey(P.kind, P.tr, P.to, entry, beats);
+  const session = P.kind === 'scratch' ? PL.session : undefined;
+  send({ type: 'plan', kind: P.kind, deck: P.to, at: at === null ? undefined : barBeat(P.A, at), entry, beats, transition: P.tr ?? undefined, session });
+  sent = planKey(P.kind, P.tr, P.to, entry, beats, session ?? null);
   sentAt = performance.now();
   PL.follow = at === null;
   if (at !== null) PL.at = at;
@@ -130,12 +139,13 @@ onState((s) => {
   const p = s.plan;
   if (p) {
     const to = p.to, out = other(to), A = decks[out], B = decks[to];
-    const key = planKey(p.kind, p.transition, to, p.entry, p.beats);
+    const key = planKey(p.kind, p.transition, to, p.entry, p.beats, p.session);
     if (!PL.pend) PL.pick = null;
     if (key !== sent && performance.now() - sentAt > 400 && A?.gridOk && B?.gridOk) {
       PL.out = out;
       PL.kind = p.kind;
       PL.tr = p.transition;
+      if (p.session?.length) PL.session = p.session;
       PL.len = p.kind === 'cut' ? 0 : p.beats / 4;
       PL.entry = Math.round(barOf(B, p.entry));
       PL.follow = p.at == null;
@@ -174,6 +184,14 @@ export function setKind(id: PlanKind, tr: string | null = null) {
   PL.kind = id;
   PL.tr = tr;
   PL.len = id === 'custom' ? (trOf(tr)?.bars ?? 16) : KINDS.find((k) => k.id === id)!.len;
+  planChanged();
+}
+/** Technique `name` in the scratch session, or out of it; never none. */
+export function toggleTechnique(name: string) {
+  const s = PL.session.includes(name) ? PL.session.filter((x) => x !== name) : [...PL.session, name].slice(-8);
+  if (!s.length) return;
+  PL.session = s;
+  store('seyir.session', JSON.stringify(s));
   planChanged();
 }
 export function setLen(v: number) {

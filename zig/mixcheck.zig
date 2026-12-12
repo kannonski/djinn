@@ -1,9 +1,11 @@
 //! zig build mixcheck, then seyir-mixcheck A B OUT.wav [kind] [beats] [match]
-//! [a_secs] [b_beat]:
+//! [a_secs] [b_beat] [session]:
 //! an armed mix from A to B rendered offline through the engine, to measure
-//! what a transition does to the levels (ffmpeg's ebur128 and astats).
-//! A plays from `a_secs` (60) and goes out on its next bar 8 s on; B comes in on
-//! grid beat `b_beat` (64); `match` is on or off (on).
+//! what a transition does to the levels (ffmpeg's ebur128 and astats), or
+//! to hear it. A plays from `a_secs` (60) and goes out on its next bar 8 s
+//! on (2 s for a scratch); B comes in on grid beat `b_beat` (64); `match` is
+//! on or off (on). For a scratch, `session` names its techniques, with
+//! commas (scratch.zig; baby), repeated to take up `beats`.
 
 const std = @import("std");
 const seyir = @import("seyir");
@@ -21,6 +23,22 @@ pub fn main(init: std.process.Init) !void {
     const match = args.len <= 6 or !std.mem.eql(u8, args[6], "off");
     const a_secs = if (args.len > 7) try std.fmt.parseFloat(f32, args[7]) else 60;
     const b_beat = if (args.len > 8) try std.fmt.parseFloat(f64, args[8]) else 64;
+    var shape: seyir.plan.Shape = .{};
+    if (kind == .scratch) {
+        var ids: [seyir.scratch.max_session]u8 = undefined;
+        var n: usize = 0;
+        var it = std.mem.tokenizeScalar(u8, if (args.len > 9) args[9] else "baby", ',');
+        while (it.next()) |name| : (n += 1) {
+            if (n == ids.len) return error.Usage;
+            ids[n] = seyir.scratch.find(name) orelse {
+                std.debug.print("no technique {s}\n", .{name});
+                return error.Usage;
+            };
+        }
+        shape.session = seyir.scratch.fill(ids[0..n], beats);
+    }
+    const plan_beats = if (kind == .scratch) seyir.scratch.length(&shape.session) else beats;
+    const lead: usize = if (kind == .scratch) 2 else 8;
 
     var e: engine.Engine = .init(gpa, io);
     const proc = try engine.Proc.create(gpa, sr);
@@ -39,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
     e.seekSecs(0, a_secs);
     e.play(0, true);
 
-    const secs = 8 + beats * 60 / 100 + 30;
+    const secs = @as(f64, @floatFromInt(lead)) + plan_beats * 60 / 100 + @as(f64, if (kind == .scratch) 10 else 30);
     const frames: usize = @intFromFloat(secs * sr);
     const y = try gpa.alloc(f32, 2 * frames);
     defer gpa.free(y);
@@ -48,8 +66,8 @@ pub fn main(init: std.process.Init) !void {
     var ended: ?usize = null;
     while (done < frames) : (done += 256) {
         const n: usize = @min(256, frames - done);
-        // A alone for 8 s first.
-        if (done == 8 * sr / 256 * 256) e.startPlan(.{ .kind = kind, .to = 1, .at = null, .entry = b_beat, .beats = beats });
+        // A alone first.
+        if (done == lead * sr / 256 * 256) e.startPlan(.{ .kind = kind, .to = 1, .at = null, .entry = b_beat, .beats = plan_beats, .shape = &shape });
         proc.render(&e, y[2 * done ..][0 .. 2 * n], 2);
         const st = e.plan_state.load(.monotonic);
         if (started == null and st == .running) started = done;

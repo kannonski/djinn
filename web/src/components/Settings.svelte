@@ -141,6 +141,7 @@
     lanes: [[10, 3, 34, 10, 0], [48, 3, 142, 10, 1], [194, 3, 36, 10, 6], [10, 15, 34, 10, 0], [48, 15, 142, 10, 1], [194, 15, 36, 10, 6], [10, 29, 220, 3, 2], [10, 35, 220, 3, 2]],
     mixdig: [[10, 3, 220, 5, 0], [10, 10, 220, 5, 0], [10, 19, 220, 3, 2], [10, 25, 220, 3, 2], [10, 31, 220, 3, 2], [10, 37, 220, 2, 2]],
     side: [[10, 3, 84, 3, 2], [10, 9, 84, 3, 2], [10, 15, 84, 3, 2], [10, 21, 84, 3, 2], [10, 27, 84, 3, 2], [10, 33, 84, 3, 2], [102, 3, 128, 8, 1], [102, 13, 128, 8, 1], [102, 25, 62, 12, 0], [168, 25, 62, 12, 0]],
+    mixer: [[10, 3, 220, 5, 1], [10, 10, 220, 5, 1], [10, 18, 86, 12, 0], [100, 18, 5, 12, 6], [109, 18, 22, 12, 4], [135, 18, 5, 12, 6], [144, 18, 86, 12, 0], [10, 33, 220, 2, 2], [10, 37, 220, 2, 2]],
   };
   const INK = ['#ffffff40', '#34d39966', '#ffffff24', '#93c5fd55', '#fbbf2455', '#ffb020', '#ffb02088', '#4f8cff', '#4f8cff88', '#ececf0'];
   const PHASES: { id: PhaseLook; name: string; rects: [number, number, number, number, number][] }[] = [
@@ -451,6 +452,7 @@
             </button>
           {/each}
         </div>
+        {#if ui.layout === 'mixer'}<p class="snote">For playing without a controller: with the Rane, its own mixer and pitch faders are the ones to use.</p>{/if}
         <h3>Waveform</h3>
         <div class="stwo">
           <button class="swave" class:on={ui.wave === 'stems'} onclick={() => setWave('stems')}>

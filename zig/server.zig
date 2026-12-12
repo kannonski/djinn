@@ -102,7 +102,9 @@ const log = std.log.scoped(.server);
 pub const version = "0.1.0";
 
 /// The DJ's hot cues, the track's sections, or its stems.
-pub const PadMode = enum(u8) { cues, sections, stems };
+/// `scratch`: the scratch sounds to load; `techniques`: the pads scratch.
+pub const PadMode = enum(u8) { cues, sections, stems, scratch, techniques };
+const no_sound: u8 = 0xff;
 const max_upload = 2 << 30; // a long WAV is ~1 GB
 
 pub const Server = struct {
@@ -162,8 +164,18 @@ pub const Server = struct {
     doubles: [2]std.atomic.Value(u64) = @splat(.init(0)),
     /// What each deck's pads play, the page's and the Rane's alike.
     pad_mode: [2]std.atomic.Value(PadMode) = @splat(.init(.cues)),
+    /// Which eight techniques each deck's pads hold (scratch.onPad).
+    technique_page: [2]std.atomic.Value(u8) = @splat(.init(0)),
     /// The effects the page's rack and the Rane's FX section share.
     rack: seyir.rack.Rack = .{},
+    /// The scratch sounds' file names in config_dir/scratch, by pad, under
+    /// `sound_lock`.
+    sound_names: [seyir.bank.len]?[]u8 = @splat(null),
+    sound_lock: Io.Mutex = .init,
+    /// Bit k: pad k has a sound.
+    bank_mask: std.atomic.Value(u8) = .init(0),
+    /// The pad whose sound each deck has on it, `no_sound` for none.
+    deck_sound: [2]std.atomic.Value(u8) = @splat(.init(no_sound)),
     /// The set recorded, from the engine's tap.
     recorder: seyir.record.Recorder,
     /// Changes whenever a deck's track or its analysis does: the page then
@@ -269,6 +281,7 @@ pub const Server = struct {
 
     pub fn deinit(s: *Server) void {
         s.tasks.cancel(s.io);
+        for (s.sound_names) |n| if (n) |x| s.gpa.free(x);
         s.recorder.deinit();
         if (s.stream) |*x| x.deinit();
         s.flushMarks();
@@ -301,6 +314,7 @@ pub const Server = struct {
         if (s.lists != null) s.tasks.concurrent(s.io, keepHistory, .{s}) catch log.warn("no history: no thread", .{});
         if (s.config_dir) |d| s.tasks.concurrent(s.io, keepHttps, .{ s, d }) catch log.warn("no https: no thread", .{});
         s.tasks.concurrent(s.io, keepRecording, .{s}) catch log.warn("no recording: no thread", .{});
+        if (s.config_dir) |d| s.findSounds(d);
         var listener = try address.listen(s.io, .{ .reuse_address = true });
         defer listener.deinit(s.io);
         while (true) {
@@ -472,6 +486,9 @@ pub const Server = struct {
         if (post and eql(path, "/api/sources")) return s.sourcesAdd(req);
         if (post and eql(path, "/api/sources/show")) return s.sourcesShow(req);
         if (get and eql(path, "/api/transitions")) return s.transitionsGet(req);
+        if (get and eql(path, "/api/scratches")) return s.scratchesGet(req);
+        if (post and eql(path, "/api/sounds")) return s.soundAdd(req, target[path.len..]);
+        if (post and eql(path, "/api/sounds/forget")) return s.soundForget(req);
         if (get and eql(path, "/api/transitions/shared")) return respondJson(req, shared_transitions);
         if (post and eql(path, "/api/transitions")) return s.transitionsPut(req);
         if (post and eql(path, "/api/lists")) return s.listsChange(req);
@@ -603,7 +620,7 @@ pub const Server = struct {
     }
 
     const Command = struct {
-        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, pad_mode, rack, paddle, xfade, master, quantize, stem_echo, level_match, cue, hotcue, hotcue_clear, loop, loop_scale, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, plan_ride, analysis, sections, bpm_range, record },
+        type: enum { play, pause, gain, trim, pitch, keylock, sync, handover, seek, eq, filter, fx, stem, stem_preset, pad_mode, rack, paddle, sound, scratch, scratch_feel, technique_page, xfade, master, quantize, stem_echo, level_match, cue, hotcue, hotcue_clear, loop, loop_scale, loop_in, loop_out, reloop, bar, bar_one, jump, load, unload, double, plan, plan_cancel, plan_ride, analysis, sections, bpm_range, record },
         deck: ?enum { a, b } = null,
         value: ?f32 = null,
         on: ?bool = null,
@@ -613,9 +630,11 @@ pub const Server = struct {
         band: ?enum { low, mid, high } = null,
         fx: ?seyir.fx.Kind = null,
         beats: ?f32 = null,
-        /// `rack`: the slot, 0 to 5; none for every armed one.
+        /// `rack`: the slot, 0 to 5; none for every armed one. `sound`: the
+        /// scratch pad's.
         slot: ?u8 = null,
         /// `rack`: steps longer the beats go, or shorter when negative.
+        /// `technique_page`: pages on, or back when negative.
         step: ?i8 = null,
         pads: ?PadMode = null,
         /// `rack` with `fx` and no slot: that effect among the favourites or not.
@@ -639,8 +658,17 @@ pub const Server = struct {
         range: ?[2]u32 = null,
         /// `plan` of kind custom: the id of one of the transitions kept.
         transition: ?[]const u8 = null,
+        /// `plan` of kind scratch: its techniques (scratch.zig), in turn,
+        /// repeated to take up `beats`.
+        session: ?[]const []const u8 = null,
         /// `record`: the file's name, without its extension.
         name: ?[]const u8 = null,
+        /// `scratch`: the technique held for the deck; none lets go.
+        technique: ?[]const u8 = null,
+        /// `scratch_feel`: how fast the deck's technique's strokes go and
+        /// how far each takes the record, 1 as written.
+        velocity: ?f32 = null,
+        length: ?f32 = null,
     };
 
     const Mine = struct { start: f32, label: []const u8 = "" };
@@ -669,6 +697,7 @@ pub const Server = struct {
             .analysis => return s.setAnalysis(c.pass orelse return error.MissingValue, c.on orelse return error.MissingValue),
             .bpm_range => return s.setBpmRange(c.range orelse return error.MissingValue),
             .rack => return s.setRack(c),
+            .sound => return s.loadSound(@intFromEnum(c.deck orelse return error.MissingDeck), c.slot orelse return error.MissingValue),
             .record => return s.setRecord(c.on orelse return error.MissingValue, c.name),
             else => {},
         }
@@ -709,7 +738,7 @@ pub const Server = struct {
             .filter => deck.setFilter(c.value orelse return error.MissingValue),
             .stem => deck.setStem(c.stem orelse return error.MissingStem, c.value orelse return error.MissingValue),
             .stem_preset => deck.toggleStemPreset(c.preset orelse return error.MissingValue),
-            .pad_mode => s.pad_mode[d].store(c.pads orelse return error.MissingValue, .monotonic),
+            .pad_mode => s.setPadMode(d, c.pads orelse return error.MissingValue),
             // on: the deck's paddle, its armed effects on or off
             .paddle => s.rack.engage(s.io, &e.decks, d, c.on orelse return error.MissingValue),
             // fx: which; any of on, value (amount, 0 to 1) and beats
@@ -733,18 +762,40 @@ pub const Server = struct {
             // beats: how long both play
             .plan => {
                 const kind = c.kind orelse return error.MissingKind;
-                const shape: seyir.plan.Shape = if (kind == .custom) try s.transition(c.transition orelse return error.MissingValue) else .{};
+                var beats: f64 = c.beats orelse if (kind == .cut) 0 else return error.MissingValue;
+                const shape: seyir.plan.Shape = switch (kind) {
+                    .custom => try s.transition(c.transition orelse return error.MissingValue),
+                    .scratch => .{ .session = try session(c.session orelse return error.MissingValue, beats) },
+                    else => .{},
+                };
+                // Whole techniques: as long as they take.
+                if (kind == .scratch) beats = seyir.scratch.length(&shape.session);
                 e.startPlan(.{
                     .kind = kind,
                     .to = d,
                     .at = c.at,
                     .entry = c.entry orelse return error.MissingValue,
-                    .beats = c.beats orelse if (kind == .cut) 0 else return error.MissingValue,
+                    .beats = beats,
                     .shape = &shape,
                 });
             },
-            .xfade, .master, .quantize, .stem_echo, .level_match, .plan_cancel, .plan_ride, .analysis, .bpm_range, .rack, .record => unreachable,
+            .xfade, .master, .quantize, .stem_echo, .level_match, .plan_cancel, .plan_ride, .analysis, .bpm_range, .rack, .sound, .record => unreachable,
+            .scratch_feel => deck.setScratchFeel(c.velocity, c.length),
+            .technique_page => s.stepTechniquePage(d, c.step orelse 1),
+            .scratch => deck.scratch.store(if (c.technique) |t| seyir.scratch.find(t) orelse return error.BadTechnique else seyir.scratch.none, .monotonic),
         }
+    }
+
+    /// Techniques `names` to take up `beats` before a bar the record is let
+    /// go on: none that ends the track.
+    fn session(names: []const []const u8, beats: f64) !seyir.scratch.Session {
+        var ids: [seyir.scratch.max_session]u8 = undefined;
+        if (names.len == 0 or names.len > ids.len) return error.BadSession;
+        for (names, &ids) |n, *id| {
+            id.* = seyir.scratch.find(n) orelse return error.NoSuchTechnique;
+            if (seyir.scratch.library[id.*].out) return error.BadSession;
+        }
+        return seyir.scratch.fill(ids[0..names.len], beats);
     }
 
     /// Kept transition `id`'s shape.
@@ -754,6 +805,162 @@ pub const Server = struct {
         const d = s.config_dir orelse return error.NoTransitions;
         const json = try seyir.transitions.load(arena.allocator(), s.io, d);
         return try seyir.transitions.find(arena.allocator(), json, id) orelse error.NoSuchTransition;
+    }
+
+    /// The scratch techniques, as scratch.zig writes them.
+    fn scratchesGet(s: *Server, req: *Request) !void {
+        const body = try std.json.Stringify.valueAlloc(s.gpa, seyir.scratch.library, .{});
+        defer s.gpa.free(body);
+        return respondJson(req, body);
+    }
+
+    /// The scratch sounds kept, the first `bank.len` by name onto the pads.
+    fn findSounds(s: *Server, config_dir: []const u8) void {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ config_dir, seyir.bank.dir }) catch return;
+        var dir = Io.Dir.cwd().openDir(s.io, p, .{ .iterate = true }) catch return;
+        defer dir.close(s.io);
+        var names: std.ArrayList([]u8) = .empty;
+        defer names.deinit(s.gpa);
+        var it = dir.iterate();
+        while (it.next(s.io) catch null) |x| if (x.kind == .file and seyir.bank.audio(x.name)) {
+            const n = s.gpa.dupe(u8, x.name) catch break;
+            names.append(s.gpa, n) catch {
+                s.gpa.free(n);
+                break;
+            };
+        };
+        std.mem.sort([]u8, names.items, {}, struct {
+            fn lt(_: void, a: []u8, b: []u8) bool {
+                return std.ascii.lessThanIgnoreCase(a, b);
+            }
+        }.lt);
+        for (names.items, 0..) |n, i| {
+            if (i >= seyir.bank.len) {
+                s.gpa.free(n);
+                continue;
+            }
+            s.sound_names[i] = n;
+            _ = s.bank_mask.fetchOr(@as(u8, 1) << @intCast(i), .monotonic);
+        }
+    }
+
+    /// Deck `d`'s pads play `mode`, here and on the Rane; a technique they
+    /// held lets go.
+    /// The deck's pads `by` pages of techniques on, round from the last to the first.
+    pub fn stepTechniquePage(s: *Server, d: u1, by: i32) void {
+        const n: i32 = seyir.scratch.pad_pages;
+        s.technique_page[d].store(@intCast(@mod(@as(i32, s.technique_page[d].load(.monotonic)) + by, n)), .monotonic);
+    }
+
+    pub fn setPadMode(s: *Server, d: u1, mode: PadMode) void {
+        if (s.pad_mode[d].swap(mode, .monotonic) == .techniques and mode != .techniques)
+            s.engine.decks[d].scratch.store(seyir.scratch.none, .monotonic);
+    }
+
+    /// Pad `at`'s sound onto deck `d` as its track; not over a track playing.
+    pub fn loadSound(s: *Server, d: u1, at: u8) !void {
+        if (at >= seyir.bank.len) return error.BadSlot;
+        const dir = s.config_dir orelse return error.NoConfig;
+        if (s.engine.decks[d].playing.load(.monotonic) and s.deck_sound[d].load(.monotonic) == no_sound)
+            return log.warn("deck {c} is playing: stop it to load a scratch sound", .{@as(u8, 'a') + @as(u8, d)});
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = blk: {
+            s.sound_lock.lockUncancelable(s.io);
+            defer s.sound_lock.unlock(s.io);
+            const n = s.sound_names[at] orelse return;
+            break :blk try std.fmt.bufPrint(&buf, "{s}/{s}/{s}", .{ dir, seyir.bank.dir, n });
+        };
+        s.loadFile(d, path);
+    }
+
+    /// The pad of the sound at `path`, if it is one.
+    fn soundOf(s: *Server, path: []const u8) u8 {
+        const dir = s.config_dir orelse return no_sound;
+        const folder = std.fs.path.dirname(path) orelse return no_sound;
+        if (!std.mem.eql(u8, std.fs.path.dirname(folder) orelse "", dir) or !std.mem.eql(u8, std.fs.path.basename(folder), seyir.bank.dir)) return no_sound;
+        s.sound_lock.lockUncancelable(s.io);
+        defer s.sound_lock.unlock(s.io);
+        for (s.sound_names, 0..) |n, i| if (n) |x| if (std.mem.eql(u8, x, std.fs.path.basename(path))) return @intCast(i);
+        return no_sound;
+    }
+
+    /// A file sent as the body, `?name=` its name: kept in the scratch
+    /// folder, into the bank's slot of that name, else its first empty one.
+    fn soundAdd(s: *Server, req: *Request, query: []const u8) !void {
+        const d = s.config_dir orelse return text(req, .not_found, "no config folder");
+        var raw_buf: [256]u8 = undefined;
+        const raw = queryParam(query, "name") orelse return text(req, .bad_request, "expected ?name=");
+        if (raw.len > raw_buf.len) return text(req, .bad_request, "name too long");
+        @memcpy(raw_buf[0..raw.len], raw);
+        var name_buf: [128]u8 = undefined;
+        const name = fileName(std.Uri.percentDecodeInPlace(raw_buf[0..raw.len]), &name_buf);
+        if (!seyir.bank.audio(name)) return text(req, .unsupported_media_type, "not a sound file");
+        const at: u8 = blk: {
+            s.sound_lock.lockUncancelable(s.io);
+            defer s.sound_lock.unlock(s.io);
+            for (s.sound_names, 0..) |n, i| if (n) |x| if (std.ascii.eqlIgnoreCase(x, name)) break :blk @intCast(i);
+            for (s.sound_names, 0..) |n, i| if (n == null) break :blk @intCast(i);
+            return text(req, .conflict, "the bank is full: take a sound out first");
+        };
+        var buf: [4096]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        const body = r.allocRemaining(s.gpa, .limited(seyir.bank.max_bytes)) catch |err| switch (err) {
+            error.StreamTooLong => return text(req, .payload_too_large, "too long for a scratch sound"),
+            else => return err,
+        };
+        defer s.gpa.free(body);
+        var decoded = seyir.decode.memory(s.gpa, s.io, body, name) catch |err| return text(req, .unsupported_media_type, @errorName(err));
+        decoded.deinit(s.gpa);
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const folder = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ d, seyir.bank.dir });
+        const cwd = Io.Dir.cwd();
+        cwd.createDirPath(s.io, folder) catch |err| log.warn("scratch sound not kept: {t}", .{err});
+        var file_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const file_path = try std.fmt.bufPrint(&file_buf, "{s}/{s}", .{ folder, name });
+        cwd.writeFile(s.io, .{ .sub_path = file_path, .data = body }) catch |err| return text(req, .internal_server_error, @errorName(err));
+        {
+            const owned = try s.gpa.dupe(u8, name);
+            s.sound_lock.lockUncancelable(s.io);
+            defer s.sound_lock.unlock(s.io);
+            if (s.sound_names[at]) |old| s.gpa.free(old);
+            s.sound_names[at] = owned;
+        }
+        _ = s.bank_mask.fetchOr(@as(u8, 1) << @intCast(at), .monotonic);
+        log.info("scratch sound {d}: {s}", .{ at + 1, name });
+        var out: [32]u8 = undefined;
+        return respondJson(req, try std.fmt.bufPrint(&out, "{{\"slot\":{d}}}", .{at}));
+    }
+
+    /// `{"slot": n}`: that sound out of the bank and its file deleted.
+    fn soundForget(s: *Server, req: *Request) !void {
+        var buf: [256]u8 = undefined;
+        const r = try req.readerExpectContinue(&buf);
+        var body_buf: [256]u8 = undefined;
+        var w: Io.Writer = .fixed(&body_buf);
+        _ = r.streamRemaining(&w) catch return text(req, .payload_too_large, "body too large");
+        var fba_buf: [512]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&fba_buf);
+        const c = std.json.parseFromSliceLeaky(struct { slot: u8 }, fba.allocator(), w.buffered(), .{ .ignore_unknown_fields = true }) catch
+            return text(req, .bad_request, "expected {\"slot\": n}");
+        if (c.slot >= seyir.bank.len) return text(req, .bad_request, "no such slot");
+        const name = blk: {
+            s.sound_lock.lockUncancelable(s.io);
+            defer s.sound_lock.unlock(s.io);
+            const n = s.sound_names[c.slot] orelse return text(req, .not_found, "no sound there");
+            s.sound_names[c.slot] = null;
+            break :blk n;
+        };
+        defer s.gpa.free(name);
+        _ = s.bank_mask.fetchAnd(~(@as(u8, 1) << @intCast(c.slot)), .monotonic);
+        // A deck keeps it loaded, as a track.
+        for (&s.deck_sound) |*x| _ = x.cmpxchgStrong(c.slot, no_sound, .monotonic, .monotonic);
+        if (s.config_dir) |d| {
+            var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const p = try std.fmt.bufPrint(&path_buf, "{s}/{s}/{s}", .{ d, seyir.bank.dir, name });
+            Io.Dir.cwd().deleteFile(s.io, p) catch |err| log.warn("{s}: {t}", .{ p, err });
+        }
+        return respondJson(req, "{}");
     }
 
     fn transitionsGet(s: *Server, req: *Request) !void {
@@ -841,6 +1048,7 @@ pub const Server = struct {
         s.engine.unload(d);
         if (s.stream) |*x| x.drop(d);
         s.lib_ids[d].store(lib_none, .monotonic);
+        s.deck_sound[d].store(no_sound, .monotonic);
         _ = s.loads[d].fetchAdd(1, .monotonic);
         s.shown(d);
     }
@@ -949,6 +1157,7 @@ pub const Server = struct {
     pub fn landed(s: *Server, d: u1, path: ?[]const u8) void {
         const lib = if (path) |p| if (s.library) |l| l.find(p) orelse lib_none else lib_none else lib_none;
         s.lib_ids[d].store(lib, .monotonic);
+        s.deck_sound[d].store(if (path) |p| s.soundOf(p) else no_sound, .monotonic);
         _ = s.loads[d].fetchAdd(1, .monotonic);
     }
 
@@ -1368,6 +1577,14 @@ pub const Server = struct {
         sections_gen: u32,
         stem_levels: struct { drums: f32, bass: f32, vocals: f32, other: f32 },
         pads: PadMode,
+        /// The scratch technique held for it, and how it plays: 1 as written.
+        scratch: ?[]const u8,
+        scratch_velocity: f32,
+        scratch_length: f32,
+        /// Which eight techniques its pads hold.
+        technique_page: u8,
+        /// The pad whose scratch sound the deck has loaded, if one is.
+        sound: ?u8,
         loaded: bool,
         /// Changes with the track or its analysis.
         track: u32,
@@ -1441,6 +1658,18 @@ pub const Server = struct {
         const device = s.out.deviceName(&device_buf);
         var key_bufs: [2][32]u8 = undefined;
         var taken_bufs: [2][seyir.plan.controls][]const u8 = undefined;
+        var session_names: [seyir.scratch.max_session][]const u8 = undefined;
+        var sound_bufs: [seyir.bank.len][128]u8 = undefined;
+        var sounds: [seyir.bank.len]?[]const u8 = @splat(null);
+        {
+            s.sound_lock.lockUncancelable(s.io);
+            defer s.sound_lock.unlock(s.io);
+            for (s.sound_names, &sounds, &sound_bufs) |n, *o, *b| if (n) |x| {
+                const k = @min(x.len, b.len);
+                @memcpy(b[0..k], x[0..k]);
+                o.* = b[0..k];
+            };
+        }
         var rec_buf: [256]u8 = undefined;
         const rec = s.recorder.view(&rec_buf);
         // Outside the engine's lock: the library's is taken with it only after.
@@ -1474,6 +1703,17 @@ pub const Server = struct {
                 .sections_gen = s.secs_gen[d],
                 .stem_levels = .{ .drums = k.stems[0].load(.monotonic), .bass = k.stems[1].load(.monotonic), .vocals = k.stems[2].load(.monotonic), .other = k.stems[3].load(.monotonic) },
                 .pads = s.pad_mode[d].load(.monotonic),
+                .scratch = blk: {
+                    const x = e.decks[d].scratch.load(.monotonic);
+                    break :blk if (x < seyir.scratch.library.len) seyir.scratch.library[x].name else null;
+                },
+                .scratch_velocity = k.scr_speed.load(.monotonic),
+                .technique_page = s.technique_page[d].load(.monotonic),
+                .scratch_length = k.scr_length.load(.monotonic),
+                .sound = blk: {
+                    const x = s.deck_sound[d].load(.monotonic);
+                    break :blk if (x < seyir.bank.len) x else null;
+                },
                 .loaded = t != null,
                 .track = s.tracks_shown[d].load(.monotonic),
                 .name = if (t) |x| x.name else "",
@@ -1515,6 +1755,7 @@ pub const Server = struct {
             .level_match = e.level_match.load(.monotonic),
             .transitions = s.tr_gen.load(.monotonic),
             .rack = s.rack.view(s.io),
+            .sounds = sounds,
             .computer = ComputerMsg{
                 .tier = s.spec.tier.load(.acquire),
                 .speed = if (s.spec.liveFor(.light) != null) s.spec.speed else null,
@@ -1527,7 +1768,7 @@ pub const Server = struct {
             },
             .levels = .{ .a = e.meters[0].take(), .b = e.meters[1].take(), .master = e.meters[2].take(), .hot = e.master_hot.load(.monotonic) },
             .decks = .{ .a = decks[0], .b = decks[1] },
-            .plan = planMsg(e, &taken_bufs),
+            .plan = planMsg(e, &taken_bufs, &session_names),
             .record = .{ .can = !e.split.load(.monotonic), .on = rec.on, .secs = rec.secs, .file = rec.file, .gaps = rec.gaps, .failed = rec.failed },
             .library = if (s.library) |l| @as(?LibraryMsg, .{
                 .cursor = opt(l.cursor.load(.monotonic)),
@@ -1568,12 +1809,14 @@ pub const Server = struct {
         match: ?[4]f32,
         /// Kind custom: which of the transitions kept.
         transition: ?[]const u8,
+        /// Kind scratch: its techniques, in turn.
+        session: ?[]const []const u8,
         /// Where the DJ's hand has it, 0 to 1; null while its beats run it.
         ride: ?f32,
     };
 
     /// Under `e.lock`.
-    fn planMsg(e: *seyir.engine.Engine, bufs: *[2][seyir.plan.controls][]const u8) ?PlanMsg {
+    fn planMsg(e: *seyir.engine.Engine, bufs: *[2][seyir.plan.controls][]const u8, names: *[seyir.scratch.max_session][]const u8) ?PlanMsg {
         const state = e.plan_state.load(.monotonic);
         const p = e.plan_sent orelse return null;
         if (state == .idle) return null;
@@ -1605,6 +1848,15 @@ pub const Server = struct {
             },
             // In the engine's copy: held under the lock while written out.
             .transition = if (e.plan_kind.load(.monotonic) == .custom) std.mem.sliceTo(&e.plan_sent.?.shape.id, 0) else null,
+            .session = if (p.kind == .scratch) blk: {
+                var n: usize = 0;
+                for (p.shape.session) |i| {
+                    if (i == seyir.scratch.none) break;
+                    names[n] = seyir.scratch.library[i].name;
+                    n += 1;
+                }
+                break :blk names[0..n];
+            } else null,
             .ride = blk: {
                 const x = e.plan_ride.load(.monotonic);
                 break :blk if (std.math.isNan(x)) null else x;

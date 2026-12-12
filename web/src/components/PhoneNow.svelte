@@ -4,7 +4,8 @@
   // out and B comes in (their sections), how, and MIX (NOW: the next bar).
   import { DECKS, other } from '../lib/protocol';
   import { S, pos, send } from '../lib/live.svelte';
-  import { KINDS, PL, endsOnBar, latestAt, planSend, planShown, setAt, setKind, setLen } from '../lib/plan.svelte';
+  import { KINDS, PL, endsOnBar, latestAt, planSend, planShown, playsBefore, setAt, setKind, setLen } from '../lib/plan.svelte';
+  import Techniques from './Techniques.svelte';
   import { TR, lensOf, trOf } from '../lib/transitions.svelte';
   import { choose, nextGo } from '../lib/next.svelte';
   import { barBeat, barNow, decks, LABEL_INK, peeks, secOf } from '../lib/track.svelte';
@@ -87,9 +88,9 @@
     const bars = Math.max(0, Math.ceil(P.at - barNow(out)));
     const secs = Math.max(0, (secOf(P.A, barBeat(P.A, P.at)) - pos(out)) / (1 + ko.pitch));
     const name = P.A.pads?.find((x) => x.bar === P.at)?.name;
-    const pre = P.kind === 'roll' ? P.len * 4 : 0, beat = S()!.plan?.beat ?? -Infinity;
-    // A roll: A rolling into the bar B drops on.
-    if (armed && pre && beat >= -pre) return { big: `rolling · ${to.toUpperCase()} on ${name || 'bar'} ${P.at}`, small: `${Math.ceil(-beat)} beats`, fill: clamp(1 + beat / pre, 0, 1) };
+    const pre = playsBefore(P.kind) ? P.len * 4 : 0, beat = S()!.plan?.beat ?? -Infinity;
+    // A roll: A rolling into the bar B drops on; a scratch: B scratched over it.
+    if (armed && pre && beat >= -pre) return { big: `${P.kind === 'roll' ? 'rolling' : 'scratching'} · ${to.toUpperCase()} on ${name || 'bar'} ${P.at}`, small: `${Math.ceil(-beat)} beats`, fill: clamp(1 + beat / pre, 0, 1) };
     return { big: `${armed ? 'mixing at' : 'mix at'} ${name || 'bar'} ${P.at}`, small: `in ${bars} bars · ${mmss(secs)}`, fill: 0 };
   });
 
@@ -104,7 +105,7 @@
     const t = decks[out];
     if (!ko?.loaded || !t?.gridOk || running) return null;
     const bar = Math.floor(barNow(out)), pads = t.pads ?? [];
-    const end = armed && P ? P.at - (P.kind === 'roll' ? P.len : 0) - 1 : Math.floor(t.barsIn) - 1;
+    const end = armed && P ? P.at - (playsBefore(P.kind) ? P.len : 0) - 1 : Math.floor(t.barsIn) - 1;
     const pad = pads.find((x) => x.bar > bar + 1);
     const at = Math.min(pad?.bar ?? Infinity, 1 + 16 * (Math.floor(bar / 16) + 1));
     if (!(at <= end)) return null;
@@ -192,6 +193,7 @@
         {#if lens.length}<i></i>{/if}
         {#each lens as v}<button class="pn-len" class:on={PL.len === v} disabled={running} onclick={() => setLen(v)}>{v === 1 ? '1 bar' : `${v} bars`}</button>{/each}
       </div>
+      {#if PL.kind === 'scratch'}<Techniques disabled={running} />{/if}
 
       <div class="pn-go">
         {#if !ko?.playing && !running}

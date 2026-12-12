@@ -16,6 +16,7 @@ const stretch = @import("stretch.zig");
 const sync = @import("sync.zig");
 const effects = @import("fx.zig");
 const plan = @import("plan.zig");
+const scratch = @import("scratch.zig");
 const record = @import("record.zig");
 const analysis = @import("analysis.zig");
 const Analysis = analysis.Analysis;
@@ -393,6 +394,13 @@ pub const Deck = struct {
     /// -1 to 1: low-pass below 0, high-pass above.
     filter: F32 = .init(0.0),
     fx: [effects.kinds]FxCtl = fx_defaults,
+    /// The scratch technique held for the deck, as scratch.library numbers
+    /// them; `scratch.none`: none.
+    scratch: std.atomic.Value(u8) = .init(scratch.none),
+    /// How fast the technique's strokes go, and how far each takes the
+    /// record: 1 as written.
+    scr_speed: F32 = .init(1),
+    scr_length: F32 = .init(1),
     /// Each stem's level, 0 to 1, once the track has stems.
     stems: [4]F32 = @splat(.init(1.0)),
     /// A preset's press echoes out the stems it turns off; off, they cut.
@@ -453,6 +461,12 @@ pub const Deck = struct {
         const to = stem_presets.get(if (d.stemPreset() == p) .all else p);
         for (0..4) |i| d.stems[i].store(to[i], .monotonic);
         d.stem_throw.store(if (d.stem_echo.load(.monotonic)) throw_asked | stemBits(to) else 0, .release);
+    }
+    /// The scratch technique's velocity and length, within their steps';
+    /// leaves what is null as it is.
+    pub fn setScratchFeel(d: *Deck, speed: ?f32, length: ?f32) void {
+        if (speed) |v| d.scr_speed.store(bounded(v, scratch.speeds[0], scratch.speeds[scratch.speeds.len - 1]), .monotonic);
+        if (length) |v| d.scr_length.store(bounded(v, scratch.lengths[0], scratch.lengths[scratch.lengths.len - 1]), .monotonic);
     }
     /// Leaves what is null as it is.
     pub fn setFx(d: *Deck, kind: effects.Kind, on: ?bool, amount: ?f32, beats: ?f32) void {
@@ -712,7 +726,7 @@ pub const Engine = struct {
         e.lock.lockUncancelable(e.io);
         defer e.lock.unlock(e.io);
         var q = p;
-        if (p.kind == .custom) {
+        if (p.kind == .custom or p.kind == .scratch) {
             e.shape_i +%= 1;
             e.shapes[e.shape_i] = p.shape.*;
             q.shape = &e.shapes[e.shape_i];
@@ -874,6 +888,9 @@ const Params = struct {
     eq: [2][3]f32,
     filter: [2]f32,
     fx: [2][effects.kinds]effects.Ctl,
+    scr: [2]u8,
+    scr_speed: [2]f32,
+    scr_length: [2]f32,
     stems: [2]V4,
     stem_throw: [2]u8,
     xfade: f32,
@@ -891,6 +908,9 @@ const Params = struct {
             for (0..3) |b| p.eq[d][b] = k.eq[b].load(.monotonic);
             p.filter[d] = k.filter.load(.monotonic);
             for (&p.fx[d], &k.fx) |*c, *a| c.* = .{ .on = a.on.load(.monotonic), .amount = a.amount.load(.monotonic), .beats = a.beats.load(.monotonic) };
+            p.scr[d] = k.scratch.load(.monotonic);
+            p.scr_speed[d] = k.scr_speed.load(.monotonic);
+            p.scr_length[d] = k.scr_length.load(.monotonic);
             // Before the levels: asked, the preset's levels are in.
             p.stem_throw[d] = k.stem_throw.load(.acquire);
             p.stems[d] = .{ k.stems[0].load(.monotonic), k.stems[1].load(.monotonic), k.stems[2].load(.monotonic), k.stems[3].load(.monotonic) };
@@ -988,6 +1008,8 @@ pub const Proc = struct {
     test_now: ?i64 = null,
     /// A record drives the deck in this render (Deck.vinyl).
     vin: [2]bool = .{ false, false },
+    /// The motor turns the deck's record at its speed, no hand on it.
+    vsteady: [2]bool = .{ false, false },
     /// Where the record was at the end of the last chunk, in frames; null
     /// until the deck follows it.
     vpos: [2]?f64 = .{ null, null },
@@ -1003,6 +1025,10 @@ pub const Proc = struct {
     /// Frames left for a record-driven double to line up with the other
     /// deck again once its motor is up to speed; 0: none waits.
     rejoin: [2]u32 = .{ 0, 0 },
+    /// A scratch session playing on each deck's record; null: none.
+    scr: [2]?Scr = .{ null, null },
+    /// Each deck's fader cut, 0 to 1, on its way to where a session has it.
+    cut: [2]f32 = .{ 1, 1 },
     // Last and apart: a field moving the others measured Proc 25% slower.
     throws: *Throws,
 
@@ -1067,12 +1093,11 @@ pub const Proc = struct {
                 e.decks[c.deck].trim.store(1, .monotonic);
                 e.decks[c.deck].trim_moved.store(false, .monotonic);
                 p.level_due[c.deck] = c.track != null;
-                if (p.tracks[c.deck]) |old| {
-                    // Cannot fail: each load in `cmds` retires at most one track
-                    // and both rings have the same capacity.
-                    _ = e.retired.push(old);
-                }
+                // Cannot fail: each load in `cmds` retires at most one track
+                // and both rings have the same capacity.
+                if (p.tracks[c.deck]) |old| _ = e.retired.push(old);
                 p.tracks[c.deck] = c.track;
+                p.scr[c.deck] = null;
                 p.heads[c.deck] = if (c.track) |t| t.marks.cue.load(.monotonic) else 0;
                 p.over[c.deck] = 0;
                 p.cursor[c.deck] = null;
@@ -1156,6 +1181,7 @@ pub const Proc = struct {
     /// nothing jumps; they go back on its next load, or now if it is stopped.
     fn cancelPlan(p: *Proc, e: *Engine, par: ?*Params) void {
         const r = &p.plan_run.?;
+        if (r.p.kind == .scratch) p.scr[r.p.to] = null;
         if (r.start != null) {
             p.glide = null;
             p.pending_glide = null;
@@ -1211,7 +1237,7 @@ pub const Proc = struct {
             // Stopped by hand.
             return p.cancelPlan(e, par);
         }
-        const pos = og.at(p.place(out));
+        const pos = og.at(p.line(out));
         var b: f64 = undefined;
         if (r.start) |s| {
             b = pos + p.unrolled[out] - s;
@@ -1244,6 +1270,8 @@ pub const Proc = struct {
                 r.start = at + p.unrolled[out];
                 const ig = it.beatGrid();
                 const entry = std.math.clamp(ig.frameAt(r.p.entry), 0, @as(f64, @floatFromInt(it.frames)));
+                // A scratch lets go of the record here.
+                p.scr[in] = null;
                 // Stems not split where both decks play: a blend instead.
                 if ((r.p.kind == .stems or r.p.kind == .custom and r.p.shape.stems) and !(stemsIn(ot, p.place(out), og.frameAt(at + r.p.len())) and stemsIn(it, entry, ig.frameAt(r.p.entry + r.p.len())))) r.p.kind = .blend;
                 e.plan_kind.store(r.p.kind, .monotonic);
@@ -1258,10 +1286,23 @@ pub const Proc = struct {
             } else if (b + ahead < -r.p.pre()) {
                 e.plan_beat.store(@floatCast(b), .monotonic);
                 return;
+            } else if (r.p.kind == .scratch) {
+                // Its beats before the bar: the incoming deck's sound at its
+                // entry, scratched.
+                if (p.scr[in] == null or p.scr[in].?.held != null) {
+                    const ig = it.beatGrid();
+                    const entry = std.math.clamp(ig.frameAt(r.p.entry), 0, @as(f64, @floatFromInt(it.frames)));
+                    p.seek(in, it, fixed(entry));
+                    p.scr[in] = .{ .session = r.p.shape.session, .cue = entry, .fpb = ig.period(r.p.entry) };
+                    p.keyOff(in);
+                }
+                const s = &p.scr[in].?;
+                s.b0 = b + r.p.pre();
+                s.b1 = s.b0 + ahead;
             }
         }
         r.move(e, par, out, b, &p.left[out]);
-        if (r.start != null) r.move(e, par, in, b, &p.left[in]);
+        if (r.start != null or p.scr[in] != null) r.move(e, par, in, b, &p.left[in]);
         e.plan_beat.store(@floatCast(b), .monotonic);
         e.plan_taken.store(@as(u32, r.taken[0]) | @as(u32, r.taken[1]) << 16, .monotonic);
         if (r.start == null) return;
@@ -1293,7 +1334,146 @@ pub const Proc = struct {
 
     /// Something can be heard: the deck plays, or a record drives it.
     fn sounding(p: *const Proc, d: u1) bool {
-        return p.playing[d] or p.vin[d];
+        return p.playing[d] or p.vin[d] or p.scr[d] != null;
+    }
+
+    /// Where deck `d` is as its time goes: under a scratch on a deck
+    /// playing, where it would be without it.
+    fn line(p: *const Proc, d: u1) f64 {
+        if (p.scr[d]) |s| if (s.ghost) |g| return g;
+        return p.place(d);
+    }
+
+    /// Deck `d`'s scratch technique, while held: it plays on its record,
+    /// looping, from the beat it came in, while a deck playing goes on under
+    /// it at `rate`; let go, the deck is back where its time has it. A
+    /// stopped deck's is scratched from where it is, on the other deck's
+    /// beats if that one plays.
+    fn scratchFx(p: *Proc, d: u1, par: *const Params, m: usize, rate: f64) void {
+        if (p.scr[d]) |s| if (s.held == null) return;
+        const g: ?*const sync.Grid = if (p.tracks[d]) |t| (if (t.beatGrid().ok()) t.beatGrid() else null) else null;
+        const want: ?u8 = if (p.tracks[d] != null and par.scr[d] < scratch.library.len) par.scr[d] else null;
+        if (p.scr[d]) |s| if (want != s.held) {
+            p.jump(d, fixed(@max(s.ghost orelse s.cue, 0)));
+            p.scr[d] = null;
+        };
+        const tech = want orelse return;
+        const clk = p.beatClock(d, rate);
+        if (p.scr[d] == null) {
+            var session: scratch.Session = @splat(scratch.none);
+            session[0] = tech;
+            const t = p.tracks[d].?;
+            if (g != null and p.playing[d]) {
+                const at = p.place(d);
+                const beat = g.?.at(at);
+                const one = @floor(beat);
+                p.scr[d] = .{
+                    .session = session,
+                    .held = tech,
+                    .ghost = at,
+                    .cue = g.?.frameAt(one),
+                    .fpb = g.?.period(one),
+                    .b1 = beat - one,
+                    .rate = @floatCast(rate),
+                };
+            } else {
+                // Stopped, or a sound with no beats of its own: from its cue
+                // point, and back there once let go.
+                const c = @min(t.marks.cue.load(.monotonic), @as(u64, t.frames) << fp_shift);
+                p.jump(d, c);
+                const at = frameOf(c);
+                p.scr[d] = .{
+                    .session = session,
+                    .held = tech,
+                    .cue = at,
+                    .fpb = if (g) |grid| grid.period(grid.at(at)) else 1 / clk.per,
+                    .rate = if (p.playing[d]) @floatCast(rate) else 0,
+                };
+            }
+            p.keyOff(d);
+        }
+        const s = &p.scr[d].?;
+        s.size = par.scr_length[d];
+        s.pace = rate;
+        const o = 1 - d;
+        // Its beats per frame: the deck's own as it plays, else the other's.
+        const per: f64 = if (g == null) clk.per else if (s.ghost) |gh| rate / g.?.period(g.?.at(gh)) else if (p.playing[o] and p.tracks[o] != null and p.tracks[o].?.beatGrid().ok())
+            @abs(p.rate_now[o]) / p.tracks[o].?.beatGrid().period(p.tracks[o].?.beatGrid().at(p.line(o)))
+        else
+            rate / s.fpb;
+        const len: f64 = scratch.library[tech].beats();
+        s.b0 = s.b1;
+        if (s.b0 >= len and !scratch.library[tech].out) s.b0 -= len;
+        s.b1 = s.b0 + per * @as(f64, @floatFromInt(m)) * par.scr_speed[d];
+        if (s.ghost) |*gh| gh.* += rate * @as(f64, @floatFromInt(m));
+    }
+
+    /// A scratch technique held for deck `d`.
+    fn scratchOn(par: *const Params, d: u1) bool {
+        return par.scr[d] < scratch.library.len;
+    }
+
+    /// Beats a frame, and where in its beat: deck `d`'s as it plays at
+    /// `rate`, else the other deck's as it plays, else 120 bpm from now.
+    fn beatClock(p: *const Proc, d: u1, rate: f64) struct { per: f64, phase: f64 } {
+        inline for (.{ d, 1 - d }) |x| if (p.playing[x]) if (p.tracks[x]) |t| {
+            const g = t.beatGrid();
+            if (g.ok()) {
+                const b = g.at(p.line(x));
+                const r: f64 = if (x == d) rate else p.rate_now[x];
+                if (@abs(r) > 0.05) return .{ .per = @abs(r) / g.period(b), .phase = b - @floor(b) };
+            }
+        };
+        return .{ .per = 2 / p.sr, .phase = 0 };
+    }
+
+    /// Off the key lock at once: a scratch is heard as the record turns.
+    fn keyOff(p: *Proc, d: u1) void {
+        var v: [4]f32 = p.s_keymix.current;
+        v[2 * @as(usize, d)] = 0;
+        v[2 * @as(usize, d) + 1] = 0;
+        p.s_keymix.current = v;
+    }
+
+    /// A session has deck `d`'s record, or a scratch plan armed will.
+    fn scratching(p: *const Proc, d: u1) bool {
+        if (p.scr[d] != null) return true;
+        const r = p.plan_run orelse return false;
+        return r.p.kind == .scratch and r.p.to == d and r.start == null;
+    }
+
+    /// The rates across the next chunk that take deck `d` where its session
+    /// has the record by the chunk's end: the session's speed, plus half of
+    /// what the deck is off by, so that it keeps to it without overshooting.
+    fn scratchStep(p: *Proc, s: *Scr, at: f64, m: usize) Ramp {
+        const n: f64 = @floatFromInt(m);
+        const per = (s.b1 - s.b0) / n;
+        const spb = if (per > 0) 1 / (per * p.sr) else 0.5;
+        const pt = scratch.at(&s.session, s.b1, spb);
+        const want = s.cue + pt.pos * s.size * s.fpb;
+        const v = pt.vel * s.size * s.fpb * per;
+        const ahead = at + (@as(f64, s.rate) + v) / 2 * n;
+        const r1: f32 = @floatCast(std.math.clamp(v + 0.5 * (want - ahead) / n, -max_scratch, max_scratch));
+        defer s.rate = r1;
+        return .{ .r0 = s.rate, .r1 = r1 };
+    }
+
+    /// Deck `d`'s fader over the `m` frames just played, as its session has
+    /// it: cutting in and out over a millisecond, open once it is done.
+    fn cutStep(p: *Proc, d: u1, m: usize) void {
+        const s: ?*const Scr = if (p.scr[d]) |*x| x else null;
+        if (s == null and p.cut[d] == 1) return;
+        const step: f32 = @floatCast(1e3 / p.sr);
+        var c = p.cut[d];
+        for (0..m) |j| {
+            const want: f32 = if (s) |x| gate(x, j, m) else 1;
+            c += std.math.clamp(want - c, -step, step);
+            for (0..2) |ch| {
+                p.dry[d][2 * j + ch] *= c;
+                p.wet[d][2 * j + ch] *= c;
+            }
+        }
+        p.cut[d] = c;
     }
 
     /// Where deck `d` plays, in frames, before 0 or past its track's end
@@ -1609,7 +1789,10 @@ pub const Proc = struct {
         var from: [2]f64 = undefined;
         for (&from, 0..) |*f, d| f.* = p.place(@intCast(d));
         var par = Params.read(e, p.playing);
-        for (p.vin, &par.keylock) |v, *k| if (v) {
+        for (&p.vsteady, &e.decks, p.vin) |*v, *k, on| v.* = on and if (k.vinyl.get()) |s| s.steady != 0 else v.*;
+        // A hand on the record, or a scratch, is heard as the record turns;
+        // so is a record not playing, which the stretcher would not.
+        for (&par.keylock, 0..) |*k, d| if ((p.vin[d] and !(p.vsteady[d] and p.playing[d])) or p.scratching(@intCast(d)) or scratchOn(&par, @intCast(d))) {
             k.* = false;
         };
         // The pitch effect: the key lock's stretcher transposes.
@@ -1642,14 +1825,16 @@ pub const Proc = struct {
             var eq: [3]V4 = undefined;
             for (&eq, 0..) |*v, band| v.* = mixer.perDeck(par.eq[0][band], par.eq[1][band]);
             const rates = p.follow(e, &par, m);
+            inline for (0..2) |d| p.scratchFx(d, &par, m, rates[d] orelse 1 + par.pitch[d]);
             const t = now + @as(i64, @intFromFloat(@as(f64, @floatFromInt(at)) / p.sr * 1e9));
             var turns: [2]?Ramp = undefined;
             inline for (0..2) |d| p.rejoinStep(e, d, m);
-            inline for (0..2) |d| turns[d] = p.record(e, d, now, t);
+            inline for (0..2) |d| turns[d] = if (p.scr[d]) |*s| p.scratchStep(s, p.place(d), m) else p.record(e, d, now, t);
             const filtering = p.filter.begin(par.filter, m);
             var fx_on = false;
             inline for (0..2) |d| fx_on = p.fx[d].begin(par.fx[d], p.clock(d, m), m) or fx_on;
             inline for (0..2) |d| p.deck(d, &par, m, rates[d], turns[d], mix_now[2 * d] < 1 or !par.keylock[d], mix_now[2 * d] > 0 or par.keylock[d]);
+            inline for (0..2) |d| p.cutStep(d, m);
             for (0..2) |d| if (p.throws.taken[d] != 0) {
                 // Unless pressed again since.
                 _ = e.decks[d].stem_throw.cmpxchgStrong(p.throws.taken[d], 0, .monotonic, .monotonic);
@@ -1679,9 +1864,9 @@ pub const Proc = struct {
                     if (!p.vin[d]) p.over[d] = @min(p.over[d], 0);
                 }
             }
+            e.decks[d].playing.store(p.playing[d], .monotonic);
             e.decks[d].playhead.store(p.heads[d], .monotonic);
             e.decks[d].outside.store(@floatCast(p.over[d]), .monotonic);
-            e.decks[d].playing.store(p.playing[d], .monotonic);
             const moved = (p.place(@intCast(d)) - from[d]) / @as(f64, @floatFromInt(@max(frames, 1)));
             // A loop or a cue jumps; that is not a rate.
             if (@abs(moved) < 8) e.decks[d].rate.store(@floatCast(moved), .monotonic);
@@ -1701,7 +1886,7 @@ pub const Proc = struct {
     /// for its effects.
     fn clock(p: *Proc, d: u1, m: usize) effects.Clock {
         const t = p.tracks[d] orelse return .{ .frames_per_beat = p.fpb[d] };
-        const f = p.place(d);
+        const f = p.line(d);
         var beat: f64 = undefined;
         var period: f64 = undefined;
         const g = t.beatGrid();
@@ -1714,7 +1899,7 @@ pub const Proc = struct {
             period = @as(f64, @floatFromInt(t.sample_rate)) * 60 / bpm;
             beat = f / period;
         }
-        const rate: f64 = if (p.playing[d]) @abs(p.rate_now[d]) else 0;
+        const rate: f64 = if (!p.playing[d]) 0 else if (p.scr[d]) |s| (if (s.ghost != null) @abs(s.pace) else 0) else @abs(p.rate_now[d]);
         if (rate > 0.05) p.fpb[d] = @floatCast(period / rate);
         const per_frame = rate / period;
         return .{ .beat = beat - per_frame * @as(f64, @floatFromInt(m)), .per_frame = per_frame, .frames_per_beat = p.fpb[d] };
@@ -1743,8 +1928,8 @@ pub const Proc = struct {
         // Where each deck is on its grid, and in beats played: counting the
         // beats its loops and jumps took it back.
         var pos: [2]f64 = undefined;
-        pos[f] = fg.at(p.place(f));
-        pos[l] = lg.at(p.place(l));
+        pos[f] = fg.at(p.line(f));
+        pos[l] = lg.at(p.line(l));
         var beat: [2]f64 = .{ pos[0] + p.unrolled[0], pos[1] + p.unrolled[1] };
         // A record-driven leader's motor speed: its hands on the record
         // should not take the follower along.
@@ -2241,6 +2426,36 @@ const Fade = struct {
 };
 
 /// A plan armed or running, and what it did to the decks' controls.
+/// Whether scratch session `s`'s fader is open `j + 1` frames into the
+/// `m` just played.
+fn gate(s: *const Scr, j: usize, m: usize) f32 {
+    return @floatFromInt(@intFromBool(scratch.open(&s.session, s.b0 + (s.b1 - s.b0) * @as(f64, @floatFromInt(j + 1)) / @as(f64, @floatFromInt(m)))));
+}
+
+/// A scratch session on a deck: its techniques, where the sound starts and
+/// a beat of its track there, in frames, and the clock's beats into it at
+/// the start and end of this chunk.
+
+const Scr = struct {
+    session: scratch.Session,
+    cue: f64,
+    fpb: f64,
+    b0: f64 = 0,
+    b1: f64 = 0,
+    /// The rate it had the deck at by the end of the last chunk.
+    rate: f32 = 0,
+    /// Held from the scratch section: its technique; null: a plan's.
+    held: ?u8 = null,
+    /// Where the deck would be had it not been scratched, in frames, as
+    /// its time goes on: it goes back there once the scratch ends. Null
+    /// on a deck stopped.
+    ghost: ?f64 = null,
+    /// The rate that time goes at.
+    pace: f64 = 1,
+    /// How far each stroke takes the record, 1 as written.
+    size: f64 = 1,
+};
+
 const PlanRun = struct {
     p: plan.Plan,
     /// The outgoing deck's grid beat it starts on, once known.
@@ -2574,6 +2789,38 @@ test "seek clamps to the track and survives a render" {
     e.play(0, true);
     proc.render(&e, &buf, 2);
     try std.testing.expectEqual(@as(u64, 64), e.decks[0].frame());
+}
+
+test "a record the motor turns keeps the key lock; a hand on it lets go of it" {
+    const gpa = std.testing.allocator;
+    const sr = 48000;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, sr);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try e.load(0, try testSine(gpa, &e, sr, 4));
+    e.decks[0].keylock.store(true, .monotonic);
+    e.play(0, true);
+    const v = &e.decks[0].vinyl;
+    v.on.store(true, .monotonic);
+    var buf: [480 * 2]f32 = undefined;
+    var now: i64 = std.time.ns_per_s;
+    var pos: f64 = 0;
+    for (0..60) |k| {
+        const rate: f64 = if (k < 30) 1.06 else -1.5;
+        v.set(.{ .pos = pos, .rate = rate, .at = now, .step = 1.0 / 2000.0, .steady = if (k < 30) 1.06 else 0 });
+        proc.test_now = now;
+        proc.render(&e, &buf, 2);
+        if (k == 29) {
+            try std.testing.expectApproxEqAbs(@as(f32, 1), proc.s_keymix.current[0], 0.01);
+            var peak: f32 = 0;
+            for (buf) |x| peak = @max(peak, @abs(x));
+            try std.testing.expect(peak > 0.1);
+        }
+        pos += rate * 0.01;
+        now += 10 * std.time.ns_per_ms;
+    }
+    try std.testing.expectApproxEqAbs(@as(f32, 0), proc.s_keymix.current[0], 0.01);
 }
 
 test "a record drives a deck: at the motor's speed, backwards, held still" {
@@ -4551,6 +4798,150 @@ test "a custom plan moves each deck as its shape says, plays its effect, then pu
     try std.testing.expectEqual(@as(f32, 0.8), e.decks[0].gain.load(.monotonic));
     try std.testing.expectEqual(@as(f32, 1), e.decks[0].eq[eq_high].load(.monotonic));
     try std.testing.expectEqual(effects.defaults[rv].amount, e.decks[0].fx[rv].amount.load(.monotonic));
+}
+
+test "a scratch plan scratches the incoming deck's sound over the outgoing deck's last bar, then lets it go on the bar" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    e.level_match.store(false, .monotonic);
+    const sh: plan.Shape = .{ .session = scratch.fill(&.{ scratch.find("baby").?, scratch.find("forward").? }, 4) };
+    e.startPlan(.{ .kind = .scratch, .to = 1, .at = 8, .entry = 0, .beats = 4, .shape = &sh });
+    renderTo(&e, proc, 0, 3.9);
+    try std.testing.expect(proc.scr[1] == null);
+    var worst: f64 = 0;
+    var closed = false;
+    var moved: f64 = 0;
+    var y: [512]f32 = undefined;
+    while (gridBeat(proc, 0) < 7.9) {
+        proc.render(&e, &y, 2);
+        const s = proc.scr[1] orelse continue;
+        // Its record where the session has it; the deck itself stopped.
+        const want = s.cue + scratch.at(&s.session, s.b1, 0.5).pos * s.fpb;
+        worst = @max(worst, @abs(proc.place(1) - want));
+        moved = @max(moved, proc.place(1) - s.cue);
+        try std.testing.expect(!proc.playing[1]);
+        try std.testing.expectEqual(@as(f32, 0.8), e.decks[1].gain.load(.monotonic));
+        if (proc.cut[1] < 0.01) closed = true;
+    }
+    try std.testing.expect(worst < 0.002 * 44100);
+    // Half a beat of its track each way; the forward's pull back silent.
+    try std.testing.expectApproxEqRel(0.5 * proc.tracks[1].?.beatGrid().period(0), moved, 0.05);
+    try std.testing.expect(closed);
+    renderTo(&e, proc, 0, 9);
+    try std.testing.expect(proc.scr[1] == null);
+    try std.testing.expect(proc.playing[1]);
+    try std.testing.expect(!proc.playing[0]);
+    try std.testing.expectEqual(@as(f32, 1), proc.cut[1]);
+    // Let go on the bar, from its entry.
+    try std.testing.expect(gridBeat(proc, 1) < 0.3);
+    renderTo(&e, proc, 1, 2);
+    try std.testing.expectApproxEqAbs(@as(f64, 2), gridBeat(proc, 1), 0.05);
+}
+
+test "a scratch technique held scratches the beat it came in while the deck's time goes on, and lets it go back on time" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    renderTo(&e, proc, 0, 4.3);
+    e.decks[0].scratch.store(scratch.find("baby").?, .monotonic);
+    var y: [512]f32 = undefined;
+    proc.render(&e, &y, 2);
+    const s0 = proc.scr[0].?;
+    try std.testing.expect(s0.ghost != null);
+    // From the beat it came on in.
+    try std.testing.expectApproxEqAbs(proc.tracks[0].?.beatGrid().frameAt(4), s0.cue, 1);
+    const t = proc.tracks[0].?;
+    var lo: f64 = 1e12;
+    var hi: f64 = 0;
+    for (0..80) |_| {
+        proc.render(&e, &y, 2);
+        lo = @min(lo, proc.place(0));
+        hi = @max(hi, proc.place(0));
+    }
+    // Back and forth over half a beat from it, the deck's time on past it.
+    const fpb = t.beatGrid().period(4);
+    try std.testing.expect(lo > s0.cue - 0.05 * fpb and hi < s0.cue + 0.6 * fpb);
+    const ghost = proc.scr[0].?.ghost.?;
+    // 81 chunks of 256 frames at 120 bpm: 0.94 of a beat on.
+    try std.testing.expectApproxEqAbs(4.3 + 81.0 * 256.0 / 22050.0, t.grid.at(ghost), 0.02);
+    e.decks[0].scratch.store(scratch.none, .monotonic);
+    proc.render(&e, &y, 2);
+    try std.testing.expect(proc.scr[0] == null);
+    try std.testing.expectApproxEqAbs(t.grid.at(ghost), gridBeat(proc, 0), 0.05);
+    try std.testing.expect(proc.playing[0]);
+    // A stopped deck's is scratched from where it is, and stays stopped;
+    // at half the length, half as far.
+    e.decks[1].scr_length.store(0.5, .monotonic);
+    e.decks[1].scratch.store(scratch.find("chirp").?, .monotonic);
+    proc.render(&e, &y, 2);
+    const s1 = proc.scr[1].?;
+    try std.testing.expect(s1.ghost == null);
+    try std.testing.expectEqual(@as(f64, 0.5), s1.size);
+    for (0..40) |_| proc.render(&e, &y, 2);
+    try std.testing.expect(!proc.playing[1]);
+    try std.testing.expect(proc.place(1) >= s1.cue - 1 and proc.place(1) < s1.cue + 0.3 * s1.fpb);
+}
+
+/// A second of a tone at 44.1 kHz, as a track.
+fn toneSound(gpa: Allocator) !*Track {
+    const x = try gpa.alloc(f32, 2 * 44100);
+    for (0..44100) |i| {
+        const v: f32 = 0.5 * @sin(@as(f32, @floatFromInt(i)) * 0.1);
+        x[2 * i] = v;
+        x[2 * i + 1] = v;
+    }
+    return testTrack(gpa, x);
+}
+
+test "a scratch technique scratches a track with no beats, a short sound, on the other deck's" {
+    const gpa = std.testing.allocator;
+    var e: Engine = .init(gpa, std.testing.io);
+    const proc = try Proc.create(gpa, 44100);
+    defer proc.destroy(gpa);
+    defer e.deinit(proc);
+    try planDecks(gpa, &e);
+    try e.load(1, try toneSound(gpa));
+    renderTo(&e, proc, 0, 4.3);
+    e.decks[1].scratch.store(scratch.find("baby").?, .monotonic);
+    var y: [512]f32 = undefined;
+    proc.render(&e, &y, 2);
+    const s = proc.scr[1].?;
+    try std.testing.expect(s.ghost == null);
+    try std.testing.expectEqual(@as(f64, 0), s.cue);
+    // Deck A's beat: 120 bpm.
+    try std.testing.expectApproxEqAbs(22050, s.fpb, 50);
+    var hi: f64 = 0;
+    for (0..80) |_| {
+        proc.render(&e, &y, 2);
+        hi = @max(hi, proc.place(1));
+    }
+    try std.testing.expect(hi > 0.2 * s.fpb and hi < 0.6 * s.fpb);
+    // Twice the velocity: through the technique twice as fast.
+    const one = proc.scr[1].?.b1 - proc.scr[1].?.b0;
+    e.decks[1].scr_speed.store(2, .monotonic);
+    proc.render(&e, &y, 2);
+    try std.testing.expectApproxEqAbs(2 * one, proc.scr[1].?.b1 - proc.scr[1].?.b0, 1e-9);
+    // Let go: back on its cue. Held again from anywhere: from its cue.
+    e.decks[1].scratch.store(scratch.none, .monotonic);
+    proc.render(&e, &y, 2);
+    try std.testing.expectEqual(@as(f64, 0), proc.place(1));
+    e.seekSecs(1, 0.5);
+    proc.render(&e, &y, 2);
+    try std.testing.expect(proc.place(1) > 20000);
+    e.decks[1].scratch.store(scratch.find("chirp").?, .monotonic);
+    proc.render(&e, &y, 2);
+    try std.testing.expectEqual(@as(f64, 0), proc.scr[1].?.cue);
+    for (0..20) |_| proc.render(&e, &y, 2);
+    e.decks[1].scratch.store(scratch.none, .monotonic);
+    proc.render(&e, &y, 2);
+    try std.testing.expectEqual(@as(f64, 0), proc.place(1));
 }
 
 test "a stem swap without stems blends" {

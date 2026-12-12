@@ -6,7 +6,7 @@
   import type { DeckId } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
   import { barBeat, barNow, barOf, beatAt, decks, phraseOf, secOf, LABEL_INK } from '../lib/track.svelte';
-  import { planShown, setAt } from '../lib/plan.svelte';
+  import { planShown, playsBefore, setAt } from '../lib/plan.svelte';
   import { trOf } from '../lib/transitions.svelte';
   import { tick } from '../lib/ui.svelte';
   import { openSecMenu } from '../lib/secmenu.svelte';
@@ -53,9 +53,9 @@
     const P = planShown();
     if (!P || !(P.inOk || P.peek || P.state !== 'plan')) return null;
     const end = Math.floor(tr.barsIn) + 1;
-    const len = Math.max(P.len, 1), overlap = P.kind !== 'cut' && P.kind !== 'echo' && P.kind !== 'roll';
-    // A roll plays on A before its bar.
-    const pre = d === P.out && P.kind === 'roll' ? P.len : 0;
+    const len = Math.max(P.len, 1), overlap = P.kind !== 'cut' && P.kind !== 'echo' && !playsBefore(P.kind);
+    // A roll plays on A before its bar; a scratch, B over A's.
+    const pre = d === P.out && playsBefore(P.kind) ? P.len : 0;
     const name = P.kind === 'custom' ? (trOf(P.tr)?.name ?? 'custom') : P.kind;
     let from: number, out: boolean, lo: number, hi: number;
     if (d === P.out) {

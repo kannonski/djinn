@@ -50,6 +50,8 @@ export const BUILT_IN: Record<Exclude<PlanKind, 'custom'>, Tr> = {
   },
   // Drawn with B in a bar after: in a transition made from it both decks start with it.
   roll: { id: 'roll', name: 'roll', bars: 2, stems: false, a: { ...flat(), gain: [1, 1, 1, 0] }, b: { ...flat(), gain: [1, 1, 0, 1] }, fx: { a: { kind: 'roll', s: 0, e: 1, amount: 1, beats: 0.75 }, b: null } },
+  // B's own sound scratched over A's bar, let go on the next.
+  scratch: { id: 'scratch', name: 'scratch', bars: 2, stems: false, a: { ...flat(), gain: [1, 1, 1, 0] }, b: { ...flat(), gain: [0, 0, 0.8, 1] }, fx: { a: null, b: null } },
 };
 /** What an effect's beats step through in a transition (zig/rack.zig's, to 4). */
 export const FX_STEPS = [1 / 16, 1 / 8, 1 / 4, 1 / 2, 3 / 4, 1, 2, 4];

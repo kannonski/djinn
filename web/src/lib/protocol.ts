@@ -8,6 +8,8 @@ export const other = (d: DeckId): DeckId => (d === 'a' ? 'b' : 'a');
 export type Fx = { on: boolean; amount: number; beats: number };
 export const FX_KINDS = ['echo', 'ping', 'dub', 'spiral', 'reverb', 'flanger', 'phaser', 'chorus', 'sweep', 'gate', 'pan', 'roll', 'reverse', 'brake', 'pitch', 'crush', 'drive', 'noise'] as const;
 export type FxKind = (typeof FX_KINDS)[number];
+/** A scratch sound's file as the page names it. */
+export const soundName = (file: string) => file.replace(/\.[^.]+$/, '');
 /** The effects by family, as the menu and Settings show them. */
 export const FX_GROUPS: [string, FxKind[]][] = [
   ['Delay', ['echo', 'ping', 'dub', 'spiral', 'reverb']],
@@ -26,7 +28,8 @@ export interface RackState {
   fav: number;
 }
 export const isFav = (r: RackState, k: FxKind) => ((r.fav >> FX_KINDS.indexOf(k)) & 1) === 1;
-export type PadMode = 'cues' | 'sections' | 'stems';
+/** `scratch`: the scratch sounds to load; `techniques`: the pads scratch. */
+export type PadMode = 'cues' | 'sections' | 'stems' | 'scratch' | 'techniques';
 export type StemName = 'drums' | 'bass' | 'other' | 'vocals';
 export type StemPreset = 'all' | 'acapella' | 'instrumental' | 'beat';
 export type Progress = 'none' | 'waiting' | 'splitting' | 'ready' | string;
@@ -51,6 +54,13 @@ export interface DeckState {
   /** Its pads play its stems, not its cues (here and on the Rane). */
   /** What the pads play, the page's and the Rane's alike. */
   pads: PadMode;
+  /** The scratch pad whose sound the deck has loaded. */
+  sound: number | null;
+  /** The scratch technique held for it, and how it plays: 1 as written. */
+  scratch: string | null;
+  scratch_velocity: number;
+  scratch_length: number;
+  technique_page: number;
   loaded: boolean;
   /** The engine's number for the track on the deck: changes with each load and once analysed. */
   track: number;
@@ -77,7 +87,7 @@ export interface DeckState {
   reach: Reach;
 }
 
-export type PlanKind = 'cut' | 'blend' | 'echo' | 'stems' | 'custom' | 'roll';
+export type PlanKind = 'cut' | 'blend' | 'echo' | 'stems' | 'custom' | 'roll' | 'scratch';
 
 export interface PlanState {
   state: 'armed' | 'running';
@@ -95,6 +105,8 @@ export interface PlanState {
   match: [number, number, number, number] | null;
   /** Kind custom: the id of the transition from Settings. */
   transition: string | null;
+  /** Kind scratch: its techniques, in turn. */
+  session: string[] | null;
   /** Where the DJ's hand has it, 0 to 1; null while its beats run it. */
   ride: number | null;
 }
@@ -138,6 +150,8 @@ export interface State {
   /** Changes when the transitions kept do: ask /api/transitions again. */
   transitions: number;
   rack: RackState;
+  /** The scratch bank's sounds by slot, null where empty. */
+  sounds: (string | null)[];
   /** Peaks since the last state; `hot`: the master's before its soft clip, held 3 s (over 1, it clips). */
   levels: { a: number; b: number; master: number; hot: number };
   decks: Record<DeckId, DeckState>;
@@ -184,6 +198,11 @@ export type Command =
   | { type: 'pitch'; deck: DeckId; value: number }
   | { type: 'keylock'; deck: DeckId; on: boolean }
   | { type: 'trim'; deck: DeckId; value: number }
+  /** The mixer on screen: the channel fader, an EQ band (1 flat, 0 cut, 2 +6 dB), the filter (−1 low-pass to 1 high-pass), the crossfader. */
+  | { type: 'gain'; deck: DeckId; value: number }
+  | { type: 'eq'; deck: DeckId; band: 'low' | 'mid' | 'high'; value: number }
+  | { type: 'filter'; deck: DeckId; value: number }
+  | { type: 'xfade'; value: number }
   | { type: 'sync'; deck: DeckId; on: boolean }
   /** The CDJ cue button: `on` pressed, then released. */
   | { type: 'cue'; deck: DeckId; on: boolean }
@@ -205,6 +224,11 @@ export type Command =
   | { type: 'fx'; deck: DeckId; fx: FxKind; on?: boolean; value?: number; beats?: number }
   /** A slot's effect, armed, amount or beats; without a slot, every armed one's. */
   | { type: 'rack'; slot?: number; fx?: FxKind; on?: boolean; value?: number; beats?: number; step?: number; fav?: boolean }
+  | { type: 'sound'; slot: number; deck: DeckId }
+  /** A technique held for the deck; null lets go. */
+  | { type: 'scratch'; deck: DeckId; technique: string | null }
+  | { type: 'technique_page'; deck: DeckId; step: number }
+  | { type: 'scratch_feel'; deck: DeckId; velocity?: number; length?: number }
   | { type: 'paddle'; deck: DeckId; on: boolean }
   /** The DJ's sections, kept with the track; no list goes back to the analysis'. */
   | { type: 'sections'; deck: DeckId; track: number; list?: { start: number; label: string }[] }
@@ -213,7 +237,7 @@ export type Command =
   | { type: 'analysis'; pass: Pass; on: boolean }
   /** Blend, stems or custom by hand, 0 to 1 of the way; no value: on by its beats from there. */
   | { type: 'plan_ride'; value?: number }
-  | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number; transition?: string }
+  | { type: 'plan'; kind: PlanKind; deck: DeckId; at?: number; entry: number; beats: number; transition?: string; session?: string[] }
   | { type: 'plan_cancel' }
   /** `name`: the file's, without its extension. */
   | { type: 'record'; on: boolean; name?: string };

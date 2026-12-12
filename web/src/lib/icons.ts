@@ -51,7 +51,10 @@ export const ICONS = {
   echo: 'M5 6v12M10 8v8M15 10v4M20 11v2',
   stems: 'M4 6h16M4 10h11M4 14h14M4 18h8',
   roll: 'M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3',
+  scratch: 'M2 17l5-10 5 10 5-10 5 10',
+  sections: 'M2 13h5v6H2zM9 6h6v13H9zM17 10h5v9h-5z',
   lanes: 'M4 7h6l4 10h6M4 17h6l4-10h6',
+  'sliders-vertical': 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6',
 } as const;
 
 export type IconName = keyof typeof ICONS;

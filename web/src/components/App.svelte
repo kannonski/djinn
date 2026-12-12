@@ -8,6 +8,7 @@
   import ViewBar from './ViewBar.svelte';
   import Settings from './Settings.svelte';
   import TrackInfo from './TrackInfo.svelte';
+  import Scratch from './Scratch.svelte';
   import Zoom from './Zoom.svelte';
   import Mix from './Mix.svelte';
   import Deck from './Deck.svelte';
@@ -15,6 +16,8 @@
   import LibList from './LibList.svelte';
   import Journey from './Journey.svelte';
   import Rack from './Rack.svelte';
+  import Mixer from './Mixer.svelte';
+  import PitchFader from './PitchFader.svelte';
   import Phone from './Phone.svelte';
   import Pair from './Pair.svelte';
   import Icon from './Icon.svelte';
@@ -61,11 +64,21 @@
         {#if plan}<div transition:fold><Mix /></div>{/if}
       </section>
       {#each DECKS as d}<Deck {d} />{/each}
-      {#if rack}<Rack />{/if}
+      {#if rack}{#if ui.scratch}<Scratch />{:else}<Rack />{/if}{/if}
+    {:else if L === 'mixer'}
+      <div class="vtop"><ViewBar /></div>
+      <section class="panel waves">{#each DECKS as d}<Zoom {d} />{/each}</section>
+      <div class="mxrow">
+        {#each DECKS as d}<Deck {d} look="card" /><PitchFader {d} />{/each}
+        <Mixer />
+      </div>
+      {#if rack}{#if ui.scratch}<Scratch />{:else}<Rack />{/if}{/if}
+      {#if plan}<section class="panel planp" transition:fold><Mix /></section>{/if}
+      {@render library()}
     {:else}
       <div class="vtop"><ViewBar /></div>
       {#each DECKS as d}<Deck {d} {look} />{/each}
-      {#if rack}<Rack />{/if}
+      {#if rack}{#if ui.scratch}<Scratch />{:else}<Rack />{/if}{/if}
       {#if plan}<section class="panel planp" transition:fold><Mix /></section>{/if}
       {@render library()}
     {/if}

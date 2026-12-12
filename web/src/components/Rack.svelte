@@ -5,9 +5,10 @@
   // effect on for that deck alone.
   import { DECKS, FX_BEATLESS, FX_GROUPS, isFav, type DeckId, type FxKind } from '../lib/protocol';
   import { S, send } from '../lib/live.svelte';
-  import { clamp } from '../lib/util';
+  import { arc, drag, wheel } from '../lib/knob';
   import { fold, pop } from '../lib/motion';
   import Icon from './Icon.svelte';
+  import RackTabs from './RackTabs.svelte';
 
   const r = $derived(S()?.rack);
   const fx = (d: DeckId, k: FxKind) => S()?.decks[d].fx[k];
@@ -24,31 +25,9 @@
     for (const den of [2, 4, 8, 16, 32]) if (Math.abs(b * den - Math.round(b * den)) < 1e-3) return `${Math.round(b * den)}/${den}`;
     return b.toFixed(2);
   }
-  // Arcs over 3/4 of a turn, from the bottom left.
-  const ARC = 0.75;
-  const arc = (rad: number, v: number) => `${(2 * Math.PI * rad * ARC * clamp(v, 0, 1)).toFixed(1)} ${(2 * Math.PI * rad).toFixed(1)}`;
-
   const first = $derived(r ? r.armed.findIndex(Boolean) : -1);
   const firstKind = $derived(first >= 0 ? r!.kinds[first] : null);
   const firstFx = $derived(firstKind ? fx('a', firstKind) : undefined);
-
-  // Up and down drags an amount, a full range over 150 px.
-  function drag(e: PointerEvent, from: number, set: (v: number) => void) {
-    if (e.button !== 0) return;
-    const el = e.currentTarget as HTMLElement, y0 = e.clientY;
-    el.setPointerCapture(e.pointerId);
-    let last = from;
-    const move = (m: PointerEvent) => {
-      const v = Math.round(clamp(from + (y0 - m.clientY) / 150, 0, 1) * 100) / 100;
-      if (v !== last) set((last = v));
-    };
-    el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', () => el.removeEventListener('pointermove', move), { once: true });
-  }
-  function wheel(e: WheelEvent, from: number, set: (v: number) => void) {
-    e.preventDefault();
-    set(Math.round(clamp(from - Math.sign(e.deltaY) * 0.05, 0, 1) * 100) / 100);
-  }
 
   // A paddle pressed on latches; held past this, it lets go with the button.
   const HOLD_MS = 300;
@@ -102,6 +81,7 @@
 
 {#if r}
   <section class="panel rack" aria-label="Effects" transition:fold|global>
+    <RackTabs />
     {@render paddle('a')}
     <div class="rslots">
       {#each r.kinds as k, i (i)}
