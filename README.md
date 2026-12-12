@@ -89,7 +89,7 @@ and an effect over part of it.
 | Beat grid and key | yes | yes | yes |
 | Stems, sections, styles, moods (the models) | yes, on the GPU (MLX) | yes, on the CPU (MLX and OpenBLAS built in), or on ONNX Runtime (CUDA) | builds, untested |
 | MIDI controllers | yes | yes (ALSA), untested on a controller | builds (WinMM), untested on a controller |
-| One binary, nothing to download after | seyir.app | a `.deb` or a tarball ([releases](https://github.com/kannonski/seyir/releases)), or `zig build bundle` | — |
+| One binary, nothing to download after | seyir.app ([releases](https://github.com/kannonski/seyir/releases)) | a `.deb` or a tarball ([releases](https://github.com/kannonski/seyir/releases)), or `zig build bundle` | — |
 
 On a Mac with 16 GB everything runs live; with 8 GB stems and beats do,
 sections, styles and moods while no deck plays (Settings → Library shows
@@ -100,17 +100,21 @@ What is missing on Linux and Windows, and where to start:
 
 ## Download
 
-For Linux, each [release](https://github.com/kannonski/seyir/releases) has
-a `.deb` and a tarball, for x86-64 (with AVX2) and arm64, glibc 2.35 or
-later (Ubuntu 22.04, Debian 12, Fedora 36 and on): one binary with the
-models built in.
+Each [release](https://github.com/kannonski/seyir/releases) has seyir with
+the models built in, nothing to download after:
+
+- **Mac** (Apple silicon, macOS 13 or later): `seyir-*-macos-arm64.zip`.
+  Unzip seyir.app into Applications. It is not notarized: the first time,
+  open it from the right-click menu, or allow it in System Settings →
+  Privacy & Security.
+- **Linux** (x86-64 with AVX2, or arm64; glibc 2.35 or later: Ubuntu 22.04,
+  Debian 12, Fedora 36 and on): a `.deb` or a tarball, then
+  http://localhost:8080 in a browser.
 
 ```sh
 sudo apt install ./seyir_*.deb    # then seyir in the applications menu
 tar -xzf seyir-*-linux-*.tar.gz && ./seyir-*/seyir
 ```
-
-Then open http://localhost:8080. On a Mac, build seyir.app (below).
 
 ## Build
 

@@ -1,7 +1,7 @@
 name: release
 
-# A v* tag: the Linux bundle for x86-64 and arm64, as tarballs and .debs, on
-# that tag's release. Run by hand: the same packages, as the run's artifacts.
+# A v* tag: seyir.app, and the Linux bundle for x86-64 and arm64 as tarballs
+# and .debs, on that tag's release. Run by hand: the same, as artifacts.
 on:
   push:
     tags: ['v*']
@@ -55,9 +55,46 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  mac:
+    name: mac · arm64
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Metal compiler
+        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+      - run: npm ci
+        working-directory: web
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/seyir
+          key: weights-${{ hashFiles('scripts/fetch-weights.sh') }}
+      - run: scripts/fetch-weights.sh
+      - run: zig build app
+      - name: Package
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          [ "$GITHUB_REF_TYPE" = tag ] || v="$(sed -n 's/^ *\.version = "\(.*\)",/\1/p' build.zig.zon)-${GITHUB_SHA::7}"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent zig-out/seyir.app "dist/seyir-$v-macos-arm64.zip"
+          (cd dist && shasum -a 256 "seyir-$v-macos-arm64.zip" > "seyir-$v-macos-arm64.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-arm64
+          path: dist/*
+          if-no-files-found: error
+
   release:
-    if: github.ref_type == 'tag'
-    needs: linux
+    # The Mac app when it built; the Linux packages always.
+    if: always() && github.ref_type == 'tag' && needs.linux.result == 'success'
+    needs: [linux, mac]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -72,6 +109,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'EOF'
+          **Mac** (Apple silicon, macOS 13 or later): `seyir-*-macos-arm64.zip`, seyir.app with the models built in. Unzip it into Applications. It is not notarized: the first time, open it from the right-click menu, or allow it in System Settings → Privacy & Security.
+
           **Linux** (x86-64 with AVX2, or arm64; glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and later): one binary with the models built in, nothing to download after.
 
           - `.deb`: `sudo apt install ./seyir_*.deb`, then seyir from the applications menu, or `seyir` in a terminal and http://localhost:8080 in a browser.

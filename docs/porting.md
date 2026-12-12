@@ -213,9 +213,9 @@ On macOS, seyir.app runs without a Terminal and keeps an item in the menu bar
 `http://localhost:8080` in a browser; the Linux `.deb`'s desktop file does
 both. A tray icon would be welcome.
 
-A `v*` tag builds the Linux bundle for x86-64 and arm64 on Ubuntu 22.04
-(`.github/workflows/release.yml`) and puts `scripts/linux-package.sh`'s
-tarballs and `.deb`s on the release.
+A `v*` tag builds seyir.app on macOS and the Linux bundle for x86-64 and
+arm64 on Ubuntu 22.04 (`.github/workflows/release.yml`), and puts the app's
+zip and `scripts/linux-package.sh`'s tarballs and `.deb`s on the release.
 
 ## Tell us
 
