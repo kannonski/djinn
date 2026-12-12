@@ -42,7 +42,8 @@ jobs:
       - run: scripts/fetch-weights.sh
       - run: zig build bundle -Dcpu=${{ matrix.cpu }}
       - name: Runs
-        run: zig-out/bundle/seyir --help 2>&1 | grep '^usage: seyir'
+        run: |
+          zig-out/bundle/seyir --help 2>&1 | grep '^usage: seyir'
       - name: Package
         run: |
           v="${GITHUB_REF_NAME#v}"
